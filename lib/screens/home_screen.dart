@@ -32,6 +32,7 @@ class _HomeScreenState extends State<HomeScreen> {
         title: const Text('DNSTT VPN', style: TextStyle(fontWeight: FontWeight.w700)),
         actions: [
           IconButton(
+            tooltip: 'Update Servers',
             icon: servers.loading
                 ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
                 : const Icon(Icons.refresh),
@@ -39,7 +40,8 @@ class _HomeScreenState extends State<HomeScreen> {
               final ok = await servers.updateServers();
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                  content: Text(ok ? 'Servers Updated Successfully' : 'Update failed'),
+                  content: Text(ok ? 'Servers Updated - ${servers.lastUpdatedCount} server(s) found' : 'Failed to update servers, check internet'),
+                  backgroundColor: ok ? Colors.green : Colors.red,
                 ));
               }
             },
