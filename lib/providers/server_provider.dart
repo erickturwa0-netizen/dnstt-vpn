@@ -8,13 +8,15 @@ import '../utils/config_crypto.dart';
 
 class ServerProvider extends ChangeNotifier {
   static const String serversUrl =
-      'https://raw.githubusercontent.com/USERNAME/REPO/main/servers.json';
+      'https://raw.githubusercontent.com/erickturwa0-netizen/vpn-configs/main/servers.json';
 
   List<Server> _remoteServers = [];
   List<Server> _customServers = [];
   Server? _selected;
   bool _loading = false;
   String? _error;
+  int _lastUpdatedCount = 0;
+  int get lastUpdatedCount => _lastUpdatedCount;
 
   List<Server> get servers => [..._customServers, ..._remoteServers.where((s) => s.isActive)];
   List<Server> get customServers => List.unmodifiable(_customServers);
@@ -59,14 +61,34 @@ class ServerProvider extends ChangeNotifier {
     try {
       final res = await http.get(Uri.parse(serversUrl)).timeout(const Duration(seconds: 15));
       if (res.statusCode == 200) {
-        _remoteServers = (jsonDecode(res.body) as List)
-            .map((e) => Server.fromJson(e as Map<String, dynamic>))
-            .toList();
+        final decoded = jsonDecode(res.body);
+        if (decoded is! List) throw const FormatException('Expected a JSON array');
+        final parsed = <Server>[];
+        for (final item in decoded) {
+          if (item is! Map<String, dynamic>) throw const FormatException('Invalid server entry');
+          final name = item['name'] as String? ?? '';
+          final domain = item['domain'] as String? ?? '';
+          final pubkey = item['pubkey'] as String? ?? '';
+          final sshUser = item['ssh_user'] as String? ?? '';
+          final sshPass = item['ssh_pass'] as String? ?? '';
+          var ns = item['nameserver'] as String? ?? '';
+          if (ns.isNotEmpty && !ns.contains(':')) ns = '${ns}:53';
+          if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty ||
+              !ns.endsWith(':53') || (item['transport'] != null && item['transport'] != 'udp')) {
+            throw const FormatException('Invalid server configuration');
+          }
+          final normalized = Map<String, dynamic>.from(item)..['nameserver'] = ns;
+          final server = Server.fromJson(normalized);
+          if (server.isActive) parsed.add(server);
+        }
+        _remoteServers = parsed;
+        _lastUpdatedCount = parsed.length;
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('servers_json', res.body);
+        await prefs.setString('servers_json', jsonEncode(parsed.map((s) => s.toJson()).toList()));
         if (_selected == null && servers.isNotEmpty) _selected = servers.first;
         _error = null;
-        if (!silent) notifyListeners();
+        _loading = false;
+        notifyListeners();
         return true;
       }
       _error = 'Failed (${res.statusCode})';
