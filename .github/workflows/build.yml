@@ -11,7 +11,7 @@ jobs:
   build:
     name: Build Release APK
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
@@ -34,6 +34,11 @@ jobs:
       - name: Flutter doctor
         run: flutter doctor -v
 
+      - name: Generate missing Flutter/Android scaffolding
+        run: |
+          # Adds gradle wrapper and missing platform files without deleting lib/
+          flutter create . --project-name dnstt_vpn --org com.dnstt --platforms=android || true
+
       - name: Create local.properties
         run: |
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
@@ -53,7 +58,9 @@ jobs:
             --verbose
 
       - name: List generated APKs
-        run: find build/app/outputs -name "*.apk" -exec ls -lh {} \; || true
+        run: |
+          echo "=== APK files ==="
+          find build/app/outputs -name "*.apk" -exec ls -lh {} \; || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
