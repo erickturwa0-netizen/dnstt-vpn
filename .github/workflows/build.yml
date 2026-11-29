@@ -54,9 +54,12 @@ jobs:
             sed -i 's/applicationId = .*/applicationId = "com.dnstt.vpn"/' android/app/build.gradle || true
             sed -i 's/minSdk = .*/minSdk = 24/' android/app/build.gradle || true
             sed -i 's/targetSdk = .*/targetSdk = 34/' android/app/build.gradle || true
-            sed -i 's/compileSdk = .*/compileSdk = 34/' android/app/build.gradle || true
+            sed -i 's/compileSdk = .*/compileSdk = 35/' android/app/build.gradle || true
             sed -i '/ndk {/,/}/d' android/app/build.gradle || true
             sed -i '/abiFilters/d' android/app/build.gradle || true
+            # Enable Java 8+ API desugaring required by flutter_local_notifications
+            sed -i '/targetCompatibility = JavaVersion.VERSION_17/a\        coreLibraryDesugaringEnabled true' android/app/build.gradle
+            sed -i "/implementation \"org.jetbrains.kotlin:kotlin-stdlib:1.9.22\"/a\\    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'" android/app/build.gradle
           fi
           find android/app/src/main -type f \( -name 'MainActivity.kt' -o -name 'MainActivity.java' \) ! -path '*/com/dnstt/vpn/*' -delete || true
 
