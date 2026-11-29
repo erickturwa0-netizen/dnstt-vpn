@@ -116,10 +116,10 @@ class SshTunnelClient {
 
             Log.i(TAG, "SSH session connected successfully")
 
-            // Start local SOCKS5 proxy with dynamic port forwarding on port 7000
-            startSocksProxy(SOCKS5_PROXY_PORT)
-
+            // Mark the tunnel running before launching the accept loop.
+            // Otherwise the IO coroutine can observe false and exit immediately.
             isRunning.set(true)
+            startSocksProxy(SOCKS5_PROXY_PORT)
             Log.i(TAG, "SSH tunnel with SOCKS5 proxy started on port $SOCKS5_PROXY_PORT")
 
             true
