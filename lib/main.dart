@@ -12,7 +12,9 @@ import 'services/notification_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  FlutterForegroundTask.initCommunicationPort();
+  try {
+    FlutterForegroundTask.initCommunicationPort();
+  } catch (_) {}
 
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
@@ -58,20 +60,10 @@ class DnsttVpnApp extends StatelessWidget {
           elevation: 0,
           centerTitle: true,
         ),
-        cardTheme: CardThemeData(
-          color: const Color(0xFF161B22),
+        // CardTheme is correct for Flutter 3.24
+        cardTheme: const CardTheme(
+          color: Color(0xFF161B22),
           elevation: 0,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        ),
-        navigationBarTheme: NavigationBarThemeData(
-          backgroundColor: const Color(0xFF0D1117),
-          indicatorColor: const Color(0xFF00C853).withOpacity(0.2),
-          labelTextStyle: WidgetStateProperty.resolveWith((states) {
-            if (states.contains(WidgetState.selected)) {
-              return const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF00C853));
-            }
-            return const TextStyle(fontSize: 12, color: Colors.white54);
-          }),
         ),
       ),
       home: const MainShell(),
