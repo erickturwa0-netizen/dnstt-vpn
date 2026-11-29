@@ -120,6 +120,7 @@ class MainActivity : FlutterActivity() {
                     putExtra(DnsttVpnService.EXTRA_TUNNEL_DOMAIN, domain)
                     putExtra(DnsttVpnService.EXTRA_PUBLIC_KEY, publicKey)
                     putExtra(DnsttVpnService.EXTRA_SSH_MODE, true)
+                    putExtra(DnsttVpnService.EXTRA_MTU, (args["mtu"] as? Number)?.toInt() ?: 1280)
                 }
                 withContext(Dispatchers.Main) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent) else startService(serviceIntent)
