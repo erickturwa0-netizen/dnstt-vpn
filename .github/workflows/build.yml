@@ -3,72 +3,81 @@ name: Build DNSTT VPN APK
 on:
   push:
     branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   build:
-    name: Build Release APK
+    name: Build DNSTT engine and Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache-dependency-path: go_src/go.sum
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.24.5'
           channel: stable
           cache: true
-
-      - name: Backup custom sources
+      - name: Build Go DNSTT Android library
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/go/bin:$PATH"
+          gomobile init
+          cd go_src
+          GOFLAGS="-trimpath" gomobile bind -v -ldflags="-s -w" -androidapi 24 -target=android/arm64 -o dnstt.aar ./mobile
+          mkdir -p ../android/app/libs
+          cp dnstt.aar ../android/app/libs/dnstt.aar
+      - name: Backup custom sources and engine library
         run: |
           cp -a lib lib_backup
-          mkdir -p android_kotlin_backup
-          [ -d android/app/src/main/kotlin ] && cp -a android/app/src/main/kotlin android_kotlin_backup/ || true
+          mkdir -p android_kotlin_backup android_libs_backup
+          [ -d android/app/src/main/kotlin ] && cp -a android/app/src/main/kotlin/. android_kotlin_backup/ || true
+          [ -d android/app/libs ] && cp -a android/app/libs/. android_libs_backup/ || true
           [ -f android/app/src/main/AndroidManifest.xml ] && cp android/app/src/main/AndroidManifest.xml android_manifest_backup.xml || true
-
       - name: Scaffold Android
         run: flutter create . --project-name vpn --org com.dnstt --platforms=android
-
-      - name: Restore custom sources
+      - name: Restore app sources and configure native engine
         run: |
           set -e
           rm -rf lib && cp -a lib_backup lib
           rm -rf lib_backup
-          mkdir -p android/app/src/main/kotlin
-          [ -d android_kotlin_backup/kotlin ] && cp -a android_kotlin_backup/kotlin/. android/app/src/main/kotlin/ || true
+          mkdir -p android/app/src/main/kotlin android/app/libs
+          cp -a android_kotlin_backup/. android/app/src/main/kotlin/ || true
+          cp -a android_libs_backup/. android/app/libs/ || true
           [ -f android_manifest_backup.xml ] && cp android_manifest_backup.xml android/app/src/main/AndroidManifest.xml || true
-
-          # flutter create generates broken test for package:vpn
           rm -rf test
           mkdir -p test
           echo "void main() {}" > test/widget_test.dart
-
-          if [ -f android/app/build.gradle ]; then
-            sed -i 's/namespace = .*/namespace = "com.dnstt.vpn"/' android/app/build.gradle || true
-            sed -i 's/applicationId = .*/applicationId = "com.dnstt.vpn"/' android/app/build.gradle || true
-            sed -i 's/minSdk = .*/minSdk = 24/' android/app/build.gradle || true
-            sed -i 's/targetSdk = .*/targetSdk = 34/' android/app/build.gradle || true
-            sed -i 's/compileSdk = .*/compileSdk = 35/' android/app/build.gradle || true
-            sed -i '/ndk {/,/}/d' android/app/build.gradle || true
-            sed -i '/abiFilters/d' android/app/build.gradle || true
-            # Enable Java 8+ API desugaring required by flutter_local_notifications
-            sed -i '/targetCompatibility = JavaVersion.VERSION_17/a\        coreLibraryDesugaringEnabled true' android/app/build.gradle
-            sed -i "/implementation \"org.jetbrains.kotlin:kotlin-stdlib:1.9.22\"/a\\    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'" android/app/build.gradle
-          fi
-          find android/app/src/main -type f \( -name 'MainActivity.kt' -o -name 'MainActivity.java' \) ! -path '*/com/dnstt/vpn/*' -delete || true
-
+          sed -i 's/namespace = .*/namespace = "com.dnstt.vpn"/' android/app/build.gradle || true
+          sed -i 's/applicationId = .*/applicationId = "com.dnstt.vpn"/' android/app/build.gradle || true
+          sed -i 's/minSdk = .*/minSdk = 24/' android/app/build.gradle || true
+          sed -i 's/targetSdk = .*/targetSdk = 34/' android/app/build.gradle || true
+          sed -i 's/compileSdk = .*/compileSdk = 35/' android/app/build.gradle || true
+          sed -i '/ndk {/,/}/d' android/app/build.gradle || true
+          sed -i '/abiFilters/d' android/app/build.gradle || true
+          sed -i '/targetCompatibility = JavaVersion.VERSION_17/a\        coreLibraryDesugaringEnabled true' android/app/build.gradle
+          sed -i "/^dependencies {/a\    implementation fileTree(dir: 'libs', include: ['*.aar'])\n    implementation 'com.github.mwiede:jsch:0.2.18'\n    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3'\n    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'\n    implementation 'androidx.core:core-ktx:1.13.1'\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'" android/app/build.gradle
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "flutter.sdk=$FLUTTER_ROOT" >> android/local.properties
-
       - name: pub get
         run: flutter pub get
-
       - name: Dart analyze
         run: |
           set -o pipefail
@@ -77,15 +86,10 @@ jobs:
             echo "Dart analyze found errors"
             exit 1
           fi
-
-      - name: Accept licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Build APK
+      - name: Build ARM64 APK
         run: |
           set -o pipefail
           flutter build apk --release --target-platform android-arm64 2>&1 | tee build_log.txt
-
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -95,12 +99,11 @@ jobs:
             analyze_log.txt
             build_log.txt
           if-no-files-found: ignore
-
       - name: Upload APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: dnstt-vpn-apk
+          name: dnstt-vpn-arm64-apk
           path: build/app/outputs/flutter-apk/*.apk
           if-no-files-found: warn
           retention-days: 30
