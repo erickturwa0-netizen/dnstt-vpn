@@ -34,7 +34,15 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
-                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) { eventSink = events }
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    eventSink = events
+                    val state = if (DnsttVpnService.isRunning.get() && sshClient?.isConnected() == true) {
+                        "tunnel_started"
+                    } else {
+                        "disconnected"
+                    }
+                    events?.success(state)
+                }
                 override fun onCancel(arguments: Any?) { eventSink = null }
             })
         DnsttVpnService.stateCallback = { state ->
