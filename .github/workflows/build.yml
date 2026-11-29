@@ -22,7 +22,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-          cache: 'gradle'
 
       - name: Setup Flutter 3.24.5
         uses: subosito/flutter-action@v2
@@ -34,10 +33,27 @@ jobs:
       - name: Flutter doctor
         run: flutter doctor -v
 
-      - name: Generate missing Flutter/Android scaffolding
+      # Use project-name "vpn" so package becomes com.dnstt.vpn (matches our Kotlin)
+      - name: Generate Android scaffolding
         run: |
-          # Adds gradle wrapper and missing platform files without deleting lib/
-          flutter create . --project-name dnstt_vpn --org com.dnstt --platforms=android || true
+          flutter create . --project-name vpn --org com.dnstt --platforms=android
+
+      - name: Restore custom native sources
+        run: |
+          set -e
+          # Re-apply our package paths after flutter create
+          mkdir -p android/app/src/main/kotlin/com/dnstt/vpn
+          # Ensure namespace / applicationId match com.dnstt.vpn
+          if [ -f android/app/build.gradle ]; then
+            sed -i 's/namespace = .*/namespace = "com.dnstt.vpn"/' android/app/build.gradle || true
+            sed -i 's/applicationId = .*/applicationId = "com.dnstt.vpn"/' android/app/build.gradle || true
+            sed -i 's/minSdk = .*/minSdk = 24/' android/app/build.gradle || true
+            sed -i 's/targetSdk = .*/targetSdk = 34/' android/app/build.gradle || true
+            sed -i 's/compileSdk = .*/compileSdk = 34/' android/app/build.gradle || true
+          fi
+          # Remove conflicting default MainActivity under other packages
+          find android/app/src/main -type f \( -name 'MainActivity.kt' -o -name 'MainActivity.java' \) ! -path '*/com/dnstt/vpn/*' -delete || true
+          ls -la android/app/src/main/kotlin/com/dnstt/vpn/ || true
 
       - name: Create local.properties
         run: |
@@ -47,22 +63,34 @@ jobs:
       - name: Get Flutter dependencies
         run: flutter pub get
 
+      - name: Analyze (non-blocking)
+        run: flutter analyze || true
+
       - name: Accept Android licenses
         run: yes | sdkmanager --licenses || true
 
       - name: Build release APK (arm64-v8a)
         run: |
+          set -o pipefail
           flutter build apk --release \
             --target-platform android-arm64 \
             --split-per-abi \
-            --verbose
+            --verbose 2>&1 | tee build_log.txt
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build_log.txt
+          retention-days: 7
 
       - name: List generated APKs
-        run: |
-          echo "=== APK files ==="
-          find build/app/outputs -name "*.apk" -exec ls -lh {} \; || true
+        if: success()
+        run: find build/app/outputs -name "*.apk" -exec ls -lh {} \; || true
 
       - name: Upload APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: dnstt-vpn-apk
