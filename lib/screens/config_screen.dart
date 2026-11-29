@@ -17,7 +17,31 @@ class ConfigScreen extends StatelessWidget {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: OutlinedButton.icon(
+                onPressed: servers.loading ? null : () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  final ok = await servers.updateServers();
+                  if (!context.mounted) return;
+                  messenger.showSnackBar(SnackBar(
+                    content: Text(ok
+                      ? 'Servers Updated - ${servers.lastUpdatedCount} server(s) found'
+                      : 'Failed to update servers, check internet'),
+                    backgroundColor: ok ? Colors.green : Colors.red,
+                  ));
+                },
+                icon: servers.loading
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.cloud_download),
+                label: const Text('UPDATE SERVERS'),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: SizedBox(
               width: double.infinity,
               height: 48,
