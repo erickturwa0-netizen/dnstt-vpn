@@ -33,27 +33,33 @@ jobs:
       - name: Flutter doctor
         run: flutter doctor -v
 
-      # Use project-name "vpn" so package becomes com.dnstt.vpn (matches our Kotlin)
       - name: Generate Android scaffolding
         run: |
           flutter create . --project-name vpn --org com.dnstt --platforms=android
 
-      - name: Restore custom native sources
+      - name: Restore custom native sources & fix Gradle
         run: |
           set -e
-          # Re-apply our package paths after flutter create
           mkdir -p android/app/src/main/kotlin/com/dnstt/vpn
-          # Ensure namespace / applicationId match com.dnstt.vpn
+
+          # Force package / SDK values
           if [ -f android/app/build.gradle ]; then
             sed -i 's/namespace = .*/namespace = "com.dnstt.vpn"/' android/app/build.gradle || true
             sed -i 's/applicationId = .*/applicationId = "com.dnstt.vpn"/' android/app/build.gradle || true
             sed -i 's/minSdk = .*/minSdk = 24/' android/app/build.gradle || true
             sed -i 's/targetSdk = .*/targetSdk = 34/' android/app/build.gradle || true
             sed -i 's/compileSdk = .*/compileSdk = 34/' android/app/build.gradle || true
+
+            # REMOVE ndk abiFilters — conflicts with flutter --split-per-abi / --target-platform
+            sed -i '/ndk {/,/}/d' android/app/build.gradle || true
+            sed -i '/abiFilters/d' android/app/build.gradle || true
           fi
-          # Remove conflicting default MainActivity under other packages
+
+          # Drop conflicting default MainActivity under other packages
           find android/app/src/main -type f \( -name 'MainActivity.kt' -o -name 'MainActivity.java' \) ! -path '*/com/dnstt/vpn/*' -delete || true
-          ls -la android/app/src/main/kotlin/com/dnstt/vpn/ || true
+
+          echo "=== android/app/build.gradle ==="
+          cat android/app/build.gradle
 
       - name: Create local.properties
         run: |
@@ -69,12 +75,12 @@ jobs:
       - name: Accept Android licenses
         run: yes | sdkmanager --licenses || true
 
+      # Build arm64 only — do NOT combine abiFilters in gradle with --split-per-abi
       - name: Build release APK (arm64-v8a)
         run: |
           set -o pipefail
           flutter build apk --release \
             --target-platform android-arm64 \
-            --split-per-abi \
             --verbose 2>&1 | tee build_log.txt
 
       - name: Upload build log on failure
