@@ -1,0 +1,100 @@
+package com.dnstt.vpn
+
+import android.app.Activity
+import android.content.Intent
+import android.net.VpnService
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    private val METHOD_CHANNEL = "com.dnstt.vpn/engine"
+    private val EVENT_CHANNEL = "vpn_status"
+    private val VPN_REQUEST_CODE = 1001
+
+    private var pendingResult: MethodChannel.Result? = null
+    private var pendingArgs: Map<String, Any?>? = null
+
+    companion object {
+        var eventSink: EventChannel.EventSink? = null
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    eventSink = events
+                }
+                override fun onCancel(arguments: Any?) {
+                    eventSink = null
+                }
+            })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "prepare" -> {
+                        val intent = VpnService.prepare(this)
+                        if (intent != null) {
+                            pendingResult = result
+                            startActivityForResult(intent, VPN_REQUEST_CODE)
+                        } else {
+                            result.success(true)
+                        }
+                    }
+                    "start" -> {
+                        val args = call.arguments as? Map<String, Any?>
+                        val intent = VpnService.prepare(this)
+                        if (intent != null) {
+                            pendingResult = result
+                            pendingArgs = args
+                            startActivityForResult(intent, VPN_REQUEST_CODE)
+                        } else {
+                            startVpnService(args)
+                            result.success(true)
+                        }
+                    }
+                    "stop" -> {
+                        val stopIntent = Intent(this, DnsttVpnService::class.java)
+                        stopIntent.action = DnsttVpnService.ACTION_STOP
+                        startService(stopIntent)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == VPN_REQUEST_CODE) {
+            val ok = resultCode == Activity.RESULT_OK
+            if (ok && pendingArgs != null) {
+                startVpnService(pendingArgs)
+            }
+            pendingResult?.success(ok)
+            pendingResult = null
+            pendingArgs = null
+        }
+    }
+
+    private fun startVpnService(args: Map<String, Any?>?) {
+        val intent = Intent(this, DnsttVpnService::class.java)
+        intent.action = DnsttVpnService.ACTION_START
+        if (args != null) {
+            intent.putExtra("pubkey", args["pubkey"] as? String)
+            intent.putExtra("domain", args["domain"] as? String)
+            intent.putExtra("nameserver", args["nameserver"] as? String)
+            intent.putExtra("ssh_user", args["ssh_user"] as? String)
+            intent.putExtra("ssh_pass", args["ssh_pass"] as? String)
+            intent.putExtra("dnstt_local", args["dnstt_local"] as? String ?: "127.0.0.1:2222")
+            intent.putExtra("socks_local", args["socks_local"] as? String ?: "127.0.0.1:1080")
+            intent.putExtra("mtu", (args["mtu"] as? Int) ?: 1200)
+            intent.putExtra("transport", args["transport"] as? String ?: "udp")
+        }
+        startForegroundService(intent)
+    }
+}
