@@ -47,6 +47,7 @@ class DnsttVpnService : VpnService() {
         const val EXTRA_CONGESTION_CONTROL = "congestion_control"
         const val EXTRA_KEEP_ALIVE_INTERVAL = "keep_alive_interval"
         const val EXTRA_GSO = "gso"
+        const val EXTRA_MTU = "mtu"
 
         var isRunning = AtomicBoolean(false)
         var stateCallback: ((String) -> Unit)? = null
@@ -65,6 +66,7 @@ class DnsttVpnService : VpnService() {
     private var congestionControl: String = "dcubic"
     private var keepAliveInterval: Int = 400
     private var gso: Boolean = false
+    private var vpnMtu: Int = 1280
 
     // Slipstream bridge for VPN mode
     private var slipstreamBridge: SlipstreamBridge? = null
@@ -105,6 +107,7 @@ class DnsttVpnService : VpnService() {
                 congestionControl = intent.getStringExtra(EXTRA_CONGESTION_CONTROL) ?: "dcubic"
                 keepAliveInterval = intent.getIntExtra(EXTRA_KEEP_ALIVE_INTERVAL, 400)
                 gso = intent.getBooleanExtra(EXTRA_GSO, false)
+                vpnMtu = intent.getIntExtra(EXTRA_MTU, 1280).coerceIn(576, 1500)
                 // Run connect on background thread to avoid ANR
                 Thread { connect() }.start()
                 START_STICKY
@@ -419,7 +422,7 @@ class DnsttVpnService : VpnService() {
                 .addAddress("10.0.0.2", 32)
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer(dnsServer)
-                .setMtu(1500)
+                .setMtu(vpnMtu)
                 .setBlocking(true)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -480,6 +483,10 @@ class DnsttVpnService : VpnService() {
                 }
             } else {
                 Log.d(TAG, "SSH mode - using existing SOCKS5 proxy on port $proxyPort")
+                if (!verifySocks5Listening()) {
+                    throw IllegalStateException("SSH SOCKS5 proxy is not listening on $proxyHost:$proxyPort")
+                }
+                Log.d(TAG, "SSH SOCKS5 proxy verified on $proxyHost:$proxyPort")
             }
 
             // Verify tunnel actually works by making HTTP request through SOCKS5 proxy
