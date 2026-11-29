@@ -77,7 +77,21 @@ jobs:
           sed -i '/ndk {/,/}/d' android/app/build.gradle || true
           sed -i '/abiFilters/d' android/app/build.gradle || true
           sed -i '/targetCompatibility = JavaVersion.VERSION_17/a\        coreLibraryDesugaringEnabled true' android/app/build.gradle
-          sed -i "/^dependencies {/a\    implementation fileTree(dir: 'libs', include: ['*.aar'])\n    implementation 'com.github.mwiede:jsch:0.2.18'\n    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3'\n    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'\n    implementation 'androidx.core:core-ktx:1.13.1'\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'" android/app/build.gradle
+          python3 - <<'PY'
+          p = "android/app/build.gradle"
+          s = open(p).read()
+          deps = """dependencies {
+              implementation fileTree(dir: 'libs', include: ['*.aar'])
+              implementation 'com.github.mwiede:jsch:0.2.18'
+              implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3'
+              implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+              implementation 'androidx.core:core-ktx:1.13.1'
+              coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
+          """
+          if "com.github.mwiede:jsch" not in s:
+              s = s.replace("dependencies {", deps, 1)
+          open(p, "w").write(s)
+          PY
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "flutter.sdk=$FLUTTER_ROOT" >> android/local.properties
       - name: pub get
