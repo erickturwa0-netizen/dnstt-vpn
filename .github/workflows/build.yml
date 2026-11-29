@@ -3,8 +3,6 @@ name: Build DNSTT VPN APK
 on:
   push:
     branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -14,116 +12,90 @@ jobs:
     timeout-minutes: 40
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
-      - name: Setup Flutter 3.24.5
-        uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.24.5'
-          channel: 'stable'
+          channel: stable
           cache: true
 
-      - name: Flutter doctor
-        run: flutter doctor -v
-
-      - name: Backup custom sources before flutter create
+      - name: Backup custom sources
         run: |
           cp -a lib lib_backup
           mkdir -p android_kotlin_backup
-          if [ -d android/app/src/main/kotlin ]; then
-            cp -a android/app/src/main/kotlin android_kotlin_backup/
-          fi
-          if [ -f android/app/src/main/AndroidManifest.xml ]; then
-            cp android/app/src/main/AndroidManifest.xml android_manifest_backup.xml
-          fi
+          [ -d android/app/src/main/kotlin ] && cp -a android/app/src/main/kotlin android_kotlin_backup/ || true
+          [ -f android/app/src/main/AndroidManifest.xml ] && cp android/app/src/main/AndroidManifest.xml android_manifest_backup.xml || true
 
-      # project-name "vpn" => package com.dnstt.vpn
-      - name: Generate Android scaffolding
-        run: |
-          flutter create . --project-name vpn --org com.dnstt --platforms=android
+      - name: Scaffold Android
+        run: flutter create . --project-name vpn --org com.dnstt --platforms=android
 
-      - name: Restore custom sources (lib + kotlin + manifest)
+      - name: Restore custom sources
         run: |
           set -e
-          # Restore our Dart code (flutter create overwrites lib/main.dart)
-          rm -rf lib
-          cp -a lib_backup lib
-
-          # Restore Kotlin VPN service + MainActivity
+          rm -rf lib && cp -a lib_backup lib
           mkdir -p android/app/src/main/kotlin
-          if [ -d android_kotlin_backup/kotlin ]; then
-            cp -a android_kotlin_backup/kotlin/. android/app/src/main/kotlin/
-          fi
+          [ -d android_kotlin_backup/kotlin ] && cp -a android_kotlin_backup/kotlin/. android/app/src/main/kotlin/ || true
+          [ -f android_manifest_backup.xml ] && cp android_manifest_backup.xml android/app/src/main/AndroidManifest.xml || true
 
-          if [ -f android_manifest_backup.xml ]; then
-            cp android_manifest_backup.xml android/app/src/main/AndroidManifest.xml
-          fi
-
-          # Force package / SDK
+          # Fix package + remove abiFilters
           if [ -f android/app/build.gradle ]; then
             sed -i 's/namespace = .*/namespace = "com.dnstt.vpn"/' android/app/build.gradle || true
             sed -i 's/applicationId = .*/applicationId = "com.dnstt.vpn"/' android/app/build.gradle || true
             sed -i 's/minSdk = .*/minSdk = 24/' android/app/build.gradle || true
             sed -i 's/targetSdk = .*/targetSdk = 34/' android/app/build.gradle || true
             sed -i 's/compileSdk = .*/compileSdk = 34/' android/app/build.gradle || true
-            # Remove abiFilters to avoid split conflicts
             sed -i '/ndk {/,/}/d' android/app/build.gradle || true
             sed -i '/abiFilters/d' android/app/build.gradle || true
           fi
-
-          # Remove default MainActivity under wrong package paths
           find android/app/src/main -type f \( -name 'MainActivity.kt' -o -name 'MainActivity.java' \) ! -path '*/com/dnstt/vpn/*' -delete || true
 
-          echo "=== lib tree ==="
-          find lib -type f | sort
-          echo "=== kotlin ==="
-          find android/app/src/main/kotlin -type f | sort
-
-      - name: Create local.properties
-        run: |
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "flutter.sdk=$FLUTTER_ROOT" >> android/local.properties
 
-      - name: Get Flutter dependencies
+          echo "=== lib ===" && find lib -type f | sort
+
+      - name: pub get
         run: flutter pub get
 
-      - name: Dart analyze
-        run: flutter analyze || true
-
-      - name: Accept Android licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Build release APK (arm64)
+      - name: Dart analyze (fail on errors)
         run: |
           set -o pipefail
-          flutter build apk --release --target-platform android-arm64 --verbose 2>&1 | tee build_log.txt
+          flutter analyze 2>&1 | tee analyze_log.txt
+          # Fail only on actual errors (not infos/warnings)
+          if grep -E "error •|Error:" analyze_log.txt; then
+            echo "Dart analyze found errors"
+            exit 1
+          fi
 
-      - name: Upload build log on failure
+      - name: Accept licenses
+        run: yes | sdkmanager --licenses || true
+
+      - name: Build APK
+        run: |
+          set -o pipefail
+          flutter build apk --release --target-platform android-arm64 2>&1 | tee build_log.txt
+
+      - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log
-          path: build_log.txt
-          retention-days: 7
+          name: build-logs
+          path: |
+            analyze_log.txt
+            build_log.txt
+          if-no-files-found: ignore
 
-      - name: List generated APKs
-        if: success()
-        run: find build/app/outputs -name "*.apk" -exec ls -lh {} \; || true
-
-      - name: Upload APK artifact
+      - name: Upload APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: dnstt-vpn-apk
-          path: |
-            build/app/outputs/flutter-apk/*.apk
-            build/app/outputs/apk/**/*.apk
+          path: build/app/outputs/flutter-apk/*.apk
           if-no-files-found: warn
           retention-days: 30

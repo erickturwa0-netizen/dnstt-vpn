@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import 'providers/vpn_provider.dart';
 import 'providers/server_provider.dart';
@@ -12,9 +11,6 @@ import 'services/notification_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  try {
-    FlutterForegroundTask.initCommunicationPort();
-  } catch (_) {}
 
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
@@ -59,11 +55,6 @@ class DnsttVpnApp extends StatelessWidget {
           backgroundColor: Color(0xFF0D1117),
           elevation: 0,
           centerTitle: true,
-        ),
-        // CardTheme is correct for Flutter 3.24
-        cardTheme: const CardTheme(
-          color: Color(0xFF161B22),
-          elevation: 0,
         ),
       ),
       home: const MainShell(),
