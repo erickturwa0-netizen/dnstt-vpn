@@ -1,0 +1,13 @@
+[
+  {
+    "name": "TZ VPS 1",
+    "domain": "dns.vpn-yako.com",
+    "pubkey": "PUBKEY_YAKO",
+    "nameserver": "8.8.8.8:53",
+    "transport": "udp",
+    "ssh_user": "user-wa-ssh",
+    "ssh_pass": "password",
+    "country": "TZ",
+    "isActive": true
+  }
+]
