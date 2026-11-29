@@ -33,33 +33,58 @@ jobs:
       - name: Flutter doctor
         run: flutter doctor -v
 
+      - name: Backup custom sources before flutter create
+        run: |
+          cp -a lib lib_backup
+          mkdir -p android_kotlin_backup
+          if [ -d android/app/src/main/kotlin ]; then
+            cp -a android/app/src/main/kotlin android_kotlin_backup/
+          fi
+          if [ -f android/app/src/main/AndroidManifest.xml ]; then
+            cp android/app/src/main/AndroidManifest.xml android_manifest_backup.xml
+          fi
+
+      # project-name "vpn" => package com.dnstt.vpn
       - name: Generate Android scaffolding
         run: |
           flutter create . --project-name vpn --org com.dnstt --platforms=android
 
-      - name: Restore custom native sources & fix Gradle
+      - name: Restore custom sources (lib + kotlin + manifest)
         run: |
           set -e
-          mkdir -p android/app/src/main/kotlin/com/dnstt/vpn
+          # Restore our Dart code (flutter create overwrites lib/main.dart)
+          rm -rf lib
+          cp -a lib_backup lib
 
-          # Force package / SDK values
+          # Restore Kotlin VPN service + MainActivity
+          mkdir -p android/app/src/main/kotlin
+          if [ -d android_kotlin_backup/kotlin ]; then
+            cp -a android_kotlin_backup/kotlin/. android/app/src/main/kotlin/
+          fi
+
+          if [ -f android_manifest_backup.xml ]; then
+            cp android_manifest_backup.xml android/app/src/main/AndroidManifest.xml
+          fi
+
+          # Force package / SDK
           if [ -f android/app/build.gradle ]; then
             sed -i 's/namespace = .*/namespace = "com.dnstt.vpn"/' android/app/build.gradle || true
             sed -i 's/applicationId = .*/applicationId = "com.dnstt.vpn"/' android/app/build.gradle || true
             sed -i 's/minSdk = .*/minSdk = 24/' android/app/build.gradle || true
             sed -i 's/targetSdk = .*/targetSdk = 34/' android/app/build.gradle || true
             sed -i 's/compileSdk = .*/compileSdk = 34/' android/app/build.gradle || true
-
-            # REMOVE ndk abiFilters — conflicts with flutter --split-per-abi / --target-platform
+            # Remove abiFilters to avoid split conflicts
             sed -i '/ndk {/,/}/d' android/app/build.gradle || true
             sed -i '/abiFilters/d' android/app/build.gradle || true
           fi
 
-          # Drop conflicting default MainActivity under other packages
+          # Remove default MainActivity under wrong package paths
           find android/app/src/main -type f \( -name 'MainActivity.kt' -o -name 'MainActivity.java' \) ! -path '*/com/dnstt/vpn/*' -delete || true
 
-          echo "=== android/app/build.gradle ==="
-          cat android/app/build.gradle
+          echo "=== lib tree ==="
+          find lib -type f | sort
+          echo "=== kotlin ==="
+          find android/app/src/main/kotlin -type f | sort
 
       - name: Create local.properties
         run: |
@@ -69,19 +94,16 @@ jobs:
       - name: Get Flutter dependencies
         run: flutter pub get
 
-      - name: Analyze (non-blocking)
+      - name: Dart analyze
         run: flutter analyze || true
 
       - name: Accept Android licenses
         run: yes | sdkmanager --licenses || true
 
-      # Build arm64 only — do NOT combine abiFilters in gradle with --split-per-abi
-      - name: Build release APK (arm64-v8a)
+      - name: Build release APK (arm64)
         run: |
           set -o pipefail
-          flutter build apk --release \
-            --target-platform android-arm64 \
-            --verbose 2>&1 | tee build_log.txt
+          flutter build apk --release --target-platform android-arm64 --verbose 2>&1 | tee build_log.txt
 
       - name: Upload build log on failure
         if: failure()
