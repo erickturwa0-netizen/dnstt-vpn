@@ -1,0 +1,146 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
+import '../models/server.dart';
+import '../services/notification_service.dart';
+import '../services/vpn_service.dart';
+
+enum VpnStatus { disconnected, connecting, connected, disconnecting }
+
+class VpnProvider extends ChangeNotifier {
+  VpnStatus _status = VpnStatus.disconnected;
+  Server? _connectedServer;
+  String _currentIp = '—';
+  double _downloadSpeed = 0;
+  double _uploadSpeed = 0;
+  int _ping = 0;
+  Duration _connectionTime = Duration.zero;
+  Timer? _statsTimer;
+  DateTime? _connectedAt;
+  String? _lastError;
+  String _stage = '';
+  StreamSubscription? _statusSub;
+
+  VpnStatus get status => _status;
+  Server? get connectedServer => _connectedServer;
+  String get currentIp => _currentIp;
+  double get downloadSpeed => _downloadSpeed;
+  double get uploadSpeed => _uploadSpeed;
+  int get ping => _ping;
+  Duration get connectionTime => _connectionTime;
+  bool get isConnected => _status == VpnStatus.connected;
+  bool get isConnecting => _status == VpnStatus.connecting;
+  String? get lastError => _lastError;
+  String get stage => _stage;
+
+  final VpnService _vpnService = VpnService();
+
+  VpnProvider() { _listenStatus(); }
+
+  void _listenStatus() {
+    _statusSub?.cancel();
+    _statusSub = _vpnService.statusStream.listen((event) {
+      switch (event) {
+        case 'dnstt_started':
+          _stage = 'Connecting DNSTT...';
+          _status = VpnStatus.connecting;
+          break;
+        case 'ssh_connected':
+          _stage = 'Connecting SSH...';
+          _status = VpnStatus.connecting;
+          break;
+        case 'tunnel_started':
+          _stage = 'Connected';
+          _status = VpnStatus.connected;
+          _connectedAt = DateTime.now();
+          _lastError = null;
+          _startStats();
+          final name = _connectedServer?.name ?? 'VPN';
+          NotificationService.showConnected(name);
+          NotificationService.showConnectedSuccess(name);
+          break;
+        case 'ssh_failed':
+          _lastError = 'SSH Failed';
+          _status = VpnStatus.disconnected;
+          _stage = '';
+          NotificationService.showError('SSH Failed');
+          break;
+        case 'dnstt_failed':
+          _lastError = 'DNSTT Failed';
+          _status = VpnStatus.disconnected;
+          _stage = '';
+          break;
+        case 'tunnel_failed':
+          _lastError = 'Tunnel Failed';
+          _status = VpnStatus.disconnected;
+          _stage = '';
+          break;
+        case 'disconnected':
+          _status = VpnStatus.disconnected;
+          _stage = '';
+          break;
+      }
+      notifyListeners();
+    });
+  }
+
+  Future<void> connect(Server server) async {
+    if (_status == VpnStatus.connecting || _status == VpnStatus.connected) return;
+    _status = VpnStatus.connecting;
+    _connectedServer = server;
+    _lastError = null;
+    _stage = 'Connecting DNSTT...';
+    notifyListeners();
+    try {
+      final prepared = await _vpnService.prepare();
+      if (!prepared) {
+        _lastError = 'VPN permission denied';
+        _status = VpnStatus.disconnected;
+        _stage = '';
+        notifyListeners();
+        return;
+      }
+      await NotificationService.showConnecting(server.name);
+      await _vpnService.start(
+        pubkey: server.pubkey,
+        domain: server.domain,
+        nameserver: server.udpTarget,
+        sshUser: server.sshUser,
+        sshPass: server.sshPass,
+      );
+    } catch (e) {
+      _lastError = 'Connection failed';
+      _status = VpnStatus.disconnected;
+      _stage = '';
+      notifyListeners();
+    }
+  }
+
+  Future<void> disconnect() async {
+    _status = VpnStatus.disconnecting;
+    notifyListeners();
+    try { await _vpnService.stop(); } catch (_) {}
+    _statsTimer?.cancel();
+    _status = VpnStatus.disconnected;
+    _connectedServer = null;
+    _stage = '';
+    await NotificationService.showDisconnected();
+    notifyListeners();
+  }
+
+  void _startStats() {
+    _statsTimer?.cancel();
+    _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_connectedAt != null) {
+        _connectionTime = DateTime.now().difference(_connectedAt!);
+      }
+      notifyListeners();
+    });
+  }
+
+  @override
+  void dispose() {
+    _statusSub?.cancel();
+    _statsTimer?.cancel();
+    super.dispose();
+  }
+}
