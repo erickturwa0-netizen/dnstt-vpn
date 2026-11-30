@@ -424,6 +424,44 @@ func dnsNameCapacity(domain dns.Name) int {
 	return capacity
 }
 
+
+var dnsQuerySlots = make(chan struct{}, 16)
+
+// probeResolverQueryCapacity tests progressively larger DNS questions against
+// the selected resolver. A syntactically valid response indicates acceptance.
+func probeResolverQueryCapacity(remote net.Addr, domain dns.Name) int {
+	udpAddr, ok := remote.(*net.UDPAddr)
+	if !ok { return 0 }
+	maxName := dnsNameCapacity(domain)
+	best := 0
+	for _, percent := range []int{50, 60, 80, 100} {
+		target := maxName * percent / 100
+		labelLen := target
+		if labelLen > 63 { labelLen = 63 }
+		if labelLen < 8 { continue }
+		name, err := dns.NewName(append([][]byte{bytes.Repeat([]byte("a"), labelLen)}, domain...))
+		if err != nil { continue }
+		var idBytes [2]byte
+		if _, err := rand.Read(idBytes[:]); err != nil { continue }
+		query := &dns.Message{ID:binary.BigEndian.Uint16(idBytes[:]), Flags:0x0100,
+			Question:[]dns.Question{{Name:name,Type:dns.RRTypeTXT,Class:dns.ClassIN}}}
+		wire, err := query.WireFormat()
+		if err != nil { continue }
+		probe, err := net.DialUDP("udp4", nil, udpAddr)
+		if err != nil { break }
+		_ = probe.SetDeadline(time.Now().Add(900 * time.Millisecond))
+		if _, err = probe.Write(wire); err == nil {
+			buf := make([]byte, 4096)
+			n, readErr := probe.Read(buf)
+			if readErr == nil && n >= 12 {
+				if _, parseErr := dns.MessageFromWireFormat(buf[:n]); parseErr == nil { best = target }
+			}
+		}
+		probe.Close()
+	}
+	return best
+}
+
 // DNSPacketConn wraps a PacketConn to do DNS encoding/decoding
 type dnsPacketConn struct {
 	clientID turbotunnel.ClientID
