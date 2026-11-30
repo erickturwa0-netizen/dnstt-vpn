@@ -20,7 +20,9 @@ class ServerCard extends StatelessWidget {
     final subtitle = server.isLocked
         ? (server.isExpired
             ? 'Locked config • Expired'
-            : 'Locked config • Expires ' + server.expiresAt!.toLocal().toString().substring(0, 16))
+            : server.expiresAt == null
+                ? 'Locked config'
+                : 'Locked config • Expires ' + server.expiresAt!.toLocal().toString().substring(0, 16))
         : server.domain + ' • ' + server.nameserver;
 
     return Card(
