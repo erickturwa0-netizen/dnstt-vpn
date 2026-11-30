@@ -112,13 +112,98 @@ class MainActivity : FlutterActivity() {
         return if (value.count { it == ':' } == 1) value.substringBeforeLast(':') else value
     }
 
+    private fun normalizeDnsEndpoint(endpoint: String): String {
+        val value = endpoint.trim()
+        if (value.isEmpty()) return "8.8.8.8:53"
+        if (value.startsWith("[")) {
+            val close = value.indexOf(']')
+            if (close >= 0 && value.substring(close + 1).startsWith(":")) return value
+            return "$value:53"
+        }
+        return when (value.count { it == ':' }) {
+            0 -> "$value:53"
+            1 -> value
+            else -> "[$value]:53"
+        }
+    }
+
+    private fun parseLocalEndpoint(
+        endpoint: String,
+        defaultHost: String,
+        defaultPort: Int
+    ): Pair<String, Int> {
+        val value = endpoint.trim()
+        val host: String
+        val port: Int
+        if (value.startsWith("[")) {
+            val close = value.indexOf(']')
+            if (close <= 1) throw IllegalArgumentException("Invalid local endpoint: $endpoint")
+            host = value.substring(1, close)
+            val suffix = value.substring(close + 1)
+            port = if (suffix.startsWith(":")) suffix.substring(1).toInt() else defaultPort
+        } else if (value.count { it == ':' } == 1) {
+            host = value.substringBeforeLast(':')
+            port = value.substringAfterLast(':').toInt()
+        } else {
+            host = if (value.isBlank()) defaultHost else value
+            port = defaultPort
+        }
+        if (host.isBlank() || port !in 1..65535) {
+            throw IllegalArgumentException("Invalid local endpoint: $endpoint")
+        }
+        return host to port
+    }
+
+    /**
+     * DNSTT performs its own handshake over DNS/UDP. Retry the configured resolver
+     * twice, then try Cloudflare DNS once before reporting a connection failure.
+     */
+    private fun startDnsttWithRetries(
+        primaryEndpoint: String,
+        domain: String,
+        publicKey: String,
+        listenAddress: String
+    ): Pair<mobile.DnsttClient, String> {
+        val primary = normalizeDnsEndpoint(primaryEndpoint)
+        val resolvers = mutableListOf(primary, primary, primary)
+        if (!primary.equals("1.1.1.1:53", ignoreCase = true)) {
+            resolvers.add("1.1.1.1:53")
+        }
+        var lastError: Exception? = null
+
+        resolvers.forEachIndexed { index, resolver ->
+            var candidate: mobile.DnsttClient? = null
+            try {
+                postEvent("log:DNSTT UDP attempt ${index + 1}/${resolvers.size} via $resolver")
+                candidate = Mobile.newClient(resolver, domain, publicKey, listenAddress)
+                candidate.start()
+                if (candidate.isRunning != true) {
+                    throw IllegalStateException("DNSTT client did not enter running state")
+                }
+                postEvent("log:DNSTT UDP handshake completed via $resolver")
+                return Pair(candidate, resolver)
+            } catch (e: Exception) {
+                lastError = e
+                try { candidate?.stop() } catch (_: Exception) {}
+                postEvent("log:DNSTT attempt ${index + 1} failed via $resolver: ${e.message ?: e.javaClass.simpleName}")
+                if (index < resolvers.lastIndex) Thread.sleep(700)
+            }
+        }
+
+        throw IllegalStateException(
+            "DNSTT UDP failed after ${resolvers.size} attempts: ${lastError?.message ?: "no response"}",
+            lastError
+        )
+    }
+
     private fun startSshVpn(args: Map<String, Any?>, result: MethodChannel.Result) {
         val publicKey = args["pubkey"] as? String ?: ""
         val domain = args["domain"] as? String ?: ""
         val dnsEndpoint = args["nameserver"] as? String ?: "8.8.8.8:53"
         val sshUser = args["ssh_user"] as? String ?: ""
         val sshPass = args["ssh_pass"] as? String ?: ""
-        val dnsHost = resolverHost(dnsEndpoint)
+        val dnsttLocal = args["dnstt_local"] as? String ?: "127.0.0.1:2222"
+        val socksLocal = args["socks_local"] as? String ?: "127.0.0.1:1080"
         if (publicKey.isBlank() || domain.isBlank() || sshUser.isBlank() || sshPass.isBlank()) {
             postEvent("tunnel_failed")
             result.error("INVALID_CONFIG", "DNSTT domain, public key, SSH username and password are required.", null)
@@ -128,12 +213,16 @@ class MainActivity : FlutterActivity() {
         engineScope.launch {
             var dnsttStarted = false
             try {
+                val (dnsttHost, dnsttPort) = parseLocalEndpoint(dnsttLocal, "127.0.0.1", 2222)
+                val (socksHost, socksPort) = parseLocalEndpoint(socksLocal, "127.0.0.1", 1080)
+                val dnsttListenAddress = "$dnsttHost:$dnsttPort"
                 postEvent("dnstt_started")
-                val client = Mobile.newClient(dnsEndpoint, domain, publicKey, "127.0.0.1:7001")
-                client.start()
+                val (client, activeDnsEndpoint) = startDnsttWithRetries(
+                    dnsEndpoint, domain, publicKey, dnsttListenAddress
+                )
                 dnsttClient = client
                 dnsttStarted = true
-                val ssh = SshTunnelClient()
+                val ssh = SshTunnelClient(dnsttHost, dnsttPort, socksHost, socksPort)
                 sshClient = ssh
                 if (!ssh.connect(username = sshUser, password = sshPass)) {
                     throw IllegalStateException(ssh.lastError ?: "SSH login failed")
@@ -141,13 +230,13 @@ class MainActivity : FlutterActivity() {
                 postEvent("ssh_connected")
                 val serviceIntent = Intent(this@MainActivity, DnsttVpnService::class.java).apply {
                     action = DnsttVpnService.ACTION_CONNECT
-                    putExtra(DnsttVpnService.EXTRA_PROXY_HOST, "127.0.0.1")
-                    putExtra(DnsttVpnService.EXTRA_PROXY_PORT, 7000)
-                    putExtra(DnsttVpnService.EXTRA_DNS_SERVER, dnsHost)
+                    putExtra(DnsttVpnService.EXTRA_PROXY_HOST, socksHost)
+                    putExtra(DnsttVpnService.EXTRA_PROXY_PORT, socksPort)
+                    putExtra(DnsttVpnService.EXTRA_DNS_SERVER, resolverHost(activeDnsEndpoint))
                     putExtra(DnsttVpnService.EXTRA_TUNNEL_DOMAIN, domain)
                     putExtra(DnsttVpnService.EXTRA_PUBLIC_KEY, publicKey)
                     putExtra(DnsttVpnService.EXTRA_SSH_MODE, true)
-                    putExtra(DnsttVpnService.EXTRA_MTU, (args["mtu"] as? Number)?.toInt() ?: 1280)
+                    putExtra(DnsttVpnService.EXTRA_MTU, (args["mtu"] as? Number)?.toInt() ?: 1200)
                 }
                 withContext(Dispatchers.Main) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent) else startService(serviceIntent)
@@ -158,9 +247,12 @@ class MainActivity : FlutterActivity() {
                 sshClient = null
                 try { dnsttClient?.stop() } catch (_: Exception) {}
                 dnsttClient = null
+                val failureMessage = e.message ?: e.javaClass.simpleName
                 postEvent(if (dnsttStarted) "ssh_failed" else "dnstt_failed")
-                postEvent("tunnel_failed")
-                withContext(Dispatchers.Main) { result.error("TUNNEL_START_FAILED", e.message ?: "DNSTT/SSH connection failed", null) }
+                postEvent("tunnel_failed:$failureMessage")
+                withContext(Dispatchers.Main) {
+                    result.error("TUNNEL_START_FAILED", failureMessage, null)
+                }
             }
         }
     }
