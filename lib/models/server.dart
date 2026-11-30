@@ -15,6 +15,8 @@ class Server {
   final String sshPass;
   final bool isCustom;
   final String? id;
+  final bool isLocked;
+  final DateTime? expiresAt;
 
   Server({
     required this.name,
@@ -33,7 +35,12 @@ class Server {
     required this.sshPass,
     this.isCustom = false,
     this.id,
+    this.isLocked = false,
+    this.expiresAt,
   });
+
+  bool get isExpired =>
+      expiresAt != null && !DateTime.now().isBefore(expiresAt!);
 
   factory Server.fromJson(Map<String, dynamic> json, {bool custom = false}) {
     String ns = json['nameserver'] as String? ?? '8.8.8.8';
@@ -55,6 +62,10 @@ class Server {
       sshPass: json['ssh_pass'] as String? ?? json['sshPass'] as String? ?? '',
       isCustom: custom || (json['isCustom'] as bool? ?? false),
       id: json['id'] as String?,
+      isLocked: json['isLocked'] as bool? ?? false,
+      expiresAt: json['expiresAt'] is String
+          ? DateTime.tryParse(json['expiresAt'] as String)
+          : null,
     );
   }
 
@@ -74,6 +85,8 @@ class Server {
         'ssh_user': sshUser,
         'ssh_pass': sshPass,
         'isCustom': isCustom,
+        'isLocked': isLocked,
+        if (expiresAt != null) 'expiresAt': expiresAt!.toUtc().toIso8601String(),
         if (id != null) 'id': id,
       };
 
@@ -91,6 +104,8 @@ class Server {
     String? dnsQuerySize,
     bool? isCustom,
     String? id,
+    bool? isLocked,
+    DateTime? expiresAt,
   }) {
     return Server(
       name: name ?? this.name,
@@ -102,6 +117,8 @@ class Server {
       country: country ?? this.country,
       isCustom: isCustom ?? this.isCustom,
       id: id ?? this.id,
+      isLocked: isLocked ?? this.isLocked,
+      expiresAt: expiresAt ?? this.expiresAt,
       type: type,
       transport: transport,
       dnsTransport: dnsTransport ?? this.dnsTransport,
