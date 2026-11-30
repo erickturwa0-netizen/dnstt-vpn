@@ -613,15 +613,26 @@ class DnsttVpnService : VpnService() {
     }
 
     private fun runVpnLoop() {
-        val vpnFd = vpnInterface?.fileDescriptor ?: return
-        val inputStream = FileInputStream(vpnFd)
-        val outputStream = FileOutputStream(vpnFd)
-        val packet = ByteBuffer.allocate(32767)
-        var lastCleanup = System.currentTimeMillis()
-
+        var inputStream: FileInputStream? = null
+        var outputStream: FileOutputStream? = null
         try {
+            val vpnFd = vpnInterface?.fileDescriptor
+                ?: throw IllegalStateException("TUN file descriptor is unavailable")
+            inputStream = FileInputStream(vpnFd)
+            outputStream = FileOutputStream(vpnFd)
+            val input = inputStream ?: throw IllegalStateException("TUN input stream unavailable")
+            val output = outputStream ?: throw IllegalStateException("TUN output stream unavailable")
+            val packet = ByteBuffer.allocate(32767)
+            var lastCleanup = System.currentTimeMillis()
+
+            Log.i(TAG, "Kotlin TUN packet loop started")
             while (shouldRun.get()) {
-                val length = inputStream.channel.read(packet)
+                packet.clear()
+                val length = input.channel.read(packet)
+                if (length < 0) {
+                    if (shouldRun.get()) throw java.io.IOException("TUN input reached end of stream")
+                    break
+                }
                 if (length > 0) {
                     tunTxPackets.incrementAndGet()
                     tunTxBytes.addAndGet(length.toLong())
@@ -632,46 +643,55 @@ class DnsttVpnService : VpnService() {
                     val ipHeader = IPv4Header.parse(packetBytes)
                     if (ipHeader != null) {
                         when (ipHeader.protocol) {
-                            6.toByte() -> processTcpPacket(ipHeader, outputStream)
-                            17.toByte() -> processUdpPacket(ipHeader, outputStream)
-                            1.toByte() -> {} // ICMP discarded silently
+                            6.toByte() -> processTcpPacket(ipHeader, output)
+                            17.toByte() -> processUdpPacket(ipHeader, output)
+                            1.toByte() -> Log.v(TAG, "ICMP packet ignored by SOCKS5 transport")
                         }
                     }
-
-                    packet.clear()
                 } else {
                     Thread.sleep(1)
                 }
 
-                // Periodically clean up closed connections (every 10s)
                 val now = System.currentTimeMillis()
                 if (now - lastCleanup > 10000) {
                     lastCleanup = now
                     val closedKeys = tcpConnections.entries
                         .filter { it.value.state == TcpConnection.State.CLOSED }
                         .map { it.key }
-                    for (key in closedKeys) {
-                        tcpConnections.remove(key)
-                    }
+                    for (key in closedKeys) tcpConnections.remove(key)
                     if (closedKeys.isNotEmpty()) {
-                        Log.d(TAG, "Cleaned up ${closedKeys.size} closed connections, active: ${tcpConnections.size}")
+                        Log.d(TAG, "Cleaned up ${closedKeys.size} closed TCP connections")
                     }
                 }
             }
+            Log.i(TAG, "Kotlin TUN packet loop stopped")
         } catch (t: Throwable) {
             if (shouldRun.get()) {
+                val detail = t.message ?: t.javaClass.simpleName
                 recordCrash("TUN packet loop failed", t)
-                Log.e(TAG, "TUN failed: ${t.message}", t)
+                Log.e(TAG, "TUN failed: $detail", t)
+                shouldRun.set(false)
+                isRunning.set(false)
+                trafficStatsProvider = null
+                try { vpnInterface?.close() } catch (closeError: Throwable) {
+                    recordCrash("TUN descriptor close after packet-loop failure", closeError)
+                }
+                vpnInterface = null
+                releaseWakeLock()
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    try { stateCallback?.invoke("error:TUN failed: ${t.message ?: t.javaClass.simpleName}") } catch (_: Throwable) {}
+                    try {
+                        stateCallback?.invoke("error:TUN failed: $detail")
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    } catch (_: Throwable) {}
                 }
             }
         } finally {
-            try {
-                inputStream.close()
-                outputStream.close()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error closing streams", e)
+            try { inputStream?.close() } catch (e: Exception) {
+                Log.w(TAG, "TUN input stream close failed: ${e.message}")
+            }
+            try { outputStream?.close() } catch (e: Exception) {
+                Log.w(TAG, "TUN output stream close failed: ${e.message}")
             }
         }
     }
