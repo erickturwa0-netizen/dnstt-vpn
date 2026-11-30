@@ -54,6 +54,7 @@ class DnsttVpnService : VpnService() {
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
+    private var hevTun2Socks: HevTun2Socks? = null
     private var proxyHost: String = "127.0.0.1"
     private var proxyPort: Int = 7000
     private var dnsServer: String = "8.8.8.8"
@@ -192,105 +193,87 @@ class DnsttVpnService : VpnService() {
     }
 
     /**
-     * Verifies the tunnel actually works by making an HTTP request through the SOCKS5 proxy.
-     * Returns true if the tunnel is working, false otherwise.
+     * Verifies the real upstream path, not merely that the local SOCKS5 port accepts TCP.
+     * The app is excluded from VPN routing, so this test reaches the local proxy directly.
      */
-    private fun verifyTunnelConnection(timeoutMs: Int = 10000): Boolean {
+    private fun verifyTunnelConnection(timeoutMs: Int = 30000): Boolean {
         return try {
-            Log.d(TAG, "Verifying tunnel connection via HTTP request...")
+            Log.d(TAG, "Checking SOCKS5 CONNECT to api.ipify.org:80")
+            java.net.Socket().use { socket ->
+                socket.soTimeout = timeoutMs
+                socket.tcpNoDelay = true
+                socket.connect(java.net.InetSocketAddress(proxyHost, proxyPort), 10000)
+                val input = socket.getInputStream()
+                val output = socket.getOutputStream()
 
-            // Connect to SOCKS5 proxy
-            val socket = java.net.Socket()
-            socket.soTimeout = timeoutMs
-            socket.connect(java.net.InetSocketAddress(proxyHost, proxyPort), 5000)
-
-            val output = socket.getOutputStream()
-            val input = socket.getInputStream()
-
-            // SOCKS5 handshake - greeting (no auth)
-            output.write(byteArrayOf(0x05, 0x01, 0x00))
-            output.flush()
-
-            // Read server response (should be 0x05, 0x00 for no auth)
-            val authResponse = ByteArray(2)
-            val authRead = input.read(authResponse)
-            if (authRead != 2 || authResponse[0] != 0x05.toByte() || authResponse[1] != 0x00.toByte()) {
-                Log.w(TAG, "SOCKS5 auth failed: ${authResponse.contentToString()}")
-                socket.close()
-                return false
-            }
-
-            // SOCKS5 connect request to api.ipify.org:80
-            val targetHost = "api.ipify.org"
-            val targetPort = 80
-            val connectRequest = ByteArray(7 + targetHost.length)
-            connectRequest[0] = 0x05 // SOCKS version
-            connectRequest[1] = 0x01 // CONNECT command
-            connectRequest[2] = 0x00 // Reserved
-            connectRequest[3] = 0x03 // Domain name address type
-            connectRequest[4] = targetHost.length.toByte()
-            System.arraycopy(targetHost.toByteArray(), 0, connectRequest, 5, targetHost.length)
-            connectRequest[5 + targetHost.length] = ((targetPort shr 8) and 0xFF).toByte()
-            connectRequest[6 + targetHost.length] = (targetPort and 0xFF).toByte()
-
-            output.write(connectRequest)
-            output.flush()
-
-            // Read SOCKS5 connect response
-            val connectResponse = ByteArray(10)
-            val responseRead = input.read(connectResponse, 0, 4) // Read first 4 bytes
-            if (responseRead < 4) {
-                Log.w(TAG, "SOCKS5 connect response too short")
-                socket.close()
-                return false
-            }
-
-            if (connectResponse[1] != 0x00.toByte()) {
-                Log.w(TAG, "SOCKS5 connect failed with code: ${connectResponse[1]}")
-                socket.close()
-                return false
-            }
-
-            // Read remaining response based on address type
-            when (connectResponse[3]) {
-                0x01.toByte() -> input.read(ByteArray(6)) // IPv4 + port
-                0x03.toByte() -> {
-                    val domainLen = input.read()
-                    input.read(ByteArray(domainLen + 2)) // domain + port
+                output.write(byteArrayOf(0x05, 0x01, 0x00))
+                output.flush()
+                val greeting = readExactBytes(input, 2)
+                    ?: throw java.io.IOException("SOCKS5 greeting response timed out")
+                if (greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
+                    throw java.io.IOException("SOCKS5 no-auth method rejected")
                 }
-                0x04.toByte() -> input.read(ByteArray(18)) // IPv6 + port
-            }
 
-            // Send HTTP request
-            val httpRequest = "GET /?format=text HTTP/1.1\r\nHost: $targetHost\r\nConnection: close\r\n\r\n"
-            output.write(httpRequest.toByteArray())
-            output.flush()
+                val host = "api.ipify.org".toByteArray(Charsets.US_ASCII)
+                val request = byteArrayOf(0x05, 0x01, 0x00, 0x03, host.size.toByte()) +
+                    host +
+                    byteArrayOf(0x00, 0x50)
+                output.write(request)
+                output.flush()
 
-            // Read HTTP response (just check for 200 OK)
-            val responseBuffer = ByteArray(256)
-            val bytesRead = input.read(responseBuffer)
-            socket.close()
+                val reply = readExactBytes(input, 4)
+                    ?: throw java.io.IOException("SOCKS5 CONNECT response missing")
+                if (reply[0] != 0x05.toByte() || reply[1] != 0x00.toByte()) {
+                    throw java.io.IOException("SOCKS5 CONNECT failed, reply=${reply[1].toInt() and 0xFF}")
+                }
+                when (reply[3].toInt() and 0xFF) {
+                    0x01 -> if (readExactBytes(input, 6) == null) throw java.io.IOException("Short IPv4 SOCKS5 reply")
+                    0x03 -> {
+                        val length = input.read()
+                        if (length < 0 || readExactBytes(input, length + 2) == null) {
+                            throw java.io.IOException("Short domain SOCKS5 reply")
+                        }
+                    }
+                    0x04 -> if (readExactBytes(input, 18) == null) throw java.io.IOException("Short IPv6 SOCKS5 reply")
+                    else -> throw java.io.IOException("Unknown SOCKS5 reply address type")
+                }
 
-            if (bytesRead > 0) {
-                val response = String(responseBuffer, 0, bytesRead)
-                if (response.contains("200 OK") || response.contains("200")) {
-                    Log.d(TAG, "Tunnel verification SUCCESS - HTTP response received")
-                    return true
+                output.write(
+                    "GET /?format=text HTTP/1.1\r\nHost: api.ipify.org\r\nConnection: close\r\n\r\n"
+                        .toByteArray(Charsets.US_ASCII)
+                )
+                output.flush()
+
+                val response = ByteArray(1024)
+                val count = input.read(response)
+                if (count <= 0) throw java.io.IOException("No HTTP response through SOCKS5")
+                val statusLine = String(response, 0, count, Charsets.US_ASCII)
+                    .lineSequence().firstOrNull().orEmpty()
+                val statusCode = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+                val passed = statusLine.startsWith("HTTP/") && statusCode in 200..399
+                if (passed) {
+                    Log.i(TAG, "End-to-end HTTP test passed: $statusLine")
                 } else {
-                    Log.w(TAG, "Tunnel verification got unexpected response: ${response.take(100)}")
-                    return false
+                    Log.e(TAG, "Unexpected HTTP response through SOCKS5: $statusLine")
                 }
+                passed
             }
-
-            Log.w(TAG, "Tunnel verification failed - no HTTP response")
-            false
-        } catch (e: java.net.SocketTimeoutException) {
-            Log.w(TAG, "Tunnel verification timed out")
-            false
         } catch (e: Exception) {
-            Log.w(TAG, "Tunnel verification error: ${e.message}")
+            Log.e(TAG, "End-to-end tunnel verification failed: ${e.message}", e)
             false
         }
+    }
+
+    private fun readExactBytes(input: java.io.InputStream, size: Int): ByteArray? {
+        val bytes = ByteArray(size)
+        var offset = 0
+        while (offset < size) {
+            val count = input.read(bytes, offset, size - offset)
+            if (count < 0) return null
+            if (count == 0) continue
+            offset += count
+        }
+        return bytes
     }
 
     private fun stopDnsttClient() {
@@ -420,7 +403,9 @@ class DnsttVpnService : VpnService() {
             val builder = Builder()
                 .setSession("DNSTT Tunnel")
                 .addAddress("10.0.0.2", 32)
+                .addAddress("fd00::1", 64)
                 .addRoute("0.0.0.0", 0)
+                .addRoute("::", 0)
                 .addDnsServer(dnsServer)
                 .setMtu(vpnMtu)
                 .setBlocking(true)
@@ -489,32 +474,28 @@ class DnsttVpnService : VpnService() {
                 Log.d(TAG, "SSH SOCKS5 proxy verified on $proxyHost:$proxyPort")
             }
 
-            // Verify tunnel actually works by making HTTP request through SOCKS5 proxy
-            // Skip verification in SSH mode (proxy managed externally)
-            if (!isSshMode) {
-                Log.d(TAG, "Verifying tunnel connectivity...")
-                // Use longer timeout for DNS tunnels (they're inherently slow)
-                val verifyTimeout = if (transportType == "slipstream") 15000 else 20000
-                if (!verifyTunnelConnection(verifyTimeout)) {
-                    Log.e(TAG, "Tunnel verification failed - connection not working")
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        stateCallback?.invoke("error")
-                    }
-                    // Clean up
-                    if (transportType == "slipstream") {
-                        stopSlipstreamClient()
-                    } else {
-                        stopDnsttClient()
-                    }
-                    vpnInterface?.close()
-                    vpnInterface = null
-                    releaseWakeLock()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                    return
-                }
-                Log.d(TAG, "Tunnel verification passed")
+            // A listening SOCKS5 port is not proof of internet access. Test a real
+            // outbound TCP/HTTP request before reporting the VPN as connected.
+            Log.d(TAG, "Verifying end-to-end SOCKS5 internet connectivity...")
+            val verifyTimeout = if (transportType == "slipstream") 30000 else 45000
+            if (!verifyTunnelConnection(verifyTimeout)) {
+                throw IllegalStateException("SOCKS5 is listening, but an outbound HTTP request through the tunnel failed")
             }
+            Log.d(TAG, "End-to-end proxy test passed")
+
+            // Hev tun2socks replaces the fragile hand-written TCP packet state
+            // machine. It forwards all TUN TCP traffic to our SOCKS5 proxy and
+            // encapsulates DNS UDP into FWD_UDP over TCP for the SSH handler.
+            val tun = vpnInterface ?: throw IllegalStateException("VPN TUN interface is not established")
+            val tunEngine = HevTun2Socks()
+            tunEngine.start(
+                tun = tun,
+                socksHost = proxyHost,
+                socksPort = proxyPort,
+                mtu = vpnMtu,
+                enableUdpOverTcp = isSshMode
+            )
+            hevTun2Socks = tunEngine
 
             isRunning.set(true)
             shouldRun.set(true)
@@ -526,12 +507,7 @@ class DnsttVpnService : VpnService() {
                 stateCallback?.invoke("connected")
             }
 
-            runningThread = Thread {
-                runVpnLoop()
-            }
-            runningThread?.start()
-
-            Log.d(TAG, "VPN connected successfully with ${if (transportType == "slipstream") "slipstream" else "dnstt"} tunnel")
+            Log.d(TAG, "VPN connected with native tun2socks and ${if (isSshMode) "DNSTT + SSH" else transportType} proxy")
 
         } catch (e: Exception) {
             Log.e(TAG, "Failed to connect VPN", e)
@@ -767,6 +743,14 @@ class DnsttVpnService : VpnService() {
 
         runningThread?.interrupt()
         runningThread = null
+
+        // Stop the native TUN forwarder before closing its file descriptor.
+        try {
+            hevTun2Socks?.stop()
+        } catch (e: Exception) {
+            Log.e(TAG, "Error stopping native tun2socks", e)
+        }
+        hevTun2Socks = null
 
         // Cancel pending SYN processing
         pendingConnections.clear()
