@@ -86,8 +86,8 @@ class Socks5Client(
 
             // Receive response
             val response = ByteArray(2)
-            val bytesRead = inputStream?.read(response) ?: -1
-            if (bytesRead != 2 || response[0] != SOCKS_VERSION.toByte()) {
+            val input = inputStream ?: return false
+            if (!readFully(input, response) || response[0] != SOCKS_VERSION.toByte()) {
                 Log.e(TAG, "Invalid SOCKS5 greeting response")
                 return false
             }
@@ -141,8 +141,8 @@ class Socks5Client(
 
             // Read auth response: VER(1) | STATUS(1)
             val authResponse = ByteArray(2)
-            val bytesRead = inputStream?.read(authResponse) ?: -1
-            if (bytesRead != 2) {
+            val input = inputStream ?: return false
+            if (!readFully(input, authResponse)) {
                 Log.e(TAG, "Invalid auth response length")
                 return false
             }
@@ -181,15 +181,30 @@ class Socks5Client(
             outputStream?.flush()
 
             // Receive command response
-            val response = ByteArray(10) // Can be variable size
-            val bytesRead = inputStream?.read(response) ?: -1
-            
-            // Basic validation
-            if (bytesRead < 4 || response[0] != SOCKS_VERSION.toByte() || response[1] != 0.toByte()) {
+            val input = inputStream ?: return false
+            val response = ByteArray(4)
+            if (!readFully(input, response) ||
+                response[0] != SOCKS_VERSION.toByte() ||
+                response[1] != 0.toByte()) {
                 Log.e(TAG, "SOCKS5 command response invalid")
                 return false
             }
 
+            // Consume the complete variable-length BND.ADDR and BND.PORT.
+            // A single InputStream.read() is not guaranteed to fill the buffer;
+            // leftover reply bytes would otherwise be mistaken for application data.
+            when (response[3].toInt() and 0xFF) {
+                0x01 -> if (!readFully(input, ByteArray(6))) return false
+                0x03 -> {
+                    val length = input.read()
+                    if (length < 0 || !readFully(input, ByteArray(length + 2))) return false
+                }
+                0x04 -> if (!readFully(input, ByteArray(18))) return false
+                else -> {
+                    Log.e(TAG, "Unsupported SOCKS5 reply address type")
+                    return false
+                }
+            }
             return true
 
         } catch (e: IOException) {
