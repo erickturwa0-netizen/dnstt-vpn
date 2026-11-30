@@ -445,15 +445,13 @@ class DnsttVpnService : VpnService() {
             // Remove stale TUN state before assigning the fixed IPv4 address.
             closePreviousTunInterface()
 
-            // The TUN address must match the address configured in HevTun2Socks.
+            // Configure Android's IPv4 TUN interface for the Kotlin packet forwarder.
             Log.i(TAG, "TUN address inayotumika: 10.8.0.2/24")
             Log.i(TAG, "TUN default route: 0.0.0.0/0; MTU=$vpnMtu")
             val builder = Builder()
                 .setSession("DNSTT VPN")
                 .addAddress("10.8.0.2", 24)
-                .addAddress("fd00::1", 64)
                 .addRoute("0.0.0.0", 0)
-                .addRoute("::", 0)
                 .addDnsServer("8.8.8.8")
                 .addDnsServer("1.1.1.1")
                 .apply {
@@ -552,7 +550,7 @@ class DnsttVpnService : VpnService() {
             // (SOCKS5 CONNECT -> SSH direct-tcpip); DNS UDP uses the local
             // SOCKS5 FWD_UDP extension -> SSH DNS-over-TCP channel.
             val tun = vpnInterface ?: throw IllegalStateException("VPN TUN interface is not established")
-            Log.i(TAG, "TUN established: 10.8.0.2 (Android VpnService, no Hev)")
+            Log.i(TAG, "TUN established: 10.8.0.2 (Android VpnService)")
             try { stateCallback?.invoke("log:TUN established: 10.8.0.2 (Android VpnService, no Hev)") } catch (_: Throwable) {}
 
             tunTxPackets.set(0)
