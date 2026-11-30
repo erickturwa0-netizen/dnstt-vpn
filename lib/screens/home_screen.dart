@@ -101,7 +101,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         child: SingleChildScrollView(
                           reverse: true,
                           child: SelectableText(
-                            vpn.logs.join('\\n'),
+                            vpn.logs.join('\n'),
                             style: const TextStyle(
                               fontFamily: 'monospace', fontSize: 11,
                               color: Color(0xFFB8C7D9), height: 1.45),
