@@ -64,6 +64,54 @@ class _HomeScreenState extends State<HomeScreen> {
                 padding: const EdgeInsets.all(12),
                 child: Text(vpn.lastError!, style: const TextStyle(color: Colors.redAccent)),
               ),
+
+            if (vpn.logs.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF111820),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFF263442)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.terminal, size: 18, color: Colors.greenAccent),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text('VPN CONNECTION LOGS',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                          ),
+                          Text(vpn.isConnected ? 'CONNECTED' : vpn.isConnecting ? 'CONNECTING' : 'STATUS',
+                            style: TextStyle(
+                              color: vpn.isConnected ? Colors.greenAccent :
+                                vpn.lastError != null ? Colors.redAccent : Colors.orangeAccent,
+                              fontSize: 10, fontWeight: FontWeight.bold)),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        constraints: const BoxConstraints(maxHeight: 150),
+                        width: double.infinity,
+                        child: SingleChildScrollView(
+                          reverse: true,
+                          child: SelectableText(
+                            vpn.logs.join('\\n'),
+                            style: const TextStyle(
+                              fontFamily: 'monospace', fontSize: 11,
+                              color: Color(0xFFB8C7D9), height: 1.45),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             Expanded(
               child: Center(
                 child: ConnectButton(
