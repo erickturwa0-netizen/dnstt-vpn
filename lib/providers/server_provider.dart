@@ -72,7 +72,7 @@ class ServerProvider extends ChangeNotifier {
           final sshUser = item['ssh_user'] as String? ?? '';
           final sshPass = item['ssh_pass'] as String? ?? '';
           var ns = item['nameserver'] as String? ?? '';
-          if (ns.isNotEmpty && !ns.contains(':')) ns = '${ns}:53';
+          if (ns.isNotEmpty && !ns.contains(':')) ns = ns + ':53';
           if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty ||
               !ns.endsWith(':53') || (item['transport'] != null && item['transport'] != 'udp')) {
             throw const FormatException('Invalid server configuration');
@@ -91,7 +91,7 @@ class ServerProvider extends ChangeNotifier {
         notifyListeners();
         return true;
       }
-      _error = 'Failed (${res.statusCode})';
+      _error = 'Failed (' + res.statusCode.toString() + ')';
     } catch (e) {
       _error = e.toString();
     }
@@ -100,7 +100,11 @@ class ServerProvider extends ChangeNotifier {
     return false;
   }
 
-  void selectServer(Server server) { _selected = server; notifyListeners(); }
+  void selectServer(Server server) {
+    if (server.isExpired) return;
+    _selected = server;
+    notifyListeners();
+  }
 
   List<Server> search(String query) {
     if (query.isEmpty) return servers;
@@ -108,7 +112,7 @@ class ServerProvider extends ChangeNotifier {
     return servers.where((s) =>
         s.name.toLowerCase().contains(q) ||
         s.country.toLowerCase().contains(q) ||
-        s.domain.toLowerCase().contains(q)).toList();
+        (!s.isLocked && s.domain.toLowerCase().contains(q))).toList();
   }
 
   Future<void> addCustom(Server server) async {
@@ -121,7 +125,7 @@ class ServerProvider extends ChangeNotifier {
 
   Future<void> updateCustom(Server server) async {
     final idx = _customServers.indexWhere((s) => s.id == server.id);
-    if (idx < 0) return;
+    if (idx < 0 || _customServers[idx].isLocked) return;
     _customServers = List.from(_customServers)..[idx] = server.copyWith(isCustom: true);
     if (_selected?.id == server.id) _selected = _customServers[idx];
     await _saveCustom();
@@ -142,19 +146,29 @@ class ServerProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  String exportEncryptedJson() {
-    return ConfigCrypto.encrypt(jsonEncode(servers.map((s) => s.toJson()).toList()));
-  }
+  Future<int> importFromContent(String content, {String? password}) async {
+    final trimmed = content.trim();
+    List<dynamic> serverItems;
+    bool locked = false;
+    DateTime? expiresAt;
 
-  Future<int> importFromContent(String content) async {
-    String plain = content.trim();
-    if (ConfigCrypto.looksEncrypted(plain)) {
-      plain = ConfigCrypto.decrypt(plain);
+    if (ConfigCrypto.isBundle(trimmed)) {
+      final payload = await ConfigCrypto.openBundle(trimmed, password: password);
+      final server = payload['server'];
+      if (server is! Map<String, dynamic>) {
+        throw const FormatException('Invalid server configuration');
+      }
+      serverItems = [server];
+      locked = payload['locked'] == true;
+      expiresAt = DateTime.parse(payload['expiresAt'] as String).toLocal();
+    } else {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is! List) throw const FormatException('Invalid Config File');
+      serverItems = decoded;
     }
-    final decoded = jsonDecode(plain);
-    if (decoded is! List) throw FormatException('Invalid Config File');
+
     final added = <Server>[];
-    for (final item in decoded) {
+    for (final item in serverItems) {
       if (item is! Map<String, dynamic>) continue;
       final name = item['name'] as String? ?? '';
       final domain = item['domain'] as String? ?? '';
@@ -163,21 +177,29 @@ class ServerProvider extends ChangeNotifier {
       final sshPass = item['ssh_pass'] as String? ?? item['sshPass'] as String? ?? '';
       var ns = item['nameserver'] as String? ?? '';
       if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty) continue;
-      if (ns.isNotEmpty && !ns.contains(':')) ns = '$ns:53';
+      if (ns.isNotEmpty && !ns.contains(':')) ns = ns + ':53';
       if (DnsValidator.validate(ns) != null) continue;
       added.add(Server(
-        name: name, domain: domain, pubkey: pubkey, nameserver: ns,
+        name: name,
+        type: item['type'] as String? ?? 'dnstt',
+        domain: domain,
+        pubkey: pubkey,
+        nameserver: ns,
         transport: item['transport'] as String? ?? 'udp',
         dnsTransport: item['dnsTransport'] as String? ?? 'udp',
         authoritativeMode: item['authoritativeMode'] as bool? ?? true,
         autoTune: item['autoTune'] as bool? ?? true,
         dnsQuerySize: item['dnsQuerySize'] as String? ?? 'Full',
         country: item['country'] as String? ?? 'XX',
-        sshUser: sshUser, sshPass: sshPass, isCustom: true,
-        id: '${DateTime.now().millisecondsSinceEpoch}_${added.length}',
+        sshUser: sshUser,
+        sshPass: sshPass,
+        isCustom: true,
+        isLocked: locked,
+        expiresAt: expiresAt,
+        id: DateTime.now().millisecondsSinceEpoch.toString() + '_' + added.length.toString(),
       ));
     }
-    if (added.isEmpty) throw FormatException('Invalid Config File');
+    if (added.isEmpty) throw const FormatException('Invalid Config File');
     _customServers = [..._customServers, ...added];
     await _saveCustom();
     notifyListeners();
