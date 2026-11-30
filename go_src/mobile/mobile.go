@@ -23,8 +23,6 @@ import (
 	"www.bamsoftware.com/git/dnstt.git/turbotunnel"
 )
 
-var dnsQuerySlots = make(chan struct{}, 16)
-
 const (
 	// smux streams will be closed after this much time without receiving data.
 	idleTimeout = 2 * time.Minute
@@ -436,10 +434,9 @@ func probeResolverQueryCapacity(remote net.Addr, domain dns.Name) int {
 	best := 0
 	for _, percent := range []int{50, 60, 80, 100} {
 		target := maxName * percent / 100
-		labelLen := target
-		if labelLen > 63 { labelLen = 63 }
-		if labelLen < 8 { continue }
-		name, err := dns.NewName(append([][]byte{bytes.Repeat([]byte("a"), labelLen)}, domain...))
+		if target < 8 { continue }
+		labels := append(chunks(bytes.Repeat([]byte("a"), target), 63), domain...)
+		name, err := dns.NewName(labels)
 		if err != nil { continue }
 		var idBytes [2]byte
 		if _, err := rand.Read(idBytes[:]); err != nil { continue }
