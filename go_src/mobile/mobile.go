@@ -58,6 +58,7 @@ type DnsttClient struct {
 	pubKey        []byte
 	domain        string
 	dnsAddr       string
+	dnsTransport  string
 	listenAddr    string
 	sess          *smux.Session
 	tunFd         int
@@ -70,18 +71,18 @@ type DnsttClient struct {
 
 // NewClient creates a new dnstt client
 func NewClient(dnsServer, tunnelDomain, pubKeyHex, listenAddr string) (*DnsttClient, error) {
-	pubKey, err := noise.DecodeKey(pubKeyHex)
-	if err != nil {
-		return nil, fmt.Errorf("invalid public key: %v", err)
-	}
+	return NewClientWithTransport(dnsServer, tunnelDomain, pubKeyHex, listenAddr, "udp")
+}
 
-	return &DnsttClient{
-		pubKey:     pubKey,
-		domain:     tunnelDomain,
-		dnsAddr:    dnsServer,
-		listenAddr: listenAddr,
-		tunFd:      -1,
-	}, nil
+// NewClientWithTransport creates a client using UDP, TCP, DNS-over-TLS or DNS-over-HTTPS.
+func NewClientWithTransport(dnsServer, tunnelDomain, pubKeyHex, listenAddr, transport string) (*DnsttClient, error) {
+	pubKey, err := noise.DecodeKey(pubKeyHex)
+	if err != nil { return nil, fmt.Errorf("invalid public key: %v", err) }
+	transport = strings.ToLower(strings.TrimSpace(transport))
+	if transport != "udp" && transport != "tcp" && transport != "dot" && transport != "doh" {
+		return nil, fmt.Errorf("unsupported DNS transport %q", transport)
+	}
+	return &DnsttClient{pubKey:pubKey, domain:tunnelDomain, dnsAddr:dnsServer, dnsTransport:transport, listenAddr:listenAddr, tunFd:-1}, nil
 }
 
 // SetAuthoritativeMode enables concurrent DNS tunnel queries.
@@ -150,54 +151,29 @@ func (c *DnsttClient) Start() error {
 		return fmt.Errorf("invalid domain: %v", err)
 	}
 
-	// Resolve DNS server address
-	dnsAddr := c.dnsAddr
-	if _, _, err := net.SplitHostPort(dnsAddr); err != nil {
-		dnsAddr = net.JoinHostPort(dnsAddr, "53")
-	}
+	// Use a stable UDP-shaped peer address for KCP's packet queue. Stream
+	// transports exchange complete DNS messages through a PacketConn adapter.
+	dnsHost, dnsPort := splitResolverEndpoint(c.dnsAddr, map[string]string{"udp":"53","tcp":"53","dot":"853","doh":"443"}[c.dnsTransport])
+	remoteAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(dnsHost, dnsPort))
+	if err != nil { return fmt.Errorf("failed to resolve DNS server: %v", err) }
 
-	remoteAddr, err := net.ResolveUDPAddr("udp", dnsAddr)
-	if err != nil {
-		return fmt.Errorf("failed to resolve DNS server: %v", err)
-	}
-
-	// Create UDP connection - bind to 0.0.0.0 (IPv4 only) to avoid IPv6 routing issues
-	localAddr := &net.UDPAddr{
-		IP:   net.IPv4zero,
-		Port: 0,
-	}
-	pconn, err := net.ListenUDP("udp4", localAddr)
-	if err != nil {
-		return fmt.Errorf("failed to create UDP socket: %v", err)
-	}
-
-	// Protect the socket from VPN routing if callback is set
-	if c.protectSocket != nil {
-		// Get the file descriptor from the UDP connection
-		rawConn, err := pconn.SyscallConn()
-		if err != nil {
-			pconn.Close()
-			return fmt.Errorf("failed to get socket control: %v", err)
+	var pconn net.PacketConn
+	if c.dnsTransport == "udp" {
+		udp, e := net.ListenUDP("udp4", &net.UDPAddr{IP:net.IPv4zero, Port:0})
+		if e != nil { return fmt.Errorf("failed to create UDP socket: %v", e) }
+		if c.protectSocket != nil {
+			rawConn, e := udp.SyscallConn()
+			if e != nil { udp.Close(); return fmt.Errorf("failed to get socket control: %v", e) }
+			var protectErr error
+			e = rawConn.Control(func(fd uintptr) { if !c.protectSocket(int(fd)) { protectErr=fmt.Errorf("failed to protect socket") } })
+			if e != nil { udp.Close(); return e }; if protectErr != nil { udp.Close(); return protectErr }
 		}
-
-		var protectErr error
-		err = rawConn.Control(func(fd uintptr) {
-			if !c.protectSocket(int(fd)) {
-				protectErr = fmt.Errorf("failed to protect socket")
-			} else {
-				log.Printf("UDP socket protected from VPN routing (fd=%d)", fd)
-			}
-		})
-		if err != nil {
-			pconn.Close()
-			return fmt.Errorf("failed to control socket: %v", err)
-		}
-		if protectErr != nil {
-			pconn.Close()
-			return protectErr
-		}
+		pconn = udp
+	} else {
+		streamConn, e := newDNSStreamPacketConn(c.dnsTransport, c.dnsAddr)
+		if e != nil { return e }
+		pconn = streamConn
 	}
-
 	c.conn = pconn
 
 	// Create context
