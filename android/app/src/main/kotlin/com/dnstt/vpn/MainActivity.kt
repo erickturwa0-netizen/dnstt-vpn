@@ -15,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mobile.Mobile
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -25,10 +26,12 @@ class MainActivity : FlutterActivity() {
         @Volatile private var dnsttClient: mobile.DnsttClient? = null
         @Volatile private var sshClient: SshTunnelClient? = null
         private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val startInProgress = AtomicBoolean(false)
     }
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingStartResult: MethodChannel.Result? = null
     private var pendingStartArgs: Map<String, Any?>? = null
+    @Volatile private var continueStarting = true
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -47,6 +50,7 @@ class MainActivity : FlutterActivity() {
             })
         DnsttVpnService.stateCallback = { state ->
             val event = when {
+                state.startsWith("log:") -> state
                 state == "connected" -> "tunnel_started"
                 state == "error" -> "tunnel_failed"
                 state.startsWith("error:") -> "tunnel_failed:${state.removePrefix("error:")}"
@@ -165,16 +169,18 @@ class MainActivity : FlutterActivity() {
         listenAddress: String
     ): Pair<mobile.DnsttClient, String> {
         val primary = normalizeDnsEndpoint(primaryEndpoint)
-        val resolvers = mutableListOf(primary, primary, primary)
-        if (!primary.equals("1.1.1.1:53", ignoreCase = true)) {
-            resolvers.add("1.1.1.1:53")
-        }
-        var lastError: Exception? = null
+        val fallback = if (primary.equals("1.1.1.1:53", ignoreCase = true)) primary else "1.1.1.1:53"
+        // Three bounded attempts: configured resolver twice, then Cloudflare fallback.
+        val resolvers = listOf(primary, primary, fallback)
+        var lastError: Throwable? = null
 
         resolvers.forEachIndexed { index, resolver ->
+            if (!continueStarting || !startInProgress.get()) {
+                throw java.util.concurrent.CancellationException("Connection cancelled by user")
+            }
             var candidate: mobile.DnsttClient? = null
             try {
-                postEvent("log:DNSTT UDP attempt ${index + 1}/${resolvers.size} via $resolver")
+                postEvent("log:DNSTT UDP attempt ${index + 1}/3 via $resolver")
                 candidate = Mobile.newClient(resolver, domain, publicKey, listenAddress)
                 candidate.start()
                 if (candidate.isRunning != true) {
@@ -182,16 +188,21 @@ class MainActivity : FlutterActivity() {
                 }
                 postEvent("log:DNSTT UDP handshake completed via $resolver")
                 return Pair(candidate, resolver)
-            } catch (e: Exception) {
-                lastError = e
-                try { candidate?.stop() } catch (_: Exception) {}
-                postEvent("log:DNSTT attempt ${index + 1} failed via $resolver: ${e.message ?: e.javaClass.simpleName}")
-                if (index < resolvers.lastIndex) Thread.sleep(700)
+            } catch (t: Throwable) {
+                lastError = t
+                try { candidate?.stop() } catch (_: Throwable) {}
+                postEvent("log:DNSTT attempt ${index + 1}/3 failed via $resolver: ${t.message ?: t.javaClass.simpleName}")
+                if (index < resolvers.lastIndex) {
+                    Thread.sleep(2000)
+                    if (!continueStarting) {
+                        throw java.util.concurrent.CancellationException("Connection cancelled by user")
+                    }
+                }
             }
         }
 
         throw IllegalStateException(
-            "DNSTT UDP failed after ${resolvers.size} attempts: ${lastError?.message ?: "no response"}",
+            "DNSTT UDP failed after 3 attempts: ${lastError?.message ?: "no response"}",
             lastError
         )
     }
@@ -210,6 +221,12 @@ class MainActivity : FlutterActivity() {
             return
         }
         if (sshClient?.isConnected() == true && DnsttVpnService.isRunning.get()) { result.success(true); return }
+        if (!startInProgress.compareAndSet(false, true)) {
+            postEvent("log:Connect request ignored; another connection is already starting")
+            result.error("CONNECTION_IN_PROGRESS", "Connection is already starting", null)
+            return
+        }
+        continueStarting = true
         engineScope.launch {
             var dnsttStarted = false
             try {
@@ -242,22 +259,26 @@ class MainActivity : FlutterActivity() {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent) else startService(serviceIntent)
                     result.success(true)
                 }
-            } catch (e: Exception) {
-                try { sshClient?.disconnect() } catch (_: Exception) {}
+            } catch (t: Throwable) {
+                try { sshClient?.disconnect() } catch (_: Throwable) {}
                 sshClient = null
-                try { dnsttClient?.stop() } catch (_: Exception) {}
+                try { dnsttClient?.stop() } catch (_: Throwable) {}
                 dnsttClient = null
-                val failureMessage = e.message ?: e.javaClass.simpleName
+                val failureMessage = t.message ?: t.javaClass.simpleName
+                postEvent("log:Connection worker caught ${t.javaClass.simpleName}: $failureMessage")
                 postEvent(if (dnsttStarted) "ssh_failed" else "dnstt_failed")
                 postEvent("tunnel_failed:$failureMessage")
                 withContext(Dispatchers.Main) {
                     result.error("TUNNEL_START_FAILED", failureMessage, null)
                 }
+            } finally {
+                startInProgress.set(false)
             }
         }
     }
 
     private fun stopSshVpn(result: MethodChannel.Result) {
+        continueStarting = false
         engineScope.launch {
             try {
                 withContext(Dispatchers.Main) {
