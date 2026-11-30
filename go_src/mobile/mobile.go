@@ -206,7 +206,7 @@ func (c *DnsttClient) Start() error {
 	// Calculate MTU
 	capacity := dnsNameCapacity(domain)
 	if c.autoTune {
-		probed := probeResolverQueryCapacity(remoteAddr, domain, pconn)
+		probed := probeResolverQueryCapacity(remoteAddr, domain)
 		if probed > 0 && probed < capacity {
 			capacity = probed
 			log.Printf("Auto-tune selected DNS query capacity: %d bytes", capacity)
