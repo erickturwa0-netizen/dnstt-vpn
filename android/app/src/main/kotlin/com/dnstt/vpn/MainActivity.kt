@@ -120,6 +120,19 @@ class MainActivity : FlutterActivity() {
     }
 
 
+
+    private fun readExactBytes(input: java.io.InputStream, size: Int): ByteArray? {
+        val buffer = ByteArray(size)
+        var offset = 0
+        while (offset < size) {
+            val count = input.read(buffer, offset, size - offset)
+            if (count < 0) return null
+            if (count == 0) continue
+            offset += count
+        }
+        return buffer
+    }
+
     private fun fetchPublicIpThroughSocks(): String {
         return java.net.Socket().use { socket ->
             socket.connect(java.net.InetSocketAddress("127.0.0.1", 1080), 5000)
@@ -225,7 +238,10 @@ class MainActivity : FlutterActivity() {
         primaryEndpoint: String,
         domain: String,
         publicKey: String,
-        listenAddress: String
+        listenAddress: String,
+        authoritativeMode: Boolean,
+        autoTune: Boolean,
+        dnsQuerySize: String
     ): Pair<mobile.DnsttClient, String> {
         val primary = normalizeDnsEndpoint(primaryEndpoint)
         val fallback = if (primary.equals("1.1.1.1:53", ignoreCase = true)) primary else "1.1.1.1:53"
@@ -251,7 +267,7 @@ class MainActivity : FlutterActivity() {
                     "50" -> 50
                     else -> 0
                 }
-                configuredClient.setQuerySize(queryPercent)
+                configuredClient.setQuerySize(queryPercent.toLong())
                 postEvent("log:DNS settings applied: authoritative=${authoritativeMode}, autoTune=${autoTune}, querySize=${dnsQuerySize}")
                 candidate.start()
                 if (candidate.isRunning != true) {
@@ -316,7 +332,8 @@ class MainActivity : FlutterActivity() {
                 val dnsttListenAddress = "$dnsttHost:$dnsttPort"
                 postEvent("dnstt_started")
                 val (client, activeDnsEndpoint) = startDnsttWithRetries(
-                    dnsEndpoint, domain, publicKey, dnsttListenAddress
+                    dnsEndpoint, domain, publicKey, dnsttListenAddress,
+                    authoritativeMode, autoTune, dnsQuerySize
                 )
                 dnsttClient = client
                 dnsttStarted = true
