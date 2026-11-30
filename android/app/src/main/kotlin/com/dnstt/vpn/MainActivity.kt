@@ -84,6 +84,21 @@ class MainActivity : FlutterActivity() {
                         } else startSshVpn(args, result)
                     }
                     "stop" -> stopSshVpn(result)
+                    "get_stats" -> {
+                        val stats = DnsttVpnService.trafficStatsProvider?.invoke()
+                        if (stats == null || stats.size < 4) {
+                            result.success(null)
+                        } else {
+                            result.success(
+                                mapOf(
+                                    "tx_packets" to stats[0],
+                                    "tx_bytes" to stats[1],
+                                    "rx_packets" to stats[2],
+                                    "rx_bytes" to stats[3]
+                                )
+                            )
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
