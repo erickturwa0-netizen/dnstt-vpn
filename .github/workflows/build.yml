@@ -190,7 +190,53 @@ jobs:
               echo "HevTun2Socks found in $DEX_ENTRY"
               break
             fi
-          done < <(echo "$APK_ENTRIES" | grep -E '^classes([0-9]+)?\\.dex
+          done < <(printf '%s\n' "$APK_ENTRIES" | grep -E '^classes([0-9]+)?[.]dex
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            analyze_log.txt
+            build_log.txt
+          if-no-files-found: ignore
+      - name: Upload APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dnstt-vpn-arm64-apk
+          path: build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: warn
+          retention-days: 30
+)
+          test "$FOUND_HEV_CLASS" -eq 1 || {
+            echo "::error::HevTun2Socks class is missing from the APK DEX files"
+            exit 1
+          }
+          echo "Verified Hev Kotlin class and both ARM64 native libraries inside APK"
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            analyze_log.txt
+            build_log.txt
+          if-no-files-found: ignore
+      - name: Upload APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dnstt-vpn-arm64-apk
+          path: build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: warn
+          retention-days: 30
+)
+          if [ "$FOUND_HEV_CLASS" -ne 1 ]; then
+            echo "::error::HevTun2Socks class is missing from the APK DEX files"
+            exit 1
+          fi
+          echo "Verified HevTun2Socks Kotlin class and both ARM64 native libraries inside APK"
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
