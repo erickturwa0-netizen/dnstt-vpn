@@ -80,6 +80,11 @@ jobs:
 
           android {
               namespace = "com.dnstt.vpn"
+              packaging {
+                  resources {
+                      excludes += ["META-INF/versions/9/OSGI-INF/MANIFEST.MF"]
+                  }
+              }
               compileSdk = 35
               ndkVersion = "27.2.12479018"
 
