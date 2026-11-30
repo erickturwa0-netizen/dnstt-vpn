@@ -46,17 +46,18 @@ class MainActivity : FlutterActivity() {
                 override fun onCancel(arguments: Any?) { eventSink = null }
             })
         DnsttVpnService.stateCallback = { state ->
-            val event = when (state) {
-                "connected" -> "tunnel_started"
-                "error" -> "tunnel_failed"
-                "disconnected" -> "disconnected"
+            val event = when {
+                state == "connected" -> "tunnel_started"
+                state == "error" -> "tunnel_failed"
+                state.startsWith("error:") -> "tunnel_failed:${state.removePrefix("error:")}"
+                state == "disconnected" -> "disconnected"
                 else -> null
             }
             if (event != null) postEvent(event)
 
             // If end-to-end verification or tun2socks startup fails, release both
             // upstream clients so a retry does not collide with stale local ports.
-            if (state == "error") {
+            if (state == "error" || state.startsWith("error:")) {
                 engineScope.launch {
                     try { sshClient?.disconnect() } catch (_: Exception) {}
                     sshClient = null
