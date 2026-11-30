@@ -18,8 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * SSH Tunnel Client that creates a local SOCKS5 proxy through SSH dynamic port forwarding.
  *
  * Flow:
- * 1. DNSTT creates TCP tunnel to SSH server (127.0.0.1:7000 -> SSH server port 22)
- * 2. This SSH client connects to 127.0.0.1:7000 (which is the SSH server through DNSTT)
+ * 1. DNSTT opens a local TCP stream endpoint at 127.0.0.1:2222 for the SSH client
+ * 2. This SSH client connects to 127.0.0.1:2222 (the SSH stream carried through DNSTT)
  * 3. Sets up SSH dynamic port forwarding (-D equivalent)
  * 4. Creates local SOCKS5 proxy on specified port (e.g., 1080)
  * 5. User apps connect to 127.0.0.1:1080 for proxied internet access
@@ -113,7 +113,7 @@ class SshTunnelClient(
             }
 
             // Create session connecting THROUGH the DNSTT tunnel
-            // The DNSTT tunnel (127.0.0.1:7000) forwards to the SSH server
+            // The DNSTT local stream at 127.0.0.1:2222 reaches the SSH server
             session = jsch.getSession(username, dnsttHost, dnsttPort).apply {
                 // Set password if provided
                 if (!password.isNullOrEmpty()) {
