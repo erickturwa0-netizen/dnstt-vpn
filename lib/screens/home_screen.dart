@@ -58,6 +58,8 @@ class _HomeScreenState extends State<HomeScreen> {
               ping: vpn.ping,
               duration: vpn.connectionTime,
               connected: vpn.isConnected,
+              downloadTotalBytes: vpn.downloadTotalBytes,
+              uploadTotalBytes: vpn.uploadTotalBytes,
             ),
             if (vpn.lastError != null)
               Padding(
