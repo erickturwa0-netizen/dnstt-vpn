@@ -33,7 +33,7 @@ class HevTun2Socks {
         val config = buildString {
             appendLine("tunnel:")
             appendLine("  mtu: $mtu")
-            appendLine("  ipv4: 10.0.0.2")
+            appendLine("  ipv4: 10.8.0.2")
             appendLine("  ipv6: 'fd00::1'")
             appendLine()
             appendLine("socks5:")
