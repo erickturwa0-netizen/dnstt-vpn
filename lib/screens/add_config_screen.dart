@@ -20,6 +20,19 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   late final _pass = TextEditingController(text: widget.edit?.sshPass);
   late final _dns = TextEditingController(text: widget.edit?.nameserver);
   bool _obscure = true;
+  String _dnsTransport = 'udp';
+  bool _authoritativeMode = true;
+  bool _autoTune = true;
+  String _dnsQuerySize = 'Full';
+  
+  @override
+  void initState() {
+    super.initState();
+    _dnsTransport = widget.edit?.dnsTransport ?? 'udp';
+    _authoritativeMode = widget.edit?.authoritativeMode ?? true;
+    _autoTune = widget.edit?.autoTune ?? true;
+    _dnsQuerySize = widget.edit?.dnsQuerySize ?? 'Full';
+  }
   String? _dnsError;
 
   bool get _canSave =>
@@ -79,6 +92,54 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             ),
             onChanged: (v) => setState(() => _dnsError = v.isEmpty ? null : DnsValidator.validate(v)),
           ),
+          const SizedBox(height: 18),
+          const Divider(),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text('SLIPNET DNS SETTINGS',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+          ),
+          DropdownButtonFormField<String>(
+            value: _dnsTransport,
+            decoration: const InputDecoration(labelText: 'DNS Transport'),
+            items: const [
+              DropdownMenuItem(value: 'udp', child: Text('UDP')),
+              DropdownMenuItem(value: 'tcp', child: Text('TCP')),
+              DropdownMenuItem(value: 'dot', child: Text('DoT')),
+              DropdownMenuItem(value: 'doh', child: Text('DoH')),
+            ],
+            onChanged: (v) => setState(() => _dnsTransport = v ?? 'udp'),
+          ),
+          const SizedBox(height: 12),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Authoritative Mode'),
+            subtitle: const Text('Aggressive query rate for faster speeds'),
+            value: _authoritativeMode,
+            onChanged: (v) => setState(() => _authoritativeMode = v),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Auto-Tune'),
+            subtitle: const Text('Probe resolver at connect time to pick query length'),
+            value: _autoTune,
+            onChanged: (v) => setState(() => _autoTune = v),
+          ),
+          DropdownButtonFormField<String>(
+            value: _dnsQuerySize,
+            decoration: const InputDecoration(
+              labelText: 'DNS Query Size',
+              helperText: 'Full capacity (fastest)',
+            ),
+            items: const [
+              DropdownMenuItem(value: 'Full', child: Text('Full')),
+              DropdownMenuItem(value: '100', child: Text('100')),
+              DropdownMenuItem(value: '80', child: Text('80')),
+              DropdownMenuItem(value: '60', child: Text('60')),
+              DropdownMenuItem(value: '50', child: Text('50')),
+            ],
+            onChanged: (v) => setState(() => _dnsQuerySize = v ?? 'Full'),
+          ),
           const SizedBox(height: 24),
           FilledButton(
             onPressed: _canSave ? () async {
@@ -86,6 +147,10 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
                 name: _name.text.trim(), domain: _domain.text.trim(),
                 pubkey: _pubkey.text.trim(), nameserver: _dns.text.trim(),
                 sshUser: _user.text.trim(), sshPass: _pass.text.trim(),
+                dnsTransport: _dnsTransport,
+                authoritativeMode: _authoritativeMode,
+                autoTune: _autoTune,
+                dnsQuerySize: _dnsQuerySize,
                 isCustom: true, id: widget.edit?.id,
               );
               final sp = context.read<ServerProvider>();
