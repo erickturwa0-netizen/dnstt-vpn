@@ -516,7 +516,7 @@ class DnsttVpnService : VpnService() {
             if (vpnInterface == null) {
                 Log.e(TAG, "Failed to establish VPN interface")
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    stateCallback?.invoke("error")
+                    stateCallback?.invoke("error:VPN interface establishment failed")
                 }
                 releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -537,7 +537,7 @@ class DnsttVpnService : VpnService() {
                     if (!startSlipstreamClient()) {
                         Log.e(TAG, "Failed to start slipstream tunnel")
                         android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            stateCallback?.invoke("error")
+                            stateCallback?.invoke("error:Slipstream client failed to start")
                         }
                         vpnInterface?.close()
                         vpnInterface = null
@@ -552,7 +552,7 @@ class DnsttVpnService : VpnService() {
                     if (!startDnsttClient()) {
                         Log.e(TAG, "Failed to start dnstt-client tunnel")
                         android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            stateCallback?.invoke("error")
+                            stateCallback?.invoke("error:DNSTT client failed to start")
                         }
                         vpnInterface?.close()
                         vpnInterface = null
@@ -617,8 +617,9 @@ class DnsttVpnService : VpnService() {
 
         } catch (e: Exception) {
             Log.e(TAG, "Failed to connect VPN", e)
+            val errorDetail = e.message ?: e.javaClass.simpleName
             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                stateCallback?.invoke("error")
+                stateCallback?.invoke("error:$errorDetail")
             }
             disconnect()
         }
