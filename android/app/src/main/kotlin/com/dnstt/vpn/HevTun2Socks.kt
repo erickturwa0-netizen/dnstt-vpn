@@ -11,9 +11,25 @@ class HevTun2Socks {
     companion object {
         private const val TAG = "HevTun2Socks"
 
-        init {
-            System.loadLibrary("hev-socks5-tunnel")
-            System.loadLibrary("hev-tunnel-jni")
+        @Volatile
+        private var nativeLibrariesLoaded = false
+
+        @Synchronized
+        private fun ensureNativeLibrariesLoaded() {
+            if (nativeLibrariesLoaded) return
+            try {
+                System.loadLibrary("hev-socks5-tunnel")
+                Log.i(TAG, "Loaded native library: libhev-socks5-tunnel.so")
+                System.loadLibrary("hev-tunnel-jni")
+                Log.i(TAG, "Loaded native library: libhev-tunnel-jni.so")
+                nativeLibrariesLoaded = true
+            } catch (t: Throwable) {
+                Log.e(TAG, "Hev native library loading failed", t)
+                throw IllegalStateException(
+                    "Unable to load Hev native libraries for this ABI: ${t.message ?: t.javaClass.simpleName}",
+                    t
+                )
+            }
         }
     }
 
@@ -28,6 +44,7 @@ class HevTun2Socks {
         mtu: Int,
         enableUdpOverTcp: Boolean = true
     ) {
+        ensureNativeLibrariesLoaded()
         if (started) stop()
 
         val config = buildString {
