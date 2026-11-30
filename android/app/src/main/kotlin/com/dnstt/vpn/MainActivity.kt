@@ -194,9 +194,10 @@ class MainActivity : FlutterActivity() {
             var candidate: mobile.DnsttClient? = null
             try {
                 postEvent("log:DNSTT UDP attempt ${index + 1}/3 via $resolver")
-                candidate = Mobile.newClient(resolver, domain, publicKey, listenAddress)
-                candidate.setAuthoritativeMode(authoritativeMode)
-                candidate.setAutoTune(autoTune)
+                val configuredClient = Mobile.newClient(resolver, domain, publicKey, listenAddress)
+                candidate = configuredClient
+                configuredClient.setAuthoritativeMode(authoritativeMode)
+                configuredClient.setAutoTune(autoTune)
                 val queryPercent = when (dnsQuerySize.lowercase()) {
                     "100" -> 100
                     "80" -> 80
@@ -204,7 +205,7 @@ class MainActivity : FlutterActivity() {
                     "50" -> 50
                     else -> 0
                 }
-                candidate.setQuerySize(queryPercent)
+                configuredClient.setQuerySize(queryPercent)
                 postEvent("log:DNS settings applied: authoritative=${authoritativeMode}, autoTune=${autoTune}, querySize=${dnsQuerySize}")
                 candidate.start()
                 if (candidate.isRunning != true) {
