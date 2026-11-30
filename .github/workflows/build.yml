@@ -68,6 +68,12 @@ jobs:
           cp -a android_libs_backup/. android/app/libs/ || true
           cp -a android_cpp_backup/. android/app/src/main/cpp/ || true
           [ -f android_manifest_backup.xml ] && cp android_manifest_backup.xml android/app/src/main/AndroidManifest.xml || true
+          HEV_KOTLIN="android/app/src/main/kotlin/com/dnstt/vpn/HevTun2Socks.kt"
+          test -s "$HEV_KOTLIN" || { echo "::error::HevTun2Socks.kt missing after Android scaffold restore"; exit 1; }
+          grep -q "class HevTun2Socks" "$HEV_KOTLIN" || { echo "::error::HevTun2Socks class declaration missing"; exit 1; }
+          grep -q 'LOCAL_MODULE := hev-socks5-tunnel' android/app/src/main/cpp/hev-socks5-tunnel-src/Android.mk || { echo "::error::Hev native source checkout is missing"; exit 1; }
+          grep -q 'LOCAL_MODULE := hev-tunnel-jni' android/app/src/main/cpp/Android.mk || { echo "::error::Hev JNI module is not configured"; exit 1; }
+          echo "Verified Hev Kotlin source and NDK modules are present"
           rm -rf test
           mkdir -p test
           echo "void main() {}" > test/widget_test.dart
@@ -163,6 +169,51 @@ jobs:
         run: |
           set -o pipefail
           flutter build apk --release --target-platform android-arm64 2>&1 | tee build_log.txt
+
+          APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+          test -s "$APK_PATH" || { echo "::error::Release APK was not generated"; exit 1; }
+
+          echo "Checking that Hev native libraries are packaged in the APK..."
+          APK_ENTRIES="$(unzip -Z1 "$APK_PATH")"
+          for LIB in "lib/arm64-v8a/libhev-socks5-tunnel.so" "lib/arm64-v8a/libhev-tunnel-jni.so"; do
+            echo "$APK_ENTRIES" | grep -Fxq "$LIB" || {
+              echo "::error::Required native library missing from APK: $LIB"
+              exit 1
+            }
+          done
+
+          echo "Checking that HevTun2Socks Kotlin class is present in DEX..."
+          FOUND_HEV_CLASS=0
+          while IFS= read -r DEX_ENTRY; do
+            if unzip -p "$APK_PATH" "$DEX_ENTRY" | strings | grep -Fq "Lcom/dnstt/vpn/HevTun2Socks;"; then
+              FOUND_HEV_CLASS=1
+              echo "HevTun2Socks found in $DEX_ENTRY"
+              break
+            fi
+          done < <(echo "$APK_ENTRIES" | grep -E '^classes([0-9]+)?\\.dex
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            analyze_log.txt
+            build_log.txt
+          if-no-files-found: ignore
+      - name: Upload APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dnstt-vpn-arm64-apk
+          path: build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: warn
+          retention-days: 30
+)
+          test "$FOUND_HEV_CLASS" -eq 1 || {
+            echo "::error::HevTun2Socks class is missing from the APK DEX files"
+            exit 1
+          }
+          echo "Verified Hev Kotlin class and both ARM64 native libraries inside APK"
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
