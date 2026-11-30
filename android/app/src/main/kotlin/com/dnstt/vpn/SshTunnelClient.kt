@@ -266,6 +266,16 @@ class SshTunnelClient {
                 return@withContext
             }
 
+            // Match the DNSTT+SSH behavior used by SlipNet: the SSH server may
+            // not have IPv6 egress, so fail IPv6 CONNECT quickly and let clients
+            // retry with the IPv4 A record. IPv6 DNS AAAA is answered with NODATA below.
+            if ((requestHeader[3].toInt() and 0xFF) == 0x04) {
+                Log.d(TAG, "Rejecting IPv6 CONNECT to $host:$port; IPv4 fallback is preferred")
+                sendSocksError(output, 0x04)
+                clientSocket.close()
+                return@withContext
+            }
+
             Log.d(TAG, "SOCKS5 CONNECT request to $host:$port")
 
             // Create SSH direct-tcpip channel to forward the connection
@@ -371,11 +381,16 @@ class SshTunnelClient {
                 break
             }
 
-            val response = try {
-                forwardDnsOverSsh(host, payload)
-            } catch (e: Exception) {
-                Log.w(TAG, "DNS-over-SSH request failed for $host:53: ${e.message}")
-                null
+            val response = if (isAaaaDnsQuery(payload)) {
+                Log.d(TAG, "Answering DNS AAAA locally with NODATA")
+                buildAaaaNoDataResponse(payload)
+            } else {
+                try {
+                    forwardDnsOverSsh(host, payload)
+                } catch (e: Exception) {
+                    Log.w(TAG, "DNS-over-SSH request failed for $host:53: ${e.message}")
+                    null
+                }
             } ?: continue
 
             if (response.isEmpty() || response.size > 65507) continue
@@ -392,6 +407,50 @@ class SshTunnelClient {
             }
         }
         Log.d(TAG, "FWD_UDP stream ended")
+    }
+
+    /**
+     * Return true for a single-question DNS AAAA query. This avoids returning
+     * unusable IPv6 answers when the SSH egress server has no IPv6 connectivity.
+     */
+    private fun isAaaaDnsQuery(packet: ByteArray): Boolean {
+        if (packet.size < 17) return false
+        val questionCount = ((packet[4].toInt() and 0xFF) shl 8) or
+            (packet[5].toInt() and 0xFF)
+        if (questionCount != 1) return false
+
+        var offset = 12
+        while (offset < packet.size) {
+            val labelLength = packet[offset].toInt() and 0xFF
+            offset++
+            if (labelLength == 0) break
+            if ((labelLength and 0xC0) != 0 || labelLength > 63 ||
+                offset + labelLength > packet.size) return false
+            offset += labelLength
+        }
+        if (offset + 4 > packet.size) return false
+        val qtype = ((packet[offset].toInt() and 0xFF) shl 8) or
+            (packet[offset + 1].toInt() and 0xFF)
+        val qclass = ((packet[offset + 2].toInt() and 0xFF) shl 8) or
+            (packet[offset + 3].toInt() and 0xFF)
+        return qtype == 28 && qclass == 1
+    }
+
+    /** Build a valid successful DNS response with no AAAA answers. */
+    private fun buildAaaaNoDataResponse(query: ByteArray): ByteArray {
+        val response = query.copyOf()
+        val flags = ((query[2].toInt() and 0xFF) shl 8) or
+            (query[3].toInt() and 0xFF)
+        val responseFlags = flags or 0x8080 // QR=1, RA=1; preserve RD and opcode bits.
+        response[2] = ((responseFlags shr 8) and 0xFF).toByte()
+        response[3] = (responseFlags and 0xFF).toByte()
+        response[6] = 0
+        response[7] = 0
+        response[8] = 0
+        response[9] = 0
+        response[10] = 0
+        response[11] = 0
+        return response
     }
 
     /** SOCKS5 address bytes: ATYP + address + two-byte port. */
