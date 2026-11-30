@@ -22,23 +22,27 @@ class VpnProvider extends ChangeNotifier {
   final List<String> _logs = <String>[];
   List<String> get logs => List.unmodifiable(_logs);
 
-  void _addLog(String message) {
-    var safeMessage = message;
+  String _redactPrivateDetails(String message) {
     final server = _connectedServer;
-    if (server?.isLocked == true) {
-      final privateValues = <String>[
-        server!.domain,
-        server.nameserver,
-        server.udpTarget,
-        server.sshUser,
-      ].where((value) => value.trim().length >= 3).toSet();
-      for (final value in privateValues) {
-        safeMessage = safeMessage.replaceAll(
-          RegExp(RegExp.escape(value), caseSensitive: false),
-          '[hidden]',
-        );
-      }
+    if (server?.isLocked != true) return message;
+    var safeMessage = message;
+    final privateValues = <String>[
+      server!.domain,
+      server.nameserver,
+      server.udpTarget,
+      server.sshUser,
+    ].where((value) => value.trim().length >= 3).toSet();
+    for (final value in privateValues) {
+      safeMessage = safeMessage.replaceAll(
+        RegExp(RegExp.escape(value), caseSensitive: false),
+        '[hidden]',
+      );
     }
+    return safeMessage;
+  }
+
+  void _addLog(String message) {
+    final safeMessage = _redactPrivateDetails(message);
     final stamp = DateTime.now().toLocal().toString().substring(11, 19);
     _logs.add('[' + stamp + '] ' + safeMessage);
     if (_logs.length > 150) _logs.removeAt(0);
@@ -79,7 +83,7 @@ class VpnProvider extends ChangeNotifier {
         return;
       }
       if (event.startsWith('tunnel_failed:')) {
-        _lastError = event.substring('tunnel_failed:'.length).trim();
+        _lastError = _redactPrivateDetails(event.substring('tunnel_failed:'.length).trim());
         if (_lastError!.isEmpty) _lastError = 'Tunnel startup failed';
         _addLog('TUNNEL FAILED: ' + _lastError!);
         _status = VpnStatus.disconnected;
@@ -199,7 +203,7 @@ class VpnProvider extends ChangeNotifier {
     } catch (e) {
       _lastError = e is PlatformException
           ? e.code + ': ' + (e.message ?? 'Connection failed')
-          : 'Connection failed: ' + e.toString();
+          : _redactPrivateDetails('Connection failed: ' + e.toString());
       _status = VpnStatus.disconnected;
       _stage = '';
       _addLog('CONNECT FAILED: ' + _lastError!);
@@ -244,6 +248,11 @@ class VpnProvider extends ChangeNotifier {
     _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
       if (_connectedAt != null) {
         _connectionTime = DateTime.now().difference(_connectedAt!);
+      }
+      if (_connectedServer?.isExpired == true && _status == VpnStatus.connected) {
+        _addLog('Profile expired; VPN is disconnecting');
+        await disconnect();
+        return;
       }
       if (!_statsBusy) {
         _statsBusy = true;
