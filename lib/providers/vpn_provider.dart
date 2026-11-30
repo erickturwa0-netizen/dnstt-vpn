@@ -19,6 +19,10 @@ class VpnProvider extends ChangeNotifier {
   String? _lastError;
   String _stage = '';
   StreamSubscription? _statusSub;
+  int _lastTxBytes = 0;
+  int _lastRxBytes = 0;
+  bool _hasPreviousStats = false;
+  bool _statsBusy = false;
 
   VpnStatus get status => _status;
   Server? get connectedServer => _connectedServer;
@@ -62,21 +66,25 @@ class VpnProvider extends ChangeNotifier {
           _lastError = 'SSH Failed';
           _status = VpnStatus.disconnected;
           _stage = '';
+          _stopStats();
           NotificationService.showError('SSH Failed');
           break;
         case 'dnstt_failed':
           _lastError = 'DNSTT Failed';
           _status = VpnStatus.disconnected;
           _stage = '';
+          _stopStats();
           break;
         case 'tunnel_failed':
           _lastError = 'Tunnel Failed';
           _status = VpnStatus.disconnected;
           _stage = '';
+          _stopStats();
           break;
         case 'disconnected':
           _status = VpnStatus.disconnected;
           _stage = '';
+          _stopStats();
           break;
       }
       notifyListeners();
@@ -123,18 +131,66 @@ class VpnProvider extends ChangeNotifier {
     _status = VpnStatus.disconnected;
     _connectedServer = null;
     _stage = '';
+    _stopStats();
     await NotificationService.showDisconnected();
     notifyListeners();
   }
 
   void _startStats() {
     _statsTimer?.cancel();
-    _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+    _lastTxBytes = 0;
+    _lastRxBytes = 0;
+    _hasPreviousStats = false;
+    _statsBusy = false;
+    _uploadSpeed = 0;
+    _downloadSpeed = 0;
+    _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
       if (_connectedAt != null) {
         _connectionTime = DateTime.now().difference(_connectedAt!);
       }
+
+      if (!_statsBusy) {
+        _statsBusy = true;
+        try {
+          final stats = await _vpnService.getStats();
+          if (stats != null) {
+            final txBytes = stats['tx_bytes'] ?? 0;
+            final rxBytes = stats['rx_bytes'] ?? 0;
+            if (_hasPreviousStats) {
+              final uploadDelta = txBytes >= _lastTxBytes ? txBytes - _lastTxBytes : 0;
+              final downloadDelta = rxBytes >= _lastRxBytes ? rxBytes - _lastRxBytes : 0;
+              // StatsBar expects MB/s and formats values below 1 MB/s as KB/s.
+              _uploadSpeed = uploadDelta / (1024 * 1024);
+              _downloadSpeed = downloadDelta / (1024 * 1024);
+            } else {
+              _hasPreviousStats = true;
+              _uploadSpeed = 0;
+              _downloadSpeed = 0;
+            }
+            _lastTxBytes = txBytes;
+            _lastRxBytes = rxBytes;
+          }
+        } catch (e) {
+          debugPrint('VPN traffic stats update failed: $e');
+        } finally {
+          _statsBusy = false;
+        }
+      }
       notifyListeners();
     });
+  }
+
+  void _stopStats() {
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    _hasPreviousStats = false;
+    _statsBusy = false;
+    _lastTxBytes = 0;
+    _lastRxBytes = 0;
+    _uploadSpeed = 0;
+    _downloadSpeed = 0;
+    _connectedAt = null;
+    _connectionTime = Duration.zero;
   }
 
   @override
