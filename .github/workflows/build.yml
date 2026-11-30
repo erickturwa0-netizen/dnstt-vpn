@@ -136,6 +136,26 @@ jobs:
           nl -ba android/app/build.gradle
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "flutter.sdk=$FLUTTER_ROOT" >> android/local.properties
+      - name: Purge legacy native tunnel files and clean build caches
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Scanning tracked project sources for legacy native tunnel references"
+          find . -path './.git' -prune -o -iname '*hev*' -type f -print -delete | tee /tmp/removed-hev-files.txt
+          find . -path './.git' -prune -o -iname '*hev*' -type d -print -exec rm -rf {} +
+          if git grep -IniE 'hev|hev-socks5-tunnel|HevTun2Socks|JNI_OnLoad' -- . ':!.github/workflows/build.yml'; then
+            echo "::error::Legacy native tunnel reference remains in tracked source"
+            exit 1
+          else
+            echo "Hev removed - 0 files found"
+          fi
+          rm -rf build .dart_tool android/.gradle android/app/build
+          rm -rf android/app/src/main/jniLibs android/app/src/main/cpp
+          rm -rf "$HOME/.gradle/caches" "$HOME/.gradle/daemon" "$HOME/.gradle/native" "$HOME/.gradle/notifications"
+          cd android
+          ./gradlew clean --no-daemon
+          cd ..
+          echo "Clean Android build state prepared"
       - name: pub get
         run: flutter pub get
       - name: Dart analyze
@@ -155,6 +175,24 @@ jobs:
           test -s "$APK_PATH" || { echo "::error::Release APK was not generated"; exit 1; }
 
           echo "APK generated successfully with the Kotlin/Java TUN packet forwarder"
+      - name: Verify APK contains no legacy native tunnel code
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+          test -s "$APK_PATH"
+          if unzip -Z1 "$APK_PATH" | grep -iE 'hev|libhev'; then
+            echo "::error::APK still packages a legacy native tunnel library"
+            exit 1
+          fi
+          rm -rf /tmp/dnstt-apk-audit
+          mkdir -p /tmp/dnstt-apk-audit
+          unzip -q "$APK_PATH" -d /tmp/dnstt-apk-audit
+          if grep -aRilE 'hev-socks5-tunnel|HevTun2Socks|libhev' /tmp/dnstt-apk-audit; then
+            echo "::error::Legacy native tunnel marker found inside APK"
+            exit 1
+          fi
+          echo "APK audit passed: no legacy native tunnel library or class markers"
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
