@@ -51,6 +51,7 @@ class DnsttVpnService : VpnService() {
 
         var isRunning = AtomicBoolean(false)
         var stateCallback: ((String) -> Unit)? = null
+        @Volatile var trafficStatsProvider: (() -> LongArray?)? = null
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
@@ -600,6 +601,7 @@ class DnsttVpnService : VpnService() {
                 enableUdpOverTcp = isSshMode
             )
             hevTun2Socks = tunEngine
+            trafficStatsProvider = { tunEngine.stats() }
 
             isRunning.set(true)
             shouldRun.set(true)
@@ -855,6 +857,7 @@ class DnsttVpnService : VpnService() {
             Log.e(TAG, "Error stopping native tun2socks", e)
         }
         hevTun2Socks = null
+        trafficStatsProvider = null
 
         // Cancel pending SYN processing
         pendingConnections.clear()
