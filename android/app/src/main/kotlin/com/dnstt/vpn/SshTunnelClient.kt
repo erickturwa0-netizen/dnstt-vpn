@@ -553,6 +553,26 @@ class SshTunnelClient(
                             }
                         }
                     } catch (e: Exception) {
+                        // Keep DNS working through the previously supported
+                        // SSH DNS-over-TCP path if the server has no Python 3
+                        // executable or denies SSH exec channels.
+                        if (target.port == 53) {
+                            val dnsResponse = try {
+                                forwardDnsOverSsh(target.host, target.payload)
+                            } catch (dnsError: Exception) {
+                                emitAuthLog("DNS fallback failed: ${dnsError.message}")
+                                null
+                            }
+                            if (dnsResponse != null) {
+                                val endpoint = clientUdpEndpoint.get()
+                                if (endpoint != null) {
+                                    val frame = buildSocksUdpResponse(target.host, 53, dnsResponse)
+                                    relaySocket.send(DatagramPacket(frame, frame.size, endpoint))
+                                    emitAuthLog("DNS fallback: SSH DNS-over-TCP is active")
+                                    continue
+                                }
+                            }
+                        }
                         emitAuthLog(
                             "UDP relay failed for ${target.host}:${target.port}: " +
                                 "${e.message ?: e.javaClass.simpleName}; server needs Python 3 and SSH exec access"
