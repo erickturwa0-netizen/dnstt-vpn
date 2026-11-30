@@ -17,11 +17,11 @@ import 'add_config_screen.dart';
 class ConfigScreen extends StatelessWidget {
   const ConfigScreen({super.key});
 
-  Future<Map<String, dynamic>?> _exportOptions(BuildContext context) async {
+  Future<Map<String, dynamic>?> _exportOptions(BuildContext context, {bool forceLock = false}) async {
     final now = DateTime.now();
     var expiry = now.add(const Duration(days: 7));
     var expiryTime = TimeOfDay.fromDateTime(expiry);
-    var locked = false;
+    var locked = forceLock;
     var error = '';
     final passwordController = TextEditingController();
     final confirmController = TextEditingController();
@@ -82,12 +82,14 @@ class ConfigScreen extends StatelessWidget {
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
                   value: locked,
-                  onChanged: (value) => setState(() {
+                  onChanged: forceLock ? null : (value) => setState(() {
                     locked = value ?? false;
                     error = '';
                   }),
                   title: const Text('Lock 🔐 Config'),
-                  subtitle: const Text('Hide server details and disable editing after import'),
+                  subtitle: Text(forceLock
+                      ? 'Already locked: export will stay password-protected'
+                      : 'Hide server details and disable editing after import'),
                 ),
                 if (locked) ...[
                   TextField(
@@ -155,7 +157,7 @@ class ConfigScreen extends StatelessWidget {
 
   Future<void> _exportServer(BuildContext context, Server server) async {
     try {
-      final options = await _exportOptions(context);
+      final options = await _exportOptions(context, forceLock: server.isLocked);
       if (options == null || !context.mounted) return;
       final contents = await ConfigCrypto.exportBundle(
         config: server.toJson(),
