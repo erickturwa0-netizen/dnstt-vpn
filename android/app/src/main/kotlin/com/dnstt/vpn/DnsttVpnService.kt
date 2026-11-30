@@ -68,7 +68,7 @@ class DnsttVpnService : VpnService() {
     private var congestionControl: String = "dcubic"
     private var keepAliveInterval: Int = 400
     private var gso: Boolean = false
-    private var vpnMtu: Int = 1280
+    private var vpnMtu: Int = 1200
 
     // Slipstream bridge for VPN mode
     private var slipstreamBridge: SlipstreamBridge? = null
