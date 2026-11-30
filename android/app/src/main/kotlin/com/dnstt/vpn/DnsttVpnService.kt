@@ -214,10 +214,13 @@ class DnsttVpnService : VpnService() {
                     throw java.io.IOException("SOCKS5 no-auth method rejected")
                 }
 
-                val host = "api.ipify.org".toByteArray(Charsets.US_ASCII)
-                val request = byteArrayOf(0x05, 0x01, 0x00, 0x03, host.size.toByte()) +
-                    host +
-                    byteArrayOf(0x00, 0x50)
+                // Use a literal IPv4 destination so this probe does not depend
+                // on the SSH server's IPv6 resolver preference.
+                val request = byteArrayOf(
+                    0x05, 0x01, 0x00, 0x01,
+                    1, 1, 1, 1, // Cloudflare HTTP endpoint
+                    0x00, 0x50
+                )
                 output.write(request)
                 output.flush()
 
@@ -239,7 +242,7 @@ class DnsttVpnService : VpnService() {
                 }
 
                 output.write(
-                    "GET /?format=text HTTP/1.1\r\nHost: api.ipify.org\r\nConnection: close\r\n\r\n"
+                    "GET /cdn-cgi/trace HTTP/1.1\r\nHost: one.one.one.one\r\nConnection: close\r\n\r\n"
                         .toByteArray(Charsets.US_ASCII)
                 )
                 output.flush()
@@ -260,6 +263,99 @@ class DnsttVpnService : VpnService() {
             }
         } catch (e: Exception) {
             Log.e(TAG, "End-to-end tunnel verification failed: ${e.message}", e)
+            false
+        }
+    }
+
+    /**
+     * Exercise the same FWD_UDP command and framing used by Hev. This verifies
+     * that the chosen resolver accepts DNS-over-TCP through SSH before the VPN
+     * reports connected.
+     */
+    private fun verifyDnsOverSshProxy(timeoutMs: Int): Boolean {
+        return try {
+            val resolver = InetAddress.getByName(dnsServer)
+            val addressBytes = if (resolver.address.size == 4) {
+                byteArrayOf(0x01) + resolver.address +
+                    byteArrayOf(0x00, 0x35)
+            } else {
+                byteArrayOf(0x04) + resolver.address +
+                    byteArrayOf(0x00, 0x35)
+            }
+
+            val query = byteArrayOf(
+                0x21, 0x43,             // DNS transaction ID
+                0x01, 0x00,             // standard query, recursion desired
+                0x00, 0x01,             // one question
+                0x00, 0x00,             // answer count
+                0x00, 0x00,             // authority count
+                0x00, 0x00,             // additional count
+                0x07, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65, // example
+                0x03, 0x63, 0x6f, 0x6d, // com
+                0x00,
+                0x00, 0x01,             // A
+                0x00, 0x01              // IN
+            )
+
+            java.net.Socket().use { socket ->
+                socket.soTimeout = timeoutMs
+                socket.connect(java.net.InetSocketAddress(proxyHost, proxyPort), 10000)
+                val input = socket.getInputStream()
+                val output = socket.getOutputStream()
+
+                output.write(byteArrayOf(0x05, 0x01, 0x00))
+                output.flush()
+                val greeting = readExactBytes(input, 2)
+                    ?: throw java.io.IOException("FWD_UDP SOCKS greeting missing")
+                if (greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
+                    throw java.io.IOException("FWD_UDP SOCKS no-auth rejected")
+                }
+
+                output.write(byteArrayOf(0x05, 0x05, 0x00) + addressBytes)
+                output.flush()
+                val accepted = readExactBytes(input, 10)
+                    ?: throw java.io.IOException("FWD_UDP SOCKS success response missing")
+                if (accepted[0] != 0x05.toByte() || accepted[1] != 0x00.toByte()) {
+                    throw java.io.IOException("FWD_UDP command rejected")
+                }
+
+                val frameHeader = byteArrayOf(
+                    ((query.size shr 8) and 0xFF).toByte(),
+                    (query.size and 0xFF).toByte(),
+                    (3 + addressBytes.size).toByte()
+                )
+                output.write(frameHeader)
+                output.write(addressBytes)
+                output.write(query)
+                output.flush()
+
+                val responseHeader = readExactBytes(input, 3)
+                    ?: throw java.io.IOException("No DNS FWD_UDP response header")
+                val responseLength = ((responseHeader[0].toInt() and 0xFF) shl 8) or
+                    (responseHeader[1].toInt() and 0xFF)
+                val responseAddressLength = (responseHeader[2].toInt() and 0xFF) - 3
+                if (responseLength < 12 || responseAddressLength <= 0) {
+                    throw java.io.IOException("Invalid DNS FWD_UDP response frame")
+                }
+                if (readExactBytes(input, responseAddressLength) == null) {
+                    throw java.io.IOException("Incomplete DNS FWD_UDP response address")
+                }
+                val dnsResponse = readExactBytes(input, responseLength)
+                    ?: throw java.io.IOException("Incomplete DNS FWD_UDP response payload")
+                val flags = ((dnsResponse[2].toInt() and 0xFF) shl 8) or
+                    (dnsResponse[3].toInt() and 0xFF)
+                val rcode = flags and 0x000F
+                val passed = dnsResponse[0] == query[0] &&
+                    dnsResponse[1] == query[1] &&
+                    (flags and 0x8000) != 0 &&
+                    rcode == 0
+                if (!passed) {
+                    Log.e(TAG, "DNS FWD_UDP verification returned an invalid DNS response (rcode=$rcode)")
+                }
+                passed
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "DNS-over-SSH verification failed: ${e.message}", e)
             false
         }
     }
@@ -481,7 +577,15 @@ class DnsttVpnService : VpnService() {
             if (!verifyTunnelConnection(verifyTimeout)) {
                 throw IllegalStateException("SOCKS5 is listening, but an outbound HTTP request through the tunnel failed")
             }
-            Log.d(TAG, "End-to-end proxy test passed")
+            Log.d(TAG, "End-to-end TCP proxy test passed")
+
+            if (isSshMode) {
+                Log.d(TAG, "Verifying DNS-over-SSH FWD_UDP path...")
+                if (!verifyDnsOverSshProxy(30000)) {
+                    throw IllegalStateException("SSH TCP forwarding works, but DNS-over-TCP through FWD_UDP failed")
+                }
+                Log.d(TAG, "DNS-over-SSH test passed")
+            }
 
             // Hev tun2socks replaces the fragile hand-written TCP packet state
             // machine. It forwards all TUN TCP traffic to our SOCKS5 proxy and
