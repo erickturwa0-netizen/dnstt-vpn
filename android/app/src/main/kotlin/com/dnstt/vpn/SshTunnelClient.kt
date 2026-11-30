@@ -6,8 +6,6 @@ import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
 import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.ChannelDirectTCPIP
-import com.jcraft.jsch.UserInfo
-import com.jcraft.jsch.UIKeyboardInteractive
 import kotlinx.coroutines.*
 import java.io.IOException
 import java.io.InputStream
