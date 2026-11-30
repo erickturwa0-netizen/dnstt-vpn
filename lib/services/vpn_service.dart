@@ -24,6 +24,10 @@ class VpnService {
     required String nameserver,
     required String sshUser,
     required String sshPass,
+    required String dnsTransport,
+    required bool authoritativeMode,
+    required bool autoTune,
+    required String dnsQuerySize,
   }) async {
     try {
       await _method.invokeMethod('start', {
@@ -34,7 +38,10 @@ class VpnService {
         'ssh_pass': sshPass,
         'dnstt_local': '127.0.0.1:2222',
         'socks_local': '127.0.0.1:1080',
-        'transport': 'udp',
+        'transport': dnsTransport,
+        'authoritative_mode': authoritativeMode,
+        'auto_tune': autoTune,
+        'dns_query_size': dnsQuerySize,
         'mtu': 1500,
       });
     } on PlatformException catch (e) {
