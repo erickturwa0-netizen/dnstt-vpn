@@ -18,7 +18,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   late final _pubkey = TextEditingController(text: widget.edit?.pubkey);
   late final _user = TextEditingController(text: widget.edit?.sshUser);
   late final _pass = TextEditingController(text: widget.edit?.sshPass);
-  late final _dns = TextEditingController(text: widget.edit?.nameserver);
+  late final _dns = TextEditingController(text: widget.edit?.nameserver ?? '8.8.8.8:53');
   bool _obscure = true;
   String _dnsTransport = 'udp';
   bool _authoritativeMode = true;
