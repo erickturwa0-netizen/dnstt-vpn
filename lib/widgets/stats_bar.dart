@@ -7,6 +7,8 @@ class StatsBar extends StatelessWidget {
   final int ping;
   final Duration duration;
   final bool connected;
+  final int downloadTotalBytes;
+  final int uploadTotalBytes;
 
   const StatsBar({
     super.key,
@@ -16,12 +18,21 @@ class StatsBar extends StatelessWidget {
     required this.ping,
     required this.duration,
     required this.connected,
+    required this.downloadTotalBytes,
+    required this.uploadTotalBytes,
   });
 
   String _fmtSpeed(double mbps) {
     if (mbps < 0.1) return '0 KB/s';
     if (mbps < 1) return '${(mbps * 1024).toStringAsFixed(0)} KB/s';
     return '${mbps.toStringAsFixed(1)} MB/s';
+  }
+
+  String _fmtBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 
   String _fmtDuration(Duration d) {
@@ -44,8 +55,8 @@ class StatsBar extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
           _item(Icons.public, 'IP', connected ? ip : '—'),
-          _item(Icons.download_rounded, '↓', _fmtSpeed(download)),
-          _item(Icons.upload_rounded, '↑', _fmtSpeed(upload)),
+          _item(Icons.download_rounded, '↓ ${_fmtBytes(downloadTotalBytes)}', _fmtSpeed(download)),
+          _item(Icons.upload_rounded, '↑ ${_fmtBytes(uploadTotalBytes)}', _fmtSpeed(upload)),
           _item(Icons.timer_outlined, 'Time', connected ? _fmtDuration(duration) : '00:00:00'),
         ],
       ),
