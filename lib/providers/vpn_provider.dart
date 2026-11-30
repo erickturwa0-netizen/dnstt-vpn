@@ -74,9 +74,9 @@ class VpnProvider extends ChangeNotifier {
           _addLog('DNSTT: inaanzisha muunganisho');
           break;
         case 'ssh_connected':
-          _stage = 'Connecting SSH...';
+          _stage = 'Starting VPN tunnel...';
           _status = VpnStatus.connecting;
-          _addLog('DNSTT imeanza; SSH inaunganishwa');
+          _addLog('SSH imeungana; TUN inaanzishwa');
           break;
         case 'tunnel_started':
         case 'connected':
@@ -133,8 +133,8 @@ class VpnProvider extends ChangeNotifier {
     _addLog('DNSTT domain: ${server.domain}');
     _addLog('DNS resolver: ${server.udpTarget}');
     _addLog('Transport: DNSTT over DNS/UDP');
-    _addLog('DNSTT local endpoint: 127.0.0.1:7001');
-    _addLog('Tunnel path: TUN -> SOCKS5 127.0.0.1:7000 -> SSH -> DNSTT');
+    _addLog('DNSTT local endpoint: 127.0.0.1:2222 (DNS/UDP)');
+    _addLog('Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 127.0.0.1:1080 -> TUN');
     _addLog('SSH user: ${server.sshUser}');
     _addLog('SSH password na public key vimefichwa kwa usalama');
     notifyListeners();
