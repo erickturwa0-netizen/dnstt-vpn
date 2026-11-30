@@ -68,7 +68,6 @@ jobs:
           [ -f android_manifest_backup.xml ] && cp android_manifest_backup.xml android/app/src/main/AndroidManifest.xml || true
           # The Android tunnel now uses only Kotlin and java.net sockets.
           rm -rf android/app/src/main/cpp
-          rm -f android/app/src/main/kotlin/com/dnstt/vpn/HevTun2Socks.kt
           rm -rf test
           mkdir -p test
           echo "void main() {}" > test/widget_test.dart
