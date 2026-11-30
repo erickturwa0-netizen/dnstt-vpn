@@ -442,6 +442,16 @@ class DnsttVpnService : VpnService() {
                 .addRoute("::", 0)
                 .addDnsServer("8.8.8.8")
                 .addDnsServer("1.1.1.1")
+                .apply {
+                    // Preserve a user-selected resolver when it differs from the defaults.
+                    if (dnsServer != "8.8.8.8" && dnsServer != "1.1.1.1") {
+                        try {
+                            addDnsServer(dnsServer)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Skipping invalid custom DNS server '$dnsServer': ${e.message}")
+                        }
+                    }
+                }
                 .setMtu(vpnMtu)
                 .setBlocking(true)
 
