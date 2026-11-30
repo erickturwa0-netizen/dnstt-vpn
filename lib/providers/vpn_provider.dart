@@ -31,6 +31,8 @@ class VpnProvider extends ChangeNotifier {
   StreamSubscription? _statusSub;
   int _lastTxBytes = 0;
   int _lastRxBytes = 0;
+  int _downloadTotalBytes = 0;
+  int _uploadTotalBytes = 0;
   bool _hasPreviousStats = false;
   bool _statsBusy = false;
 
@@ -39,6 +41,8 @@ class VpnProvider extends ChangeNotifier {
   String get currentIp => _currentIp;
   double get downloadSpeed => _downloadSpeed;
   double get uploadSpeed => _uploadSpeed;
+  int get downloadTotalBytes => _downloadTotalBytes;
+  int get uploadTotalBytes => _uploadTotalBytes;
   int get ping => _ping;
   Duration get connectionTime => _connectionTime;
   bool get isConnected => _status == VpnStatus.connected;
@@ -132,7 +136,10 @@ class VpnProvider extends ChangeNotifier {
     _addLog('Server: ${server.name}');
     _addLog('DNSTT domain: ${server.domain}');
     _addLog('DNS resolver: ${server.udpTarget}');
-    _addLog('Transport: DNSTT over DNS/UDP');
+    _addLog('DNS transport: ${server.dnsTransport.toUpperCase()}');
+    _addLog('Authoritative mode: ${server.authoritativeMode ? "ON" : "OFF"}');
+    _addLog('Auto-tune: ${server.autoTune ? "ON" : "OFF"}');
+    _addLog('DNS query size: ${server.dnsQuerySize}');
     _addLog('DNSTT local endpoint: 127.0.0.1:2222 (DNS/UDP)');
     _addLog('Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 127.0.0.1:1080 -> TUN');
     _addLog('SSH user: ${server.sshUser}');
@@ -156,6 +163,10 @@ class VpnProvider extends ChangeNotifier {
         nameserver: server.udpTarget,
         sshUser: server.sshUser,
         sshPass: server.sshPass,
+        dnsTransport: server.dnsTransport,
+        authoritativeMode: server.authoritativeMode,
+        autoTune: server.autoTune,
+        dnsQuerySize: server.dnsQuerySize,
       );
     } catch (e) {
       _lastError = e is PlatformException
@@ -187,6 +198,8 @@ class VpnProvider extends ChangeNotifier {
     _statsTimer?.cancel();
     _lastTxBytes = 0;
     _lastRxBytes = 0;
+    _downloadTotalBytes = 0;
+    _uploadTotalBytes = 0;
     _hasPreviousStats = false;
     _statsBusy = false;
     _uploadSpeed = 0;
@@ -216,6 +229,8 @@ class VpnProvider extends ChangeNotifier {
             }
             _lastTxBytes = txBytes;
             _lastRxBytes = rxBytes;
+            _uploadTotalBytes = txBytes;
+            _downloadTotalBytes = rxBytes;
           }
         } catch (e) {
           debugPrint('VPN traffic stats update failed: $e');
