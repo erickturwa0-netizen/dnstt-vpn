@@ -1,0 +1,104 @@
+package mobile
+
+import (
+	"bytes"
+	"crypto/tls"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// dnsStreamPacketConn adapts DNS-over-TCP, DNS-over-TLS and DNS-over-HTTPS
+// request/response exchanges to the packet interface consumed by DNSTT.
+type dnsStreamPacketConn struct {
+	transport string
+	endpoint string
+	client *http.Client
+	responses chan packetResponse
+	closed chan struct{}
+	once sync.Once
+	mu sync.Mutex
+	deadline time.Time
+}
+type packetResponse struct { data []byte; addr net.Addr; err error }
+
+func newDNSStreamPacketConn(kind, endpoint string) (*dnsStreamPacketConn, error) {
+	c := &dnsStreamPacketConn{transport: kind, endpoint: endpoint, responses: make(chan packetResponse, 128), closed: make(chan struct{})}
+	if kind == "doh" {
+		u, err := url.Parse(endpoint)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" { return nil, fmt.Errorf("DoH resolver must be an https:// URL") }
+		c.client = &http.Client{Timeout: 12*time.Second}
+	}
+	return c, nil
+}
+func (c *dnsStreamPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	select { case <-c.closed: return 0, net.ErrClosed; default: }
+	packet := append([]byte(nil), p...)
+	go func() {
+		resp, err := c.exchange(packet)
+		select { case c.responses <- packetResponse{data:resp, addr:addr, err:err}: case <-c.closed: }
+	}()
+	return len(p), nil
+}
+func (c *dnsStreamPacketConn) exchange(q []byte) ([]byte, error) {
+	switch c.transport {
+	case "doh":
+		req, err := http.NewRequest(http.MethodPost, c.endpoint, bytes.NewReader(q)); if err != nil { return nil, err }
+		req.Header.Set("Content-Type", "application/dns-message")
+		req.Header.Set("Accept", "application/dns-message")
+		resp, err := c.client.Do(req); if err != nil { return nil, err }; defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK { return nil, fmt.Errorf("DoH HTTP status %s", resp.Status) }
+		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(strings.ToLower(ct), "application/dns-message") { return nil, fmt.Errorf("unexpected DoH content type %q", ct) }
+		return io.ReadAll(io.LimitReader(resp.Body, 65535))
+	case "tcp", "dot":
+		host, port := splitResolverEndpoint(c.endpoint, map[string]string{"tcp":"53","dot":"853"}[c.transport])
+		d := net.Dialer{Timeout: 8*time.Second}
+		var conn net.Conn; var err error
+		if c.transport == "dot" {
+			conn, err = tls.DialWithDialer(&d, "tcp", net.JoinHostPort(host,port), &tls.Config{ServerName:host, MinVersion:tls.VersionTLS12})
+		} else { conn, err = d.Dial("tcp", net.JoinHostPort(host,port)) }
+		if err != nil { return nil, err }; defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(10*time.Second))
+		frame := make([]byte, 2+len(q)); binary.BigEndian.PutUint16(frame[:2], uint16(len(q))); copy(frame[2:],q)
+		if _,err=conn.Write(frame); err != nil { return nil,err }
+		var size [2]byte; if _,err=io.ReadFull(conn,size[:]); err != nil { return nil,err }
+		n:=int(binary.BigEndian.Uint16(size[:])); if n<12 { return nil,fmt.Errorf("invalid DNS stream response length %d",n) }
+		out:=make([]byte,n); if _,err=io.ReadFull(conn,out); err != nil { return nil,err }; return out,nil
+	default: return nil,fmt.Errorf("unsupported DNS transport %q",c.transport)
+	}
+}
+func splitResolverEndpoint(endpoint, defaultPort string) (string,string) {
+	if strings.Contains(endpoint, "://") { if u,e:=url.Parse(endpoint); e==nil { h:=u.Hostname(); p:=u.Port(); if p=="" { p=defaultPort }; return h,p } }
+	h,p,e:=net.SplitHostPort(endpoint); if e==nil { return h,p }
+	if strings.Count(endpoint,":")==0 { return endpoint,defaultPort }
+	return strings.Trim(endpoint,"[]"),defaultPort
+}
+func (c *dnsStreamPacketConn) ReadFrom(p []byte) (int,net.Addr,error) {
+	c.mu.Lock(); deadline:=c.deadline; c.mu.Unlock()
+	var timer <-chan time.Time
+	var t *time.Timer
+	if !deadline.IsZero() { d:=time.Until(deadline); if d<=0 { return 0,nil,timeoutError{} }; t=time.NewTimer(d); defer t.Stop(); timer=t.C }
+	select {
+	case r:=<-c.responses: if r.err!=nil { return 0,r.addr,r.err }; n:=copy(p,r.data); return n,r.addr,nil
+	case <-c.closed: return 0,nil,net.ErrClosed
+	case <-timer: return 0,nil,timeoutError{}
+	}
+}
+func (c *dnsStreamPacketConn) Close() error { c.once.Do(func(){close(c.closed)}); return nil }
+func (c *dnsStreamPacketConn) LocalAddr() net.Addr { return &net.TCPAddr{} }
+func (c *dnsStreamPacketConn) SetDeadline(t time.Time) error { c.mu.Lock(); c.deadline=t; c.mu.Unlock(); return nil }
+func (c *dnsStreamPacketConn) SetReadDeadline(t time.Time) error { return c.SetDeadline(t) }
+func (c *dnsStreamPacketConn) SetWriteDeadline(time.Time) error { return nil }
+type timeoutError struct{}
+func (timeoutError) Error() string { return "DNS transport read timeout" }
+func (timeoutError) Timeout() bool { return true }
+func (timeoutError) Temporary() bool { return true }
+var _ net.PacketConn = (*dnsStreamPacketConn)(nil)
+var _ = strconv.Itoa
