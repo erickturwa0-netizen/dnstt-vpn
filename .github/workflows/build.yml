@@ -178,98 +178,29 @@ jobs:
           APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
           test -s "$APK_PATH" || { echo "::error::Release APK was not generated"; exit 1; }
 
-          echo "Checking that Hev native libraries are packaged in the APK..."
+          echo "Checking Hev native libraries in APK..."
           APK_ENTRIES="$(unzip -Z1 "$APK_PATH")"
           for LIB in "lib/arm64-v8a/libhev-socks5-tunnel.so" "lib/arm64-v8a/libhev-tunnel-jni.so"; do
-            echo "$APK_ENTRIES" | grep -Fxq "$LIB" || {
+            if ! printf '%s\n' "$APK_ENTRIES" | grep -Fxq "$LIB"; then
               echo "::error::Required native library missing from APK: $LIB"
               exit 1
-            }
+            fi
           done
 
-          echo "Checking that HevTun2Socks Kotlin class is present in DEX..."
+          echo "Checking HevTun2Socks class in APK DEX..."
           FOUND_HEV_CLASS=0
-          while IFS= read -r DEX_ENTRY; do
+          for DEX_ENTRY in $(printf '%s\n' "$APK_ENTRIES" | grep '^classes'); do
             if unzip -p "$APK_PATH" "$DEX_ENTRY" | strings | grep -Fq "Lcom/dnstt/vpn/HevTun2Socks;"; then
               FOUND_HEV_CLASS=1
               echo "HevTun2Socks found in $DEX_ENTRY"
               break
             fi
-          done < <(printf '%s\\n' "$APK_ENTRIES" | grep '^classes')
+          done
           if [ "$FOUND_HEV_CLASS" -ne 1 ]; then
-            echo "::error::HevTun2Socks class is missing from the APK DEX files"
+            echo "::error::HevTun2Socks class is missing from APK DEX files"
             exit 1
           fi
-          echo "Verified HevTun2Socks Kotlin class and both ARM64 native libraries inside APK"
-      - name: Upload logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-logs
-          path: |
-            analyze_log.txt
-            build_log.txt
-          if-no-files-found: ignore
-      - name: Upload APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: dnstt-vpn-arm64-apk
-          path: build/app/outputs/flutter-apk/*.apk
-          if-no-files-found: warn
-          retention-days: 30
-)
-          test "$FOUND_HEV_CLASS" -eq 1 || {
-            echo "::error::HevTun2Socks class is missing from the APK DEX files"
-            exit 1
-          }
-          echo "Verified Hev Kotlin class and both ARM64 native libraries inside APK"
-      - name: Upload logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-logs
-          path: |
-            analyze_log.txt
-            build_log.txt
-          if-no-files-found: ignore
-      - name: Upload APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: dnstt-vpn-arm64-apk
-          path: build/app/outputs/flutter-apk/*.apk
-          if-no-files-found: warn
-          retention-days: 30
-)
-          if [ "$FOUND_HEV_CLASS" -ne 1 ]; then
-            echo "::error::HevTun2Socks class is missing from the APK DEX files"
-            exit 1
-          fi
-          echo "Verified HevTun2Socks Kotlin class and both ARM64 native libraries inside APK"
-      - name: Upload logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-logs
-          path: |
-            analyze_log.txt
-            build_log.txt
-          if-no-files-found: ignore
-      - name: Upload APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: dnstt-vpn-arm64-apk
-          path: build/app/outputs/flutter-apk/*.apk
-          if-no-files-found: warn
-          retention-days: 30
-)
-          test "$FOUND_HEV_CLASS" -eq 1 || {
-            echo "::error::HevTun2Socks class is missing from the APK DEX files"
-            exit 1
-          }
-          echo "Verified Hev Kotlin class and both ARM64 native libraries inside APK"
+          echo "Verified HevTun2Socks class and both ARM64 native libraries in APK"
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
