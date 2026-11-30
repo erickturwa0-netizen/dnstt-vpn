@@ -367,8 +367,8 @@ class SshTunnelClient {
             val (host, port) = destination
 
             if (port != 53) {
-                Log.d(TAG, "Dropping non-DNS UDP over SSH: $host:$port")
-                continue
+                Log.d(TAG, "Closing unsupported non-DNS UDP session over SSH: $host:$port")
+                break
             }
 
             val response = try {
