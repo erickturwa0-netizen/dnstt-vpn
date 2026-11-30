@@ -46,7 +46,7 @@ class HevTun2Socks {
             appendLine("  connect-timeout: 15000")
             appendLine("  tcp-read-write-timeout: 120000")
             appendLine("  udp-read-write-timeout: 60000")
-            appendLine("  log-level: warn")
+            appendLine("  log-level: warning")
         }
 
         Log.i(TAG, "Starting tun2socks -> $socksHost:$socksPort, MTU=$mtu, UDP-over-TCP=$enableUdpOverTcp")
