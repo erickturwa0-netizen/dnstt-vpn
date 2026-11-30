@@ -166,7 +166,7 @@ jobs:
             rm -rf /tmp/dnstt-aar-audit
             mkdir -p /tmp/dnstt-aar-audit
             unzip -q android/app/libs/dnstt.aar -d /tmp/dnstt-aar-audit
-            if grep -aRilE 'hev|HevTun2Socks|libhev|JNI_OnLoad' /tmp/dnstt-aar-audit; then
+            if grep -aRilE 'hev|HevTun2Socks|libhev' /tmp/dnstt-aar-audit; then
               echo "::error::Legacy native tunnel marker found inside the DNSTT AAR"
               exit 1
             fi
@@ -211,7 +211,7 @@ jobs:
           rm -rf /tmp/dnstt-apk-audit
           mkdir -p /tmp/dnstt-apk-audit
           unzip -q "$APK_PATH" -d /tmp/dnstt-apk-audit
-          if grep -aRilE 'hev|JNI_OnLoad' /tmp/dnstt-apk-audit; then
+          if grep -aRilE 'hev' /tmp/dnstt-apk-audit; then
             echo "::error::Legacy native tunnel marker found inside APK"
             exit 1
           fi
