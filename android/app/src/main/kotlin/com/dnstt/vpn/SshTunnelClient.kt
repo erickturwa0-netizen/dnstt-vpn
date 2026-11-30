@@ -27,6 +27,24 @@ import java.util.concurrent.atomic.AtomicBoolean
 class SshTunnelClient {
     companion object {
         private const val TAG = "SshTunnelClient"
+        private const val TUNNEL_CONNECT_TIMEOUT_MS = 60_000
+        private const val KEX_ORDER =
+            "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256"
+
+        init {
+            // Match SlipNet's Android SSH setup: register BC for X25519 and
+            // explicitly advertise modern KEX algorithms supported by OpenSSH.
+            try {
+                val provider = org.bouncycastle.jce.provider.BouncyCastleProvider()
+                if (java.security.Security.getProvider(provider.name) == null) {
+                    java.security.Security.addProvider(provider)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "BouncyCastle provider registration failed", e)
+            }
+            JSch.setConfig("CheckKexes", "")
+            JSch.setConfig("kex", KEX_ORDER)
+        }
 
         // DNSTT tunnel endpoint - SSH server is accessible through this internal port
         private const val DNSTT_TUNNEL_HOST = "127.0.0.1"
@@ -106,20 +124,20 @@ class SshTunnelClient {
                 // Configure session
                 val config = Properties().apply {
                     put("StrictHostKeyChecking", "no")
-                    put("PreferredAuthentications", "publickey,password,keyboard-interactive")
+                    put("PreferredAuthentications", "password,keyboard-interactive,publickey")
                     put("compression.s2c", "none")
                     put("compression.c2s", "none")
                 }
                 setConfig(config)
 
                 // Set timeouts
-                timeout = 30000 // 30 seconds connection timeout
+                timeout = TUNNEL_CONNECT_TIMEOUT_MS // DNSTT is slow; SlipNet allows 60 seconds
                 setServerAliveInterval(15000) // Keep-alive every 15 seconds
                 setServerAliveCountMax(3)
             }
 
             Log.i(TAG, "Attempting SSH connection as user '$username'...")
-            session?.connect(30000)
+            session?.connect(TUNNEL_CONNECT_TIMEOUT_MS)
 
             if (session?.isConnected != true) {
                 lastError = "SSH session failed to connect"
