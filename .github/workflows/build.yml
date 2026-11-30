@@ -141,8 +141,15 @@ jobs:
         run: |
           set -euo pipefail
           echo "Scanning tracked project sources for legacy native tunnel references"
-          find . -path './.git' -prune -o -iname '*hev*' -type f -print -delete | tee /tmp/removed-hev-files.txt
-          find . -path './.git' -prune -o -iname '*hev*' -type d -print -exec rm -rf {} +
+          : > /tmp/removed-hev-files.txt
+          find . -type f -iname '*hev*' ! -path './.git/*' -print0 | while IFS= read -r -d '' file; do
+            printf '%s\\n' "$file" | tee -a /tmp/removed-hev-files.txt
+            rm -f -- "$file"
+          done
+          find . -depth -type d -iname '*hev*' ! -path './.git' ! -path './.git/*' -print0 | while IFS= read -r -d '' dir; do
+            printf '%s\\n' "$dir" | tee -a /tmp/removed-hev-files.txt
+            rm -rf -- "$dir"
+          done
           if git grep -IniE 'hev|hev-socks5-tunnel|HevTun2Socks|JNI_OnLoad' -- . ':!.github/workflows/build.yml'; then
             echo "::error::Legacy native tunnel reference remains in tracked source"
             exit 1
