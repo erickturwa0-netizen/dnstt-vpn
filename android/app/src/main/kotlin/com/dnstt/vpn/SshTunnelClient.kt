@@ -6,6 +6,8 @@ import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
 import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.ChannelDirectTCPIP
+import com.jcraft.jsch.UserInfo
+import com.jcraft.jsch.UIKeyboardInteractive
 import kotlinx.coroutines.*
 import java.io.IOException
 import java.io.InputStream
@@ -119,6 +121,33 @@ class SshTunnelClient(
      * @param shareProxy If true, bind to 0.0.0.0 to allow network access; if false, bind to 127.0.0.1
      * @return true if connection successful
      */
+    private class PasswordPromptHandler(private val rawPassword: String) : UserInfo, UIKeyboardInteractive {
+        override fun getPassphrase(): String? = null
+        override fun getPassword(): String = rawPassword
+        override fun promptPassphrase(message: String?): Boolean = false
+        override fun promptPassword(message: String?): Boolean = true
+        override fun promptYesNo(message: String?): Boolean = false
+        override fun showMessage(message: String?) {
+            Log.d(TAG, "SSH keyboard-interactive message received")
+        }
+
+        override fun promptKeyboardInteractive(
+            destination: String?,
+            name: String?,
+            instruction: String?,
+            prompt: Array<out String>?,
+            echo: BooleanArray?
+        ): Array<String>? {
+            val prompts = prompt ?: return emptyArray()
+            Log.i(TAG, "SSH keyboard-interactive password prompt received (\${prompts.size} prompt(s))")
+            return Array(prompts.size) { rawPassword }
+        }
+    }
+
+    /**
+     * Connect through the existing DNSTT local TCP endpoint. Authentication is
+     * attempted independently so a rejected method cannot suppress the next one.
+     */
     suspend fun connect(
         username: String,
         password: String? = null,
@@ -133,44 +162,45 @@ class SshTunnelClient(
             }
 
             lastError = null
-            Log.i(TAG, "Connecting SSH through DNSTT tunnel at $dnsttHost:$dnsttPort")
-
+            Log.i(TAG, "SSH transport target: $dnsttHost:$dnsttPort (DNSTT local endpoint)")
             val jsch = JSch()
-            val authErrors = mutableListOf<String>()
 
-            // Add an optional private key once; password methods remain independent.
             if (!privateKey.isNullOrEmpty()) {
                 try {
-                    jsch.addIdentity("dnstt_key", privateKey.toByteArray(), null, null)
-                    Log.d(TAG, "SSH private key loaded")
+                    jsch.addIdentity("dnstt_key", privateKey.toByteArray(Charsets.UTF_8), null, null)
+                    Log.i(TAG, "SSH private-key identity loaded")
                 } catch (e: Exception) {
-                    Log.e(TAG, "SSH private key could not be loaded: ${e.message}")
-                    authErrors.add("publickey setup: ${e.message ?: "key load failed"}")
+                    Log.e(TAG, "SSH private-key identity could not be loaded: ${e.message}")
                 }
             }
 
-            val authMethods = listOf("password", "keyboard-interactive", "publickey")
-            var authenticatedSession: Session? = null
+            if (password.isNullOrEmpty() && privateKey.isNullOrEmpty()) {
+                lastError = "SSH authentication requires a password or private key"
+                Log.e(TAG, lastError!!)
+                return@withContext false
+            }
 
-            for (method in authMethods) {
-                if (method == "publickey" && privateKey.isNullOrEmpty()) {
-                    Log.i(TAG, "SSH AUTH skip publickey: no private key configured")
-                    continue
-                }
+            val authAttempts = mutableListOf<String>()
+            if (!password.isNullOrEmpty()) {
+                authAttempts.add("password")
+                authAttempts.add("keyboard-interactive")
+            }
+            if (!privateKey.isNullOrEmpty()) authAttempts.add("publickey")
 
-                var candidate: Session? = null
+            var connectedSession: Session? = null
+            val authErrors = mutableListOf<String>()
+
+            for (method in authAttempts) {
+                var attemptSession: Session? = null
                 try {
-                    Log.i(TAG, "SSH AUTH attempting method=$method for user '$username' via $dnsttHost:$dnsttPort")
-                    candidate = jsch.getSession(username, dnsttHost, dnsttPort).apply {
-                        if (!password.isNullOrEmpty()) {
-                            // Pass the original string unchanged, including +, / and =.
+                    Log.i(TAG, "SSH authentication attempt: $method")
+                    attemptSession = jsch.getSession(username, dnsttHost, dnsttPort).apply {
+                        if (method == "password" || method == "keyboard-interactive") {
                             setPassword(password)
-                            setUserInfo(PasswordKeyboardInteractive(password))
+                            setUserInfo(PasswordPromptHandler(password!!))
                         }
-
                         val config = Properties().apply {
                             put("StrictHostKeyChecking", "no")
-                            // Isolate each attempt so the order and result are explicit in logs.
                             put("PreferredAuthentications", method)
                             put("compression.s2c", "none")
                             put("compression.c2s", "none")
@@ -180,48 +210,39 @@ class SshTunnelClient(
                         setServerAliveInterval(15000)
                         setServerAliveCountMax(3)
                     }
-
-                    candidate.connect(TUNNEL_CONNECT_TIMEOUT_MS)
-                    if (candidate.isConnected) {
-                        authenticatedSession = candidate
-                        Log.i(TAG, "SSH AUTH success method=$method")
+                    attemptSession.connect(TUNNEL_CONNECT_TIMEOUT_MS)
+                    if (attemptSession.isConnected) {
+                        connectedSession = attemptSession
+                        Log.i(TAG, "SSH authentication succeeded using: $method")
                         break
                     }
-                    throw IOException("SSH session did not become connected")
+                    throw IOException("SSH session did not reach connected state")
                 } catch (e: Exception) {
-                    val detail = e.message ?: e.javaClass.simpleName
-                    authErrors.add("$method: $detail")
-                    Log.e(TAG, "SSH AUTH failed method=$method: $detail")
-                    try { candidate?.disconnect() } catch (_: Exception) {}
+                    val reason = e.message ?: e.javaClass.simpleName
+                    authErrors.add("$method: $reason")
+                    Log.w(TAG, "SSH authentication failed using $method: $reason")
+                    try { attemptSession?.disconnect() } catch (_: Exception) {}
                 }
             }
 
-            session = authenticatedSession
-            if (authenticatedSession == null) {
-                lastError = "SSH authentication failed; ${authErrors.joinToString(" | ")}"
-                throw IOException(lastError)
-            }
-
-            Log.i(TAG, "SSH session connected successfully using an accepted authentication method")
-
-            if (session?.isConnected != true) {
-                lastError = "SSH session failed to connect"
+            if (connectedSession == null) {
+                lastError = if (authErrors.isEmpty()) {
+                    "SSH authentication failed: no usable authentication method"
+                } else {
+                    "SSH authentication failed; " + authErrors.joinToString(" | ")
+                }
                 Log.e(TAG, lastError!!)
                 return@withContext false
             }
 
-            Log.i(TAG, "SSH session connected successfully")
-
-            // Mark the tunnel running before launching the accept loop.
-            // Otherwise the IO coroutine can observe false and exit immediately.
+            session = connectedSession
             isRunning.set(true)
             startSocksProxy(socksPort)
-            Log.i(TAG, "SSH tunnel with SOCKS5 proxy started on $socksHost:$socksPort")
-
+            Log.i(TAG, "SSH tunnel connected; SOCKS5 proxy listening on $socksHost:$socksPort")
             true
         } catch (e: Exception) {
             lastError = e.message ?: "Unknown SSH error"
-            Log.e(TAG, "SSH connection failed: $lastError", e)
+            Log.e(TAG, "SSH tunnel setup failed: $lastError", e)
             disconnect()
             false
         }
