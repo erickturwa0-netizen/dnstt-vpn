@@ -170,7 +170,7 @@ func (c *DnsttClient) Start() error {
 		}
 		pconn = udp
 	} else {
-		streamConn, e := newDNSStreamPacketConn(c.dnsTransport, c.dnsAddr)
+		streamConn, e := newDNSStreamPacketConn(c.dnsTransport, c.dnsAddr, c.protectSocket)
 		if e != nil { return e }
 		pconn = streamConn
 	}
