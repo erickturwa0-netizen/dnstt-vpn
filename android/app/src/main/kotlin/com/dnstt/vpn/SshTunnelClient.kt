@@ -6,6 +6,7 @@ import com.jcraft.jsch.Session
 import com.jcraft.jsch.ChannelDirectTCPIP
 import kotlinx.coroutines.*
 import java.io.IOException
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -44,6 +45,18 @@ class SshTunnelClient {
 
     var lastError: String? = null
         private set
+
+    private fun readExact(input: InputStream, size: Int): ByteArray? {
+        val result = ByteArray(size)
+        var offset = 0
+        while (offset < size) {
+            val count = input.read(result, offset, size - offset)
+            if (count < 0) return null
+            if (count == 0) continue
+            offset += count
+        }
+        return result
+    }
 
     /**
      * Connect to SSH server through DNSTT tunnel and start SOCKS5 proxy on port 1080.
@@ -177,52 +190,62 @@ class SshTunnelClient {
             val input = clientSocket.getInputStream()
             val output = clientSocket.getOutputStream()
 
-            // SOCKS5 greeting
-            val greeting = ByteArray(256)
-            val greetingLen = input.read(greeting)
-
-            if (greetingLen < 2 || greeting[0] != 0x05.toByte()) {
+            // Read the complete SOCKS5 greeting; TCP reads may return partial data.
+            val greetingHeader = readExact(input, 2)
+            if (greetingHeader == null || greetingHeader[0] != 0x05.toByte()) {
                 Log.w(TAG, "Invalid SOCKS5 greeting")
                 clientSocket.close()
                 return@withContext
             }
+            val methodCount = greetingHeader[1].toInt() and 0xFF
+            if (methodCount == 0 || readExact(input, methodCount) == null) {
+                Log.w(TAG, "Invalid SOCKS5 authentication methods")
+                clientSocket.close()
+                return@withContext
+            }
 
-            // Send no-auth response
+            // This local proxy supports no-authentication only.
             output.write(byteArrayOf(0x05, 0x00))
             output.flush()
 
-            // Read connection request
-            val request = ByteArray(256)
-            val requestLen = input.read(request)
-
-            if (requestLen < 4 || request[0] != 0x05.toByte() || request[1] != 0x01.toByte()) {
+            // Read the fixed request header and then its complete variable address.
+            val requestHeader = readExact(input, 4)
+            if (requestHeader == null || requestHeader[0] != 0x05.toByte() ||
+                requestHeader[1] != 0x01.toByte()) {
                 Log.w(TAG, "Invalid SOCKS5 request")
                 clientSocket.close()
                 return@withContext
             }
 
-            // Parse destination
-            val (host, port) = when (request[3].toInt() and 0xFF) {
-                0x01 -> { // IPv4
-                    val addr = "${request[4].toInt() and 0xFF}.${request[5].toInt() and 0xFF}.${request[6].toInt() and 0xFF}.${request[7].toInt() and 0xFF}"
-                    val p = ((request[8].toInt() and 0xFF) shl 8) or (request[9].toInt() and 0xFF)
+            val (host, port) = when (requestHeader[3].toInt() and 0xFF) {
+                0x01 -> {
+                    val addressAndPort = readExact(input, 6)
+                        ?: throw IOException("Incomplete SOCKS5 IPv4 destination")
+                    val addr = addressAndPort.take(4).joinToString(".") { (it.toInt() and 0xFF).toString() }
+                    val p = ((addressAndPort[4].toInt() and 0xFF) shl 8) or
+                        (addressAndPort[5].toInt() and 0xFF)
                     Pair(addr, p)
                 }
-                0x03 -> { // Domain name
-                    val domainLen = request[4].toInt() and 0xFF
-                    val domain = String(request, 5, domainLen)
-                    val portOffset = 5 + domainLen
-                    val p = ((request[portOffset].toInt() and 0xFF) shl 8) or (request[portOffset + 1].toInt() and 0xFF)
+                0x03 -> {
+                    val length = input.read()
+                    if (length <= 0) throw IOException("Invalid SOCKS5 domain length")
+                    val addressAndPort = readExact(input, length + 2)
+                        ?: throw IOException("Incomplete SOCKS5 domain destination")
+                    val domain = String(addressAndPort, 0, length, Charsets.UTF_8)
+                    val p = ((addressAndPort[length].toInt() and 0xFF) shl 8) or
+                        (addressAndPort[length + 1].toInt() and 0xFF)
                     Pair(domain, p)
                 }
-                0x04 -> { // IPv6
-                    Log.w(TAG, "IPv6 not supported")
-                    sendSocksError(output, 0x08) // Address type not supported
-                    clientSocket.close()
-                    return@withContext
+                0x04 -> {
+                    val addressAndPort = readExact(input, 18)
+                        ?: throw IOException("Incomplete SOCKS5 IPv6 destination")
+                    val addr = InetAddress.getByAddress(addressAndPort.copyOfRange(0, 16)).hostAddress
+                    val p = ((addressAndPort[16].toInt() and 0xFF) shl 8) or
+                        (addressAndPort[17].toInt() and 0xFF)
+                    Pair(addr, p)
                 }
                 else -> {
-                    Log.w(TAG, "Unknown address type")
+                    Log.w(TAG, "Unknown SOCKS5 address type")
                     sendSocksError(output, 0x08)
                     clientSocket.close()
                     return@withContext
