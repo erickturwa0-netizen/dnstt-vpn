@@ -18,6 +18,15 @@ class VpnProvider extends ChangeNotifier {
   DateTime? _connectedAt;
   String? _lastError;
   String _stage = '';
+  final List<String> _logs = <String>[];
+  List<String> get logs => List.unmodifiable(_logs);
+
+  void _addLog(String message) {
+    final stamp = DateTime.now().toLocal().toString().substring(11, 19);
+    _logs.add('[$stamp] $message');
+    if (_logs.length > 150) _logs.removeAt(0);
+    notifyListeners();
+  }
   StreamSubscription? _statusSub;
   int _lastTxBytes = 0;
   int _lastRxBytes = 0;
@@ -43,19 +52,26 @@ class VpnProvider extends ChangeNotifier {
   void _listenStatus() {
     _statusSub?.cancel();
     _statusSub = _vpnService.statusStream.listen((event) {
+      if (event.startsWith('log:')) {
+        _addLog(event.substring(4));
+        return;
+      }
       switch (event) {
         case 'dnstt_started':
           _stage = 'Connecting DNSTT...';
           _status = VpnStatus.connecting;
+          _addLog('DNSTT: inaanzisha muunganisho');
           break;
         case 'ssh_connected':
           _stage = 'Connecting SSH...';
           _status = VpnStatus.connecting;
+          _addLog('DNSTT imeanza; SSH inaunganishwa');
           break;
         case 'tunnel_started':
         case 'connected':
           _stage = 'Connected';
           _status = VpnStatus.connected;
+          _addLog('VPN CONNECTED: tunnel imeunganishwa');
           _connectedAt = DateTime.now();
           _lastError = null;
           _startStats();
@@ -65,6 +81,7 @@ class VpnProvider extends ChangeNotifier {
           break;
         case 'ssh_failed':
           _lastError ??= 'SSH Failed: angalia log ya native';
+          _addLog('SSH FAILED: $_lastError');
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
@@ -72,12 +89,14 @@ class VpnProvider extends ChangeNotifier {
           break;
         case 'dnstt_failed':
           _lastError ??= 'DNSTT Failed: angalia log ya native';
+          _addLog('DNSTT FAILED: $_lastError');
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
           break;
         case 'tunnel_failed':
           _lastError ??= 'Tunnel Failed: angalia log ya native';
+          _addLog('TUNNEL FAILED: $_lastError');
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
@@ -98,16 +117,24 @@ class VpnProvider extends ChangeNotifier {
     _connectedServer = server;
     _lastError = null;
     _stage = 'Connecting DNSTT...';
+    _logs.clear();
+    _addLog('Server: ${server.name}');
+    _addLog('DNSTT domain: ${server.domain}');
+    _addLog('DNS resolver: ${server.udpTarget}');
+    _addLog('SSH user: ${server.sshUser}');
+    _addLog('SSH password na public key vimefichwa kwa usalama');
     notifyListeners();
     try {
       final prepared = await _vpnService.prepare();
       if (!prepared) {
         _lastError = 'VPN permission denied';
+        _addLog('FAILED: Ruhusa ya Android VPN imekataliwa');
         _status = VpnStatus.disconnected;
         _stage = '';
         notifyListeners();
         return;
       }
+      _addLog('Ruhusa ya VPN imekubaliwa');
       await NotificationService.showConnecting(server.name);
       await _vpnService.start(
         pubkey: server.pubkey,
@@ -122,12 +149,14 @@ class VpnProvider extends ChangeNotifier {
           : 'Connection failed: $e';
       _status = VpnStatus.disconnected;
       _stage = '';
+      _addLog('CONNECT FAILED: $_lastError');
       notifyListeners();
     }
   }
 
   Future<void> disconnect() async {
     _status = VpnStatus.disconnecting;
+    _addLog('VPN: ina disconnect');
     notifyListeners();
     try { await _vpnService.stop(); } catch (_) {}
     _statsTimer?.cancel();
@@ -135,6 +164,7 @@ class VpnProvider extends ChangeNotifier {
     _connectedServer = null;
     _stage = '';
     _stopStats();
+    _addLog('VPN DISCONNECTED');
     await NotificationService.showDisconnected();
     notifyListeners();
   }
