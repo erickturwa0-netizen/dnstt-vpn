@@ -14,7 +14,8 @@ class TcpConnection(
     val destIp: InetAddress,
     val destPort: Int,
     private val vpnOutput: FileOutputStream,
-    private val socks5Client: Socks5Client
+    private val socks5Client: Socks5Client,
+    private val onPacketSent: ((Int) -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "TcpConnection"
@@ -192,6 +193,7 @@ class TcpConnection(
             try {
                 vpnOutput.write(packet)
                 vpnOutput.flush()
+                try { onPacketSent?.invoke(packet.size) } catch (_: Exception) {}
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to write packet", e)
             }
