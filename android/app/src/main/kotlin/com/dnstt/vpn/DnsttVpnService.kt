@@ -558,6 +558,7 @@ class DnsttVpnService : VpnService() {
             // encapsulates DNS UDP into FWD_UDP over TCP for the SSH handler.
             val tun = vpnInterface ?: throw IllegalStateException("VPN TUN interface is not established")
             val tunEngine = HevTun2Socks()
+            Log.i(TAG, "HevTun2Socks Kotlin class loaded; initializing native engine")
             tunEngine.start(
                 tun = tun,
                 socksHost = proxyHost,
@@ -565,6 +566,8 @@ class DnsttVpnService : VpnService() {
                 mtu = vpnMtu,
                 enableUdpOverTcp = isSshMode
             )
+            Log.i(TAG, "TUN established: 10.8.0.2")
+            try { stateCallback?.invoke("log:TUN established: 10.8.0.2") } catch (_: Throwable) {}
             hevTun2Socks = tunEngine
             trafficStatsProvider = { tunEngine.stats() }
 
