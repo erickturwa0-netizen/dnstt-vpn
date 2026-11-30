@@ -198,7 +198,7 @@ class DnsttVpnService : VpnService() {
      */
     private fun verifyTunnelConnection(timeoutMs: Int = 30000): Boolean {
         return try {
-            Log.d(TAG, "Checking SOCKS5 CONNECT to api.ipify.org:80")
+            Log.d(TAG, "Checking SOCKS5 CONNECT to 1.1.1.1:80")
             java.net.Socket().use { socket ->
                 socket.soTimeout = timeoutMs
                 socket.tcpNoDelay = true
