@@ -320,8 +320,7 @@ class SshTunnelClient(
             output.write(byteArrayOf(0x05, 0x00))
             output.flush()
 
-            // CONNECT (0x01) is TCP. Hev tun2socks uses its FWD_UDP (0x05)
-            // extension to carry UDP, including DNS, inside this SOCKS5 TCP stream.
+            // CONNECT (0x01) handles TCP flows; private command 0x05 carries DNS UDP frames over SSH.
             val requestHeader = readExact(input, 4)
             if (requestHeader == null || requestHeader[0] != 0x05.toByte()) {
                 Log.w(TAG, "Invalid SOCKS5 request header")
