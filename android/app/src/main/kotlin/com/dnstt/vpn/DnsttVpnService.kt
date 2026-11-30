@@ -13,6 +13,8 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import java.io.FileInputStream
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.io.FileOutputStream
 import java.net.InetAddress
 import java.nio.ByteBuffer
@@ -75,6 +77,7 @@ class DnsttVpnService : VpnService() {
 
     private var runningThread: Thread? = null
     private val shouldRun = AtomicBoolean(false)
+    private val connectionInProgress = AtomicBoolean(false)
 
     // Wake lock to prevent CPU from sleeping
     private var wakeLock: PowerManager.WakeLock? = null
@@ -110,9 +113,20 @@ class DnsttVpnService : VpnService() {
                 keepAliveInterval = intent.getIntExtra(EXTRA_KEEP_ALIVE_INTERVAL, 400)
                 gso = intent.getBooleanExtra(EXTRA_GSO, false)
                 vpnMtu = intent.getIntExtra(EXTRA_MTU, 1500).coerceIn(576, 1500)
-                // Run connect on background thread to avoid ANR
-                Thread { connect() }.start()
-                START_STICKY
+                // Ignore duplicate connect intents while a connection is already starting.
+                if (isRunning.get() || !connectionInProgress.compareAndSet(false, true)) {
+                    Log.w(TAG, "Duplicate CONNECT ignored; connection already active/in progress")
+                    return START_NOT_STICKY
+                }
+                try {
+                    Thread({ connect() }, "DnsttVpn-Connect").start()
+                } catch (t: Throwable) {
+                    connectionInProgress.set(false)
+                    recordCrash("Unable to start VPN connection worker", t)
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+                START_NOT_STICKY
             }
             ACTION_DISCONNECT -> {
                 disconnect()
@@ -565,14 +579,43 @@ class DnsttVpnService : VpnService() {
 
             Log.d(TAG, "VPN connected with native tun2socks and ${if (isSshMode) "DNSTT + SSH" else transportType} proxy")
 
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to connect VPN", e)
-            val errorDetail = e.message ?: e.javaClass.simpleName
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                stateCallback?.invoke("error:$errorDetail")
+        } catch (t: Throwable) {
+            val errorDetail = t.message ?: t.javaClass.simpleName
+            recordCrash("TUN/VPN connect failed", t)
+            Log.e(TAG, "TUN failed: $errorDetail", t)
+            shouldRun.set(false)
+            isRunning.set(false)
+            try { hevTun2Socks?.stop() } catch (cleanup: Throwable) {
+                recordCrash("TUN cleanup failed", cleanup)
             }
-            disconnect()
+            hevTun2Socks = null
+            trafficStatsProvider = null
+            try { vpnInterface?.close() } catch (cleanup: Throwable) {
+                recordCrash("TUN descriptor close failed", cleanup)
+            }
+            vpnInterface = null
+            releaseWakeLock()
+            try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                try { stateCallback?.invoke("error:TUN failed: $errorDetail") } catch (_: Throwable) {}
+            }
+            // Stop only this foreground service. Do not terminate the Flutter activity/process.
+            stopSelf()
+        } finally {
+            connectionInProgress.set(false)
         }
+    }
+
+    private fun recordCrash(context: String, error: Throwable) {
+        val trace = StringWriter()
+        error.printStackTrace(PrintWriter(trace))
+        val entry = "\n[${java.time.Instant.now()}] $context: ${error.message}\n$trace\n"
+        try {
+            openFileOutput("dnstt-crash.log", Context.MODE_APPEND).bufferedWriter().use { it.write(entry) }
+        } catch (writeError: Throwable) {
+            Log.e(TAG, "Could not write crash log file", writeError)
+        }
+        try { stateCallback?.invoke("log:$context: ${error.javaClass.simpleName}: ${error.message}") } catch (_: Throwable) {}
     }
 
     private fun runVpnLoop() {
