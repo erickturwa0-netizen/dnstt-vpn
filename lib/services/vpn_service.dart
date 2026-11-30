@@ -35,7 +35,7 @@ class VpnService {
         'dnstt_local': '127.0.0.1:2222',
         'socks_local': '127.0.0.1:1080',
         'transport': 'udp',
-        'mtu': 1280,
+        'mtu': 1200,
       });
     } on PlatformException catch (e) {
       debugPrint('VPN start failed: ${e.message}');
