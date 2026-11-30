@@ -461,9 +461,9 @@ class SshTunnelClient(
     }
 
     /**
-     * Handles Hev's FWD_UDP extension. DNS UDP datagrams are transported as
-     * length-prefixed DNS-over-TCP messages through SSH direct-tcpip to resolver:53.
-     * Other UDP is deliberately not relayed over this TCP-only SSH tunnel.
+     * Handles the private SOCKS5 FWD_UDP command used by the Android packet forwarder.
+     * DNS datagrams are transported as length-prefixed DNS-over-TCP messages through
+     * SSH direct-tcpip to resolver:53. Other UDP is not relayed by this DNS-only bridge.
      */
     private fun handleFwdUdp(input: java.io.InputStream, output: java.io.OutputStream) {
         output.write(byteArrayOf(
