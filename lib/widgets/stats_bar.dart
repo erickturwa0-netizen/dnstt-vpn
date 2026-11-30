@@ -29,17 +29,17 @@ class StatsBar extends StatelessWidget {
   }
 
   String _fmtBytes(int bytes) {
-    if (bytes < 1024) return '\${bytes} B';
-    if (bytes < 1024 * 1024) return '\${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) return '\${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    return '\${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    if (bytes < 1024) return '${bytes} B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 
   String _fmtDuration(Duration d) {
     final h = d.inHours.toString().padLeft(2, '0');
     final m = (d.inMinutes % 60).toString().padLeft(2, '0');
     final s = (d.inSeconds % 60).toString().padLeft(2, '0');
-    return '\$h:\$m:\$s';
+    return '$h:$m:$s';
   }
 
   @override
@@ -57,8 +57,8 @@ class StatsBar extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
           _item(Icons.public, 'IP', connected ? ip : '—'),
-          _speedItem(Icons.download_rounded, '↓ \${_fmtBytes(downloadTotalBytes)}', down.number, down.unit),
-          _speedItem(Icons.upload_rounded, '↑ \${_fmtBytes(uploadTotalBytes)}', up.number, up.unit),
+          _speedItem(Icons.download_rounded, '↓ ${_fmtBytes(downloadTotalBytes)}', down.number, down.unit),
+          _speedItem(Icons.upload_rounded, '↑ ${_fmtBytes(uploadTotalBytes)}', up.number, up.unit),
           _item(Icons.timer_outlined, 'Time', connected ? _fmtDuration(duration) : '00:00:00'),
         ],
       ),
