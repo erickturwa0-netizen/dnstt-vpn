@@ -89,6 +89,19 @@ class MainActivity : FlutterActivity() {
                         } else startSshVpn(args, result)
                     }
                     "stop" -> stopSshVpn(result)
+                    "get_public_ip" -> {
+                        engineScope.launch {
+                            try {
+                                val connection = java.net.URL("https://api.ipify.org").openConnection()
+                                connection.connectTimeout = 5000
+                                connection.readTimeout = 5000
+                                val ip = connection.getInputStream().bufferedReader().use { it.readText().trim() }
+                                withContext(Dispatchers.Main) { result.success(ip) }
+                            } catch (t: Throwable) {
+                                withContext(Dispatchers.Main) { result.success("") }
+                            }
+                        }
+                    }
                     "get_stats" -> {
                         val stats = DnsttVpnService.trafficStatsProvider?.invoke()
                         if (stats == null || stats.size < 4) {
@@ -182,6 +195,17 @@ class MainActivity : FlutterActivity() {
             try {
                 postEvent("log:DNSTT UDP attempt ${index + 1}/3 via $resolver")
                 candidate = Mobile.newClient(resolver, domain, publicKey, listenAddress)
+                candidate.setAuthoritativeMode(authoritativeMode)
+                candidate.setAutoTune(autoTune)
+                val queryPercent = when (dnsQuerySize.lowercase()) {
+                    "100" -> 100
+                    "80" -> 80
+                    "60" -> 60
+                    "50" -> 50
+                    else -> 0
+                }
+                candidate.setQuerySize(queryPercent)
+                postEvent("log:DNS settings applied: authoritative=${authoritativeMode}, autoTune=${autoTune}, querySize=${dnsQuerySize}")
                 candidate.start()
                 if (candidate.isRunning != true) {
                     throw IllegalStateException("DNSTT client did not enter running state")
@@ -215,6 +239,16 @@ class MainActivity : FlutterActivity() {
         val sshPass = args["ssh_pass"] as? String ?: ""
         val dnsttLocal = args["dnstt_local"] as? String ?: "127.0.0.1:2222"
         val socksLocal = args["socks_local"] as? String ?: "127.0.0.1:1080"
+        val dnsTransport = (args["transport"] as? String ?: "udp").lowercase()
+        val authoritativeMode = args["authoritative_mode"] as? Boolean ?: true
+        val autoTune = args["auto_tune"] as? Boolean ?: true
+        val dnsQuerySize = args["dns_query_size"] as? String ?: "Full"
+        if (dnsTransport != "udp") {
+            val message = "DNS transport $dnsTransport is saved in this profile but the current DNSTT engine currently supports UDP only."
+            postEvent("log:$message")
+            result.error("DNS_TRANSPORT_UNSUPPORTED", message, null)
+            return
+        }
         if (publicKey.isBlank() || domain.isBlank() || sshUser.isBlank() || sshPass.isBlank()) {
             postEvent("tunnel_failed")
             result.error("INVALID_CONFIG", "DNSTT domain, public key, SSH username and password are required.", null)
