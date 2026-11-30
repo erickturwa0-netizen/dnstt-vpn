@@ -526,6 +526,15 @@ class SshTunnelClient(
                         ?: continue
                     clientUdpEndpoint.set(InetSocketAddress(packet.address, packet.port))
 
+                    // Keep the IPv4-only TUN from selecting AAAA results that
+                    // this packet engine cannot route through an IPv6 interface.
+                    if (target.port == 53 && isAaaaDnsQuery(target.payload)) {
+                        val answer = buildAaaaNoDataResponse(target.payload)
+                        val frame = buildSocksUdpResponse(target.host, target.port, answer)
+                        relaySocket.send(DatagramPacket(frame, frame.size, endpoint))
+                        continue
+                    }
+
                     val key = "${target.host}:${target.port}"
                     val flow = try {
                         udpFlows.computeIfAbsent(key) {
@@ -616,7 +625,7 @@ class SshTunnelClient(
         length: Int
     ): SocksUdpTarget? {
         val end = offset + length
-        if (length < 10 || end > data.size) return null
+        if (length < 7 || end > data.size) return null
         if (data[offset] != 0.toByte() || data[offset + 1] != 0.toByte()) return null
         if (data[offset + 2] != 0.toByte()) {
             Log.w(TAG, "SOCKS5 UDP FRAG is non-zero; fragmented SOCKS datagram ignored")

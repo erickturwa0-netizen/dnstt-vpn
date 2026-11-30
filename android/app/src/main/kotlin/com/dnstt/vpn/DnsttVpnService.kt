@@ -845,7 +845,7 @@ class DnsttVpnService : VpnService() {
             synExecutor.submit {
                 var connection: UdpConnection? = null
                 try {
-                    connection = UdpConnection(
+                    val createdConnection = UdpConnection(
                         sourceIp = ipHeader.sourceIp,
                         sourcePort = udpHeader.sourcePort,
                         destinationIp = ipHeader.destinationIp,
@@ -861,21 +861,23 @@ class DnsttVpnService : VpnService() {
                             try { stateCallback?.invoke("log:$message") } catch (_: Throwable) {}
                         }
                     )
+                    connection = createdConnection
 
-                    if (!connection.connect()) {
+                    if (!createdConnection.connect()) {
                         Log.e(TAG, "SOCKS5 UDP ASSOCIATE failed for $connectionId")
                         try {
                             stateCallback?.invoke("log:UDP ASSOCIATE failed for $connectionId")
                         } catch (_: Throwable) {}
+                        createdConnection.close()
                     } else {
-                        val previous = udpConnections.putIfAbsent(connectionId, connection)
+                        val previous = udpConnections.putIfAbsent(connectionId, createdConnection)
                         if (previous != null) {
-                            connection.close()
+                            createdConnection.close()
                         } else {
                             Log.i(TAG, "UDP session established: $connectionId (idle timeout 90s)")
                             while (shouldRun.get()) {
                                 val queued = queue.poll() ?: break
-                                connection.send(queued)
+                                createdConnection.send(queued)
                             }
                         }
                     }
