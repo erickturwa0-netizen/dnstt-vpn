@@ -91,11 +91,11 @@ class DnsttVpnService : VpnService() {
     private val pendingConnections: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
     // Thread pool for async SYN processing (slipstream SOCKS5 handshake goes through tunnel)
-    private var synExecutor = Executors.newFixedThreadPool(16)
+    private var synExecutor = Executors.newFixedThreadPool(2)
 
     // Semaphore to limit concurrent SOCKS5 handshakes through the tunnel
     // DNS tunnels have very limited bandwidth - too many concurrent handshakes will stall the tunnel
-    private val handshakeSemaphore = Semaphore(3)
+    private val handshakeSemaphore = Semaphore(2)
 
     // Go-based dnstt client from gomobile library
     private var dnsttClient: mobile.DnsttClient? = null
@@ -923,7 +923,7 @@ class DnsttVpnService : VpnService() {
         // Cancel pending SYN processing
         pendingConnections.clear()
         synExecutor.shutdownNow()
-        synExecutor = Executors.newFixedThreadPool(16)
+        synExecutor = Executors.newFixedThreadPool(2)
 
         tcpConnections.values.forEach { it.close() }
         tcpConnections.clear()
