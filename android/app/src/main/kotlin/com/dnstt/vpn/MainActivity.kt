@@ -241,7 +241,8 @@ class MainActivity : FlutterActivity() {
         listenAddress: String,
         authoritativeMode: Boolean,
         autoTune: Boolean,
-        dnsQuerySize: String
+        dnsQuerySize: String,
+        dnsTransport: String
     ): Pair<mobile.DnsttClient, String> {
         val primary = normalizeDnsEndpoint(primaryEndpoint)
         val fallback = if (primary.equals("1.1.1.1:53", ignoreCase = true)) primary else "1.1.1.1:53"
@@ -255,8 +256,8 @@ class MainActivity : FlutterActivity() {
             }
             var candidate: mobile.DnsttClient? = null
             try {
-                postEvent("log:DNSTT UDP attempt ${index + 1}/3 via $resolver")
-                val configuredClient = Mobile.newClient(resolver, domain, publicKey, listenAddress)
+                postEvent("log:DNSTT ${dnsTransport.uppercase()} attempt ${index + 1}/3 via $resolver")
+                val configuredClient = Mobile.newClientWithTransport(resolver, domain, publicKey, listenAddress, dnsTransport)
                 candidate = configuredClient
                 configuredClient.setAuthoritativeMode(authoritativeMode)
                 configuredClient.setAutoTune(autoTune)
@@ -273,7 +274,7 @@ class MainActivity : FlutterActivity() {
                 if (candidate.isRunning != true) {
                     throw IllegalStateException("DNSTT client did not enter running state")
                 }
-                postEvent("log:DNSTT UDP handshake completed via $resolver")
+                postEvent("log:DNSTT ${dnsTransport.uppercase()} handshake completed via $resolver")
                 return Pair(candidate, resolver)
             } catch (t: Throwable) {
                 lastError = t
@@ -306,12 +307,6 @@ class MainActivity : FlutterActivity() {
         val authoritativeMode = args["authoritative_mode"] as? Boolean ?: true
         val autoTune = args["auto_tune"] as? Boolean ?: true
         val dnsQuerySize = args["dns_query_size"] as? String ?: "Full"
-        if (dnsTransport != "udp") {
-            val message = "DNS transport $dnsTransport is saved in this profile but the current DNSTT engine currently supports UDP only."
-            postEvent("log:$message")
-            result.error("DNS_TRANSPORT_UNSUPPORTED", message, null)
-            return
-        }
         if (publicKey.isBlank() || domain.isBlank() || sshUser.isBlank() || sshPass.isBlank()) {
             postEvent("tunnel_failed")
             result.error("INVALID_CONFIG", "DNSTT domain, public key, SSH username and password are required.", null)
@@ -333,7 +328,7 @@ class MainActivity : FlutterActivity() {
                 postEvent("dnstt_started")
                 val (client, activeDnsEndpoint) = startDnsttWithRetries(
                     dnsEndpoint, domain, publicKey, dnsttListenAddress,
-                    authoritativeMode, autoTune, dnsQuerySize
+                    authoritativeMode, autoTune, dnsQuerySize, dnsTransport
                 )
                 dnsttClient = client
                 dnsttStarted = true
