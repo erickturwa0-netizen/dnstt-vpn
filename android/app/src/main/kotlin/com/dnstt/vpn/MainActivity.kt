@@ -188,16 +188,17 @@ class MainActivity : FlutterActivity() {
         return if (value.count { it == ':' } == 1) value.substringBeforeLast(':') else value
     }
 
-    private fun normalizeDnsEndpoint(endpoint: String): String {
+    private fun normalizeDnsEndpoint(endpoint: String, dnsTransport: String = "udp"): String {
         val value = endpoint.trim()
-        if (value.isEmpty()) return "8.8.8.8:53"
+        if (value.isEmpty()) return if (dnsTransport == "dot") "8.8.8.8:853" else if (dnsTransport == "doh") "https://dns.google/dns-query" else "8.8.8.8:53"
+        if (dnsTransport == "doh" && value.contains("://")) return value
         if (value.startsWith("[")) {
             val close = value.indexOf(']')
             if (close >= 0 && value.substring(close + 1).startsWith(":")) return value
-            return "$value:53"
+            return "$value:${if (dnsTransport == "dot") 853 else 53}"
         }
         return when (value.count { it == ':' }) {
-            0 -> "$value:53"
+            0 -> "$value:${if (dnsTransport == "dot") 853 else 53}"
             1 -> value
             else -> "[$value]:53"
         }
@@ -244,7 +245,7 @@ class MainActivity : FlutterActivity() {
         dnsQuerySize: String,
         dnsTransport: String
     ): Pair<mobile.DnsttClient, String> {
-        val primary = normalizeDnsEndpoint(primaryEndpoint)
+        val primary = normalizeDnsEndpoint(primaryEndpoint, dnsTransport)
         val fallback = if (primary.equals("1.1.1.1:53", ignoreCase = true)) primary else "1.1.1.1:53"
         // Three bounded attempts: configured resolver twice, then Cloudflare fallback.
         val resolvers = listOf(primary, primary, fallback)
