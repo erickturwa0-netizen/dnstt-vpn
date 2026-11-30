@@ -71,47 +71,69 @@ jobs:
           rm -rf test
           mkdir -p test
           echo "void main() {}" > test/widget_test.dart
-          sed -i 's/namespace = .*/namespace = "com.dnstt.vpn"/' android/app/build.gradle || true
-          sed -i 's/applicationId = .*/applicationId = "com.dnstt.vpn"/' android/app/build.gradle || true
-          sed -i 's/minSdk = .*/minSdk = 24/' android/app/build.gradle || true
-          sed -i 's/targetSdk = .*/targetSdk = 34/' android/app/build.gradle || true
-          sed -i 's/compileSdk = .*/compileSdk = 35/' android/app/build.gradle || true
-          sed -i '/ndk {/,/}/d' android/app/build.gradle || true
-          sed -i '/abiFilters/d' android/app/build.gradle || true
-          sed -i '/targetCompatibility = JavaVersion.VERSION_17/a\        coreLibraryDesugaringEnabled true' android/app/build.gradle
-          python3 - <<'PY'
-          p = "android/app/build.gradle"
-          s = open(p).read()
-          deps = """dependencies {
-              implementation fileTree(dir: 'libs', include: ['*.aar'])
-              implementation 'com.github.mwiede:jsch:0.2.18'
-              implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3'
-              implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
-              implementation 'androidx.core:core-ktx:1.13.1'
-              coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
-          """
-          if "com.github.mwiede:jsch" not in s:
-              s = s.replace("dependencies {", deps, 1)
-          # The Android scaffold step resets app/build.gradle, so re-apply the
-          # native Hev ndk-build configuration after Flutter creates its template.
-          if "externalNativeBuild" not in s:
-              s = s.replace(
-                  "android {",
-                  """android {
-              ndkVersion "27.2.12479018"
+          cat > android/app/build.gradle <<'GRADLE'
+          plugins {
+              id "com.android.application"
+              id "kotlin-android"
+              id "dev.flutter.flutter-gradle-plugin"
+          }
+
+          android {
+              namespace = "com.dnstt.vpn"
+              compileSdk = 35
+              ndkVersion = "27.2.12479018"
+
+              defaultConfig {
+                  applicationId = "com.dnstt.vpn"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0.0"
+                  ndk {
+                      abiFilters "arm64-v8a"
+                  }
+              }
+
               externalNativeBuild {
-                  ndkBuild { path file("src/main/cpp/Android.mk") }
-              }""",
-                  1
-              )
-          if "abiFilters" not in s:
-              s = s.replace(
-                  "    defaultConfig {",
-                  '    defaultConfig {\n        ndk { abiFilters "arm64-v8a" }',
-                  1
-              )
-          open(p, "w").write(s)
-          PY
+                  ndkBuild {
+                      path file("src/main/cpp/Android.mk")
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+                  coreLibraryDesugaringEnabled true
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+
+              buildTypes {
+                  release {
+                      signingConfig = signingConfigs.debug
+                      minifyEnabled false
+                      shrinkResources false
+                  }
+              }
+          }
+
+          flutter {
+              source = "../.."
+          }
+
+          dependencies {
+              implementation fileTree(dir: "libs", include: ["*.aar"])
+              implementation "com.github.mwiede:jsch:0.2.18"
+              implementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3"
+              implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3"
+              implementation "androidx.core:core-ktx:1.13.1"
+              coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"
+          }
+          GRADLE
+          echo "===== Generated Android app Gradle file ====="
+          nl -ba android/app/build.gradle
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "flutter.sdk=$FLUTTER_ROOT" >> android/local.properties
       - name: Fetch pinned Hev tun2socks source
