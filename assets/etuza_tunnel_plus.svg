@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 640 640">
+<defs><linearGradient id="gold" x2="0" y2="1"><stop stop-color="#fff2a6"/><stop offset=".45" stop-color="#e7a900"/><stop offset="1" stop-color="#8a4b00"/></linearGradient><linearGradient id="blue" x2="0" y2="1"><stop stop-color="#1b67d8"/><stop offset="1" stop-color="#07152f"/></linearGradient><filter id="glow"><feGaussianBlur stdDeviation="8" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+<path d="M320 22 552 112 592 330 320 610 48 330 88 112Z" fill="url(#blue)" stroke="url(#gold)" stroke-width="18"/>
+<path d="M320 58 520 135 550 315 320 548 90 315 120 135Z" fill="none" stroke="#27a9ff" stroke-width="5"/>
+<path d="M165 165 475 165 485 275 320 375 155 275Z" fill="#111c30" stroke="#e9bd44" stroke-width="5"/>
+<path d="M170 205 465 205 455 260 320 345 185 260Z" fill="#1a9b45"/>
+<path d="M170 260 455 205 465 252 185 307Z" fill="#f5d000"/>
+<path d="M185 307 465 252 455 290 320 365Z" fill="#101010"/>
+<path d="M320 360 455 290 465 345 320 490 175 345 185 307Z" fill="#17a8df"/>
+<g filter="url(#glow)"><path d="M320 190c-52 0-94 42-94 94v40h42v-40c0-29 23-52 52-52s52 23 52 52v40h42v-40c0-52-42-94-94-94Z" fill="#c6eaff" stroke="#fff" stroke-width="8"/><rect x="215" y="310" width="210" height="150" rx="24" fill="url(#gold)" stroke="#fff0a8" stroke-width="8"/><circle cx="320" cy="370" r="24" fill="#111"/><path d="M307 386h26l16 40h-58Z" fill="#111"/></g>
+<path d="M245 100q75-65 150 0l-15 55H260Z" fill="#10264c" stroke="url(#gold)" stroke-width="8"/><path d="M265 116h110" stroke="#e9c14c" stroke-width="8" stroke-linecap="round"/>
+<text x="320" y="145" text-anchor="middle" font-family="Arial,sans-serif" font-size="24" font-weight="bold" fill="#fff">ETUZA</text>
+<path d="M72 470 568 470 535 548 105 548Z" fill="#07152f" stroke="url(#gold)" stroke-width="10"/>
+<text x="320" y="515" text-anchor="middle" font-family="Arial,sans-serif" font-size="48" font-weight="900" fill="#fff">TUNNEL PLUS</text>
+<text x="320" y="570" text-anchor="middle" font-family="Arial,sans-serif" font-size="34" font-weight="900" fill="#ffd21f">VPN • TANZANIA</text>
+<path d="M278 595q42-38 84 0M295 610q25-22 50 0" fill="none" stroke="#12b8ff" stroke-width="9" stroke-linecap="round"/>
+</svg>

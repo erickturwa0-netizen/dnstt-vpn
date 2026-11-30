@@ -1,1 +1,1 @@
-Place arm64-v8a binaries in filesDir: dnstt-client, ssh, sshpass, hev-socks5-tunnel
+This directory is reserved for optional runtime executables used by the app. The DNSTT Android binding is built separately into android/app/libs/dnstt.aar. Do not place native TUN-to-SOCKS forwarding libraries in this directory.

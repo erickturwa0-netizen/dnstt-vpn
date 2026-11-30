@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/server_provider.dart';
@@ -34,6 +35,26 @@ class ProfileScreen extends StatelessWidget {
               ),
             ),
           ),
+          const SizedBox(height: 8),
+          const Text('DEVICE', style: TextStyle(fontWeight: FontWeight.bold)),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.phonelink_lock),
+            title: const Text('Hardware ID'),
+            subtitle: FutureBuilder<String?>(
+              future: const MethodChannel('com.dnstt.vpn/engine').invokeMethod<String>('get_hardware_id'),
+              builder: (context, snapshot) => SelectableText(snapshot.data ?? (snapshot.hasError ? 'Unavailable' : 'Loading…')),
+            ),
+          ),
+          const Divider(),
+          SwitchListTile(
+            secondary: Icon(settings.darkMode ? Icons.dark_mode : Icons.light_mode),
+            title: const Text('Dark Mode'),
+            subtitle: Text(settings.darkMode ? 'Dark appearance enabled' : 'Light appearance enabled'),
+            value: settings.darkMode,
+            onChanged: settings.setDarkMode,
+          ),
+          const Divider(),
           SwitchListTile(title: const Text('Kill Switch'), value: settings.killSwitch, onChanged: settings.setKillSwitch),
           SwitchListTile(title: const Text('Auto-Connect'), value: settings.autoConnect, onChanged: settings.setAutoConnect),
           SwitchListTile(title: const Text('Notifications'), value: settings.notificationsEnabled, onChanged: settings.setNotifications),

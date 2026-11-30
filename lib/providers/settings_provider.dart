@@ -5,12 +5,14 @@ class SettingsProvider extends ChangeNotifier {
   bool killSwitch = true;
   bool autoConnect = false;
   bool notificationsEnabled = true;
+  bool darkMode = true;
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     killSwitch = prefs.getBool('kill_switch') ?? true;
     autoConnect = prefs.getBool('auto_connect') ?? false;
     notificationsEnabled = prefs.getBool('notifications') ?? true;
+    darkMode = prefs.getBool('dark_mode') ?? true;
     notifyListeners();
   }
 
@@ -25,6 +27,13 @@ class SettingsProvider extends ChangeNotifier {
     autoConnect = v;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('auto_connect', v);
+    notifyListeners();
+  }
+
+  Future<void> setDarkMode(bool v) async {
+    darkMode = v;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('dark_mode', v);
     notifyListeners();
   }
 

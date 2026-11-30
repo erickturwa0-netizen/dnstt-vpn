@@ -5,12 +5,18 @@ class Server {
   final String pubkey;
   final String nameserver;
   final String transport;
+  final String dnsTransport;
+  final bool authoritativeMode;
+  final bool autoTune;
+  final String dnsQuerySize;
   final String country;
   final bool isActive;
   final String sshUser;
   final String sshPass;
   final bool isCustom;
   final String? id;
+  final bool isLocked;
+  final DateTime? expiresAt;
 
   Server({
     required this.name,
@@ -19,13 +25,22 @@ class Server {
     required this.pubkey,
     required this.nameserver,
     this.transport = 'udp',
+    this.dnsTransport = 'udp',
+    this.authoritativeMode = true,
+    this.autoTune = true,
+    this.dnsQuerySize = 'Full',
     this.country = 'XX',
     this.isActive = true,
     required this.sshUser,
     required this.sshPass,
     this.isCustom = false,
     this.id,
+    this.isLocked = false,
+    this.expiresAt,
   });
+
+  bool get isExpired =>
+      expiresAt != null && !DateTime.now().isBefore(expiresAt!);
 
   factory Server.fromJson(Map<String, dynamic> json, {bool custom = false}) {
     String ns = json['nameserver'] as String? ?? '8.8.8.8';
@@ -37,12 +52,20 @@ class Server {
       pubkey: json['pubkey'] as String? ?? '',
       nameserver: ns,
       transport: json['transport'] as String? ?? 'udp',
+      dnsTransport: json['dnsTransport'] as String? ?? 'udp',
+      authoritativeMode: json['authoritativeMode'] as bool? ?? true,
+      autoTune: json['autoTune'] as bool? ?? true,
+      dnsQuerySize: json['dnsQuerySize'] as String? ?? 'Full',
       country: json['country'] as String? ?? 'XX',
       isActive: json['isActive'] as bool? ?? true,
       sshUser: json['ssh_user'] as String? ?? json['sshUser'] as String? ?? '',
       sshPass: json['ssh_pass'] as String? ?? json['sshPass'] as String? ?? '',
       isCustom: custom || (json['isCustom'] as bool? ?? false),
       id: json['id'] as String?,
+      isLocked: json['isLocked'] as bool? ?? false,
+      expiresAt: json['expiresAt'] is String
+          ? DateTime.tryParse(json['expiresAt'] as String)
+          : null,
     );
   }
 
@@ -53,11 +76,17 @@ class Server {
         'pubkey': pubkey,
         'nameserver': nameserver,
         'transport': transport,
+        'dnsTransport': dnsTransport,
+        'authoritativeMode': authoritativeMode,
+        'autoTune': autoTune,
+        'dnsQuerySize': dnsQuerySize,
         'country': country,
         'isActive': isActive,
         'ssh_user': sshUser,
         'ssh_pass': sshPass,
         'isCustom': isCustom,
+        'isLocked': isLocked,
+        if (expiresAt != null) 'expiresAt': expiresAt!.toUtc().toIso8601String(),
         if (id != null) 'id': id,
       };
 
@@ -69,8 +98,14 @@ class Server {
     String? sshUser,
     String? sshPass,
     String? country,
+    String? dnsTransport,
+    bool? authoritativeMode,
+    bool? autoTune,
+    String? dnsQuerySize,
     bool? isCustom,
     String? id,
+    bool? isLocked,
+    DateTime? expiresAt,
   }) {
     return Server(
       name: name ?? this.name,
@@ -82,8 +117,14 @@ class Server {
       country: country ?? this.country,
       isCustom: isCustom ?? this.isCustom,
       id: id ?? this.id,
+      isLocked: isLocked ?? this.isLocked,
+      expiresAt: expiresAt ?? this.expiresAt,
       type: type,
       transport: transport,
+      dnsTransport: dnsTransport ?? this.dnsTransport,
+      authoritativeMode: authoritativeMode ?? this.authoritativeMode,
+      autoTune: autoTune ?? this.autoTune,
+      dnsQuerySize: dnsQuerySize ?? this.dnsQuerySize,
       isActive: isActive,
     );
   }

@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import '../providers/vpn_provider.dart';
 
-class ConnectButton extends StatelessWidget {
+class ConnectButton extends StatefulWidget {
   final VpnStatus status;
   final String stage;
   final VoidCallback onTap;
@@ -14,66 +15,118 @@ class ConnectButton extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
-    final isConnected = status == VpnStatus.connected;
-    final isConnecting = status == VpnStatus.connecting ||
-        status == VpnStatus.disconnecting;
+  State<ConnectButton> createState() => _ConnectButtonState();
+}
 
-    Color color;
-    String label;
-    IconData icon;
+class _ConnectButtonState extends State<ConnectButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _lights;
 
-    if (isConnected) {
-      color = const Color(0xFF00C853);
-      label = 'CONNECTED';
-      icon = Icons.shield;
-    } else if (isConnecting) {
-      color = Colors.orangeAccent;
-      label = stage.isNotEmpty ? stage : 'CONNECTING...';
-      icon = Icons.sync;
+  @override
+  void initState() {
+    super.initState();
+    _lights = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 115),
+    );
+    _syncLights();
+  }
+
+  @override
+  void didUpdateWidget(covariant ConnectButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.status != widget.status) _syncLights();
+  }
+
+  void _syncLights() {
+    if (widget.status == VpnStatus.connected) {
+      _lights.repeat(reverse: true);
     } else {
-      color = const Color(0xFF3A3F47);
-      label = 'CONNECT';
-      icon = Icons.power_settings_new;
+      _lights.stop();
+      _lights.value = 0;
     }
+  }
+
+  @override
+  void dispose() {
+    _lights.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isConnected = widget.status == VpnStatus.connected;
+    final isConnecting = widget.status == VpnStatus.connecting ||
+        widget.status == VpnStatus.disconnecting;
+    final label = isConnected
+        ? 'CONNECTED'
+        : isConnecting
+            ? (widget.stage.isNotEmpty ? widget.stage : 'CONNECTING...')
+            : 'CONNECT';
 
     return GestureDetector(
-      onTap: isConnecting && status != VpnStatus.disconnecting ? null : onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 300),
-        width: 200,
-        height: 200,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: color.withOpacity(0.15),
-          border: Border.all(color: color, width: 4),
-          boxShadow: isConnected
-              ? [BoxShadow(color: color.withOpacity(0.4), blurRadius: 30, spreadRadius: 4)]
-              : null,
-        ),
+      onTap: isConnecting && widget.status != VpnStatus.disconnecting
+          ? null
+          : widget.onTap,
+      child: AnimatedBuilder(
+        animation: _lights,
+        builder: (context, child) {
+          final blue = _lights.value < 0.5;
+          final light = blue ? const Color(0xFF168BFF) : const Color(0xFFFF2638);
+          final border = isConnected
+              ? light
+              : isConnecting
+                  ? Colors.orangeAccent
+                  : const Color(0xFF64748B);
+          return AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: 232,
+            height: 232,
+            padding: const EdgeInsets.all(9),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: border.withOpacity(0.09),
+              border: Border.all(color: border, width: isConnected ? 5 : 3),
+              boxShadow: isConnected
+                  ? [
+                      BoxShadow(color: light.withOpacity(0.85), blurRadius: 25, spreadRadius: 3),
+                      BoxShadow(color: (blue ? Colors.redAccent : Colors.blueAccent).withOpacity(0.55), blurRadius: 34, spreadRadius: 1),
+                    ]
+                  : null,
+            ),
+            child: child,
+          );
+        },
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
+            SizedBox(
+              width: 164,
+              height: 164,
+              child: SvgPicture.asset(
+                'assets/etuza_tunnel_plus.svg',
+                fit: BoxFit.contain,
+              ),
+            ),
+            const SizedBox(height: 3),
             if (isConnecting)
               const SizedBox(
-                width: 36,
-                height: 36,
-                child: CircularProgressIndicator(strokeWidth: 3, color: Colors.orangeAccent),
-              )
-            else
-              Icon(icon, size: 48, color: color),
-            const SizedBox(height: 10),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Text(
-                label,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: color,
-                  fontWeight: FontWeight.w700,
-                  fontSize: stage.isNotEmpty && isConnecting ? 12 : 14,
-                  letterSpacing: 0.8,
-                ),
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.orangeAccent),
+              ),
+            Text(
+              label,
+              maxLines: 1,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: isConnected ? const Color(0xFF48E6FF) : isConnecting ? Colors.orangeAccent : Colors.white,
+                fontWeight: FontWeight.w900,
+                fontSize: widget.stage.isNotEmpty && isConnecting ? 10 : 13,
+                letterSpacing: 1.2,
+                shadows: isConnected
+                    ? [Shadow(color: const Color(0xFF168BFF).withOpacity(0.9), blurRadius: 10)]
+                    : null,
               ),
             ),
           ],

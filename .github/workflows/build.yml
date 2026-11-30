@@ -2,73 +2,185 @@ name: Build DNSTT VPN APK
 
 on:
   push:
+    branches: [ main, master, integrate/dnstt-xyz-engine ]
+  pull_request:
     branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   build:
-    name: Build Release APK
+    name: Build DNSTT engine and Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache-dependency-path: go_src/go.sum
+      - name: Install Android SDK and NDK
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          if [ -z "$SDKMANAGER" ]; then echo "sdkmanager was not found"; exit 1; fi
+          yes | "$SDKMANAGER" --licenses
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.24.5'
           channel: stable
           cache: true
-
-      - name: Backup custom sources
+      - name: Build Go DNSTT Android library
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20260112195712-5b9ecdfb8721
+          go install golang.org/x/mobile/cmd/gobind@v0.0.0-20260112195712-5b9ecdfb8721
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/go/bin:$PATH"
+          gomobile init
+          cd go_src
+          GOFLAGS="-trimpath" gomobile bind -v -ldflags="-s -w" -androidapi 24 -target=android/arm64 -o dnstt.aar ./mobile
+          mkdir -p ../android/app/libs
+          cp dnstt.aar ../android/app/libs/dnstt.aar
+      - name: Backup custom sources and engine library
         run: |
           cp -a lib lib_backup
-          mkdir -p android_kotlin_backup
-          [ -d android/app/src/main/kotlin ] && cp -a android/app/src/main/kotlin android_kotlin_backup/ || true
+          mkdir -p android_kotlin_backup android_libs_backup
+          [ -d android/app/src/main/kotlin ] && cp -a android/app/src/main/kotlin/. android_kotlin_backup/ || true
+          # Preserve only the freshly built DNSTT AAR. Do not carry old Android libraries forward.
+          [ -f android/app/libs/dnstt.aar ] && cp android/app/libs/dnstt.aar android_libs_backup/dnstt.aar || true
           [ -f android/app/src/main/AndroidManifest.xml ] && cp android/app/src/main/AndroidManifest.xml android_manifest_backup.xml || true
-
       - name: Scaffold Android
         run: flutter create . --project-name vpn --org com.dnstt --platforms=android
-
-      - name: Restore custom sources
+      - name: Restore app sources and configure native engine
         run: |
           set -e
           rm -rf lib && cp -a lib_backup lib
           rm -rf lib_backup
-          mkdir -p android/app/src/main/kotlin
-          [ -d android_kotlin_backup/kotlin ] && cp -a android_kotlin_backup/kotlin/. android/app/src/main/kotlin/ || true
+          mkdir -p android/app/src/main/kotlin android/app/libs
+          cp -a android_kotlin_backup/. android/app/src/main/kotlin/ || true
+          # Rebuild the app libs directory from the single allowed DNSTT binding.
+          find android/app/libs -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          [ -f android_libs_backup/dnstt.aar ] && cp android_libs_backup/dnstt.aar android/app/libs/dnstt.aar || true
           [ -f android_manifest_backup.xml ] && cp android_manifest_backup.xml android/app/src/main/AndroidManifest.xml || true
-
-          # flutter create generates broken test for package:vpn
+          rm -rf android_kotlin_backup android_libs_backup android_manifest_backup.xml
+          # The Android tunnel now uses only Kotlin and java.net sockets.
+          rm -rf android/app/src/main/cpp
           rm -rf test
           mkdir -p test
           echo "void main() {}" > test/widget_test.dart
+          cat > android/app/build.gradle <<'GRADLE'
+          plugins {
+              id "com.android.application"
+              id "kotlin-android"
+              id "dev.flutter.flutter-gradle-plugin"
+          }
 
-          if [ -f android/app/build.gradle ]; then
-            sed -i 's/namespace = .*/namespace = "com.dnstt.vpn"/' android/app/build.gradle || true
-            sed -i 's/applicationId = .*/applicationId = "com.dnstt.vpn"/' android/app/build.gradle || true
-            sed -i 's/minSdk = .*/minSdk = 24/' android/app/build.gradle || true
-            sed -i 's/targetSdk = .*/targetSdk = 34/' android/app/build.gradle || true
-            sed -i 's/compileSdk = .*/compileSdk = 35/' android/app/build.gradle || true
-            sed -i '/ndk {/,/}/d' android/app/build.gradle || true
-            sed -i '/abiFilters/d' android/app/build.gradle || true
-            # Enable Java 8+ API desugaring required by flutter_local_notifications
-            sed -i '/targetCompatibility = JavaVersion.VERSION_17/a\        coreLibraryDesugaringEnabled true' android/app/build.gradle
-            sed -i "/implementation \"org.jetbrains.kotlin:kotlin-stdlib:1.9.22\"/a\\    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'" android/app/build.gradle
-          fi
-          find android/app/src/main -type f \( -name 'MainActivity.kt' -o -name 'MainActivity.java' \) ! -path '*/com/dnstt/vpn/*' -delete || true
+          android {
+              namespace = "com.dnstt.vpn"
+              packaging {
+                  resources {
+                      excludes += ["META-INF/versions/**/OSGI-INF/MANIFEST.MF"]
+                  }
+              }
+              compileSdk = 35
+              ndkVersion = "27.2.12479018"
 
+              defaultConfig {
+                  applicationId = "com.dnstt.vpn"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0.0"
+                  ndk {
+                      abiFilters "arm64-v8a"
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+                  coreLibraryDesugaringEnabled true
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+
+              buildTypes {
+                  release {
+                      signingConfig = signingConfigs.debug
+                      minifyEnabled false
+                      shrinkResources false
+                  }
+              }
+          }
+
+          flutter {
+              source = "../.."
+          }
+
+          dependencies {
+              implementation fileTree(dir: "libs", include: ["*.aar"])
+              implementation "com.github.mwiede:jsch:0.2.18"
+              implementation "org.bouncycastle:bcprov-jdk18on:1.80"
+              implementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3"
+              implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3"
+              implementation "androidx.core:core-ktx:1.13.1"
+              coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"
+          }
+          GRADLE
+          echo "===== Generated Android app Gradle file ====="
+          nl -ba android/app/build.gradle
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "flutter.sdk=$FLUTTER_ROOT" >> android/local.properties
+      - name: Purge legacy native tunnel files and clean build caches
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Removing legacy native tunnel files after Android scaffold and source restoration"
+          find . -type f -iname '*hev*' ! -path './.git/*' -delete
+          find . -depth -type d -iname '*hev*' ! -path './.git' ! -path './.git/*' -exec rm -rf -- {} +
+          rm -rf android/app/src/main/jniLibs android/app/src/main/cpp
 
+          # Only the freshly-built DNSTT Java binding may remain in app/libs.
+          mkdir -p android/app/libs
+          find android/app/libs -mindepth 1 -maxdepth 1 ! -name 'dnstt.aar' -exec rm -rf -- {} +
+
+          if find . -path './.git' -prune -o -iname '*hev*' -print -quit | grep -q .; then
+            echo "::error::A legacy native tunnel file or directory remains"
+            exit 1
+          fi
+          if git grep -IniE 'hev|hev-socks5-tunnel|HevTun2Socks' -- . ':!.github/workflows/build.yml'; then
+            echo "::error::Legacy native tunnel reference remains in tracked source"
+            exit 1
+          fi
+
+          if [ -f android/app/libs/dnstt.aar ]; then
+            rm -rf /tmp/dnstt-aar-audit
+            mkdir -p /tmp/dnstt-aar-audit
+            unzip -q android/app/libs/dnstt.aar -d /tmp/dnstt-aar-audit
+            if grep -aRilE 'hev-socks5-tunnel|HevTun2Socks|libhev' /tmp/dnstt-aar-audit; then
+              echo "::error::Legacy native tunnel marker found inside the DNSTT AAR"
+              exit 1
+            fi
+          fi
+
+          echo "Hev removed - 0 files found"
+          rm -rf build .dart_tool android/.gradle android/app/build
+          rm -rf "$HOME/.gradle/caches" "$HOME/.gradle/daemon" "$HOME/.gradle/native" "$HOME/.gradle/notifications"
+          cd android
+          ./gradlew clean --no-daemon
+          cd ..
+          echo "Clean Android build state prepared"
       - name: pub get
         run: flutter pub get
-
       - name: Dart analyze
         run: |
           set -o pipefail
@@ -77,15 +189,33 @@ jobs:
             echo "Dart analyze found errors"
             exit 1
           fi
-
-      - name: Accept licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Build APK
+      - name: Build ARM64 APK
         run: |
           set -o pipefail
           flutter build apk --release --target-platform android-arm64 2>&1 | tee build_log.txt
 
+          APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+          test -s "$APK_PATH" || { echo "::error::Release APK was not generated"; exit 1; }
+
+          echo "APK generated successfully with the Kotlin/Java TUN packet forwarder"
+      - name: Verify APK contains no legacy native tunnel code
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+          test -s "$APK_PATH"
+          if unzip -Z1 "$APK_PATH" | grep -iE 'hev|libhev'; then
+            echo "::error::APK still packages a legacy native tunnel library"
+            exit 1
+          fi
+          rm -rf /tmp/dnstt-apk-audit
+          mkdir -p /tmp/dnstt-apk-audit
+          unzip -q "$APK_PATH" -d /tmp/dnstt-apk-audit
+          if grep -aRilE 'hev-socks5-tunnel|HevTun2Socks|libhev' /tmp/dnstt-apk-audit; then
+            echo "::error::Legacy native tunnel marker found inside APK"
+            exit 1
+          fi
+          echo "APK audit passed: no legacy native tunnel library or class markers"
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -95,12 +225,11 @@ jobs:
             analyze_log.txt
             build_log.txt
           if-no-files-found: ignore
-
       - name: Upload APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: dnstt-vpn-apk
+          name: dnstt-vpn-arm64-apk
           path: build/app/outputs/flutter-apk/*.apk
           if-no-files-found: warn
           retention-days: 30

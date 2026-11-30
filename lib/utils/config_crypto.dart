@@ -1,43 +1,161 @@
 import 'dart:convert';
-import 'dart:typed_data';
-import 'package:encrypt/encrypt.dart' as enc;
-import 'package:crypto/crypto.dart';
+import 'dart:math';
+
+import 'package:cryptography/cryptography.dart';
 
 class ConfigCrypto {
-  static const String _salt = 'DNSTT_VPN_CONFIG_v1_SECURE';
+  static const String format = 'DNSTT_CONFIG_V2';
+  static const int _iterations = 210000;
+  static final AesGcm _cipher = AesGcm.with256bits();
+  static final Pbkdf2 _kdf = Pbkdf2(
+    macAlgorithm: Hmac.sha256(),
+    iterations: _iterations,
+    bits: 256,
+  );
 
-  static enc.Key _deriveKey() {
-    final hash = sha256.convert(utf8.encode(_salt));
-    return enc.Key(Uint8List.fromList(hash.bytes));
-  }
-
-  static String encrypt(String plainJson) {
-    final key = _deriveKey();
-    final iv = enc.IV.fromSecureRandom(16);
-    final encryptor = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
-    final encrypted = encryptor.encrypt(plainJson, iv: iv);
-    final combined = Uint8List.fromList([...iv.bytes, ...encrypted.bytes]);
-    return base64Encode(combined);
-  }
-
-  static String decrypt(String base64Payload) {
-    final combined = base64Decode(base64Payload);
-    if (combined.length < 17) throw FormatException('Invalid encrypted payload');
-    final iv = enc.IV(Uint8List.fromList(combined.sublist(0, 16)));
-    final cipherBytes = combined.sublist(16);
-    final key = _deriveKey();
-    final encryptor = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
-    return encryptor.decrypt(enc.Encrypted(cipherBytes), iv: iv);
-  }
-
-  static bool looksEncrypted(String content) {
-    final t = content.trim();
-    if (t.startsWith('[') || t.startsWith('{')) return false;
+  static bool isBundle(String content) {
     try {
-      base64Decode(t);
-      return t.length > 40;
+      final decoded = jsonDecode(content.trim());
+      return decoded is Map && decoded['format'] == format;
     } catch (_) {
       return false;
     }
+  }
+
+  static bool requiresPassword(String content) {
+    try {
+      final decoded = jsonDecode(content.trim());
+      return decoded is Map &&
+          decoded['format'] == format &&
+          decoded['passwordProtected'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<String> exportBundle({
+    required Map<String, dynamic> config,
+    required DateTime expiresAt,
+    required bool locked,
+    String? password,
+  }) async {
+    final expiry = expiresAt.toUtc().toIso8601String();
+    final payload = jsonEncode({
+      'server': config,
+      'expiresAt': expiry,
+      'locked': locked,
+    });
+
+    if (!locked) {
+      return jsonEncode({
+        'format': format,
+        'version': 2,
+        'locked': false,
+        'passwordProtected': false,
+        'expiresAt': expiry,
+        'payload': jsonDecode(payload),
+      });
+    }
+
+    final secret = password?.trim() ?? '';
+    if (secret.length < 8) {
+      throw const FormatException('Password must contain at least 8 characters');
+    }
+
+    final random = Random.secure();
+    final salt = List<int>.generate(16, (_) => random.nextInt(256));
+    final key = await _kdf.deriveKey(
+      secretKey: SecretKey(utf8.encode(secret)),
+      nonce: salt,
+    );
+    final secretBox = await _cipher.encrypt(
+      utf8.encode(payload),
+      secretKey: key,
+    );
+
+    return jsonEncode({
+      'format': format,
+      'version': 2,
+      'locked': true,
+      'passwordProtected': true,
+      'expiresAt': expiry,
+      'kdf': 'PBKDF2-HMAC-SHA256',
+      'iterations': _iterations,
+      'salt': base64Encode(salt),
+      'nonce': base64Encode(secretBox.nonce),
+      'cipherText': base64Encode(secretBox.cipherText),
+      'mac': base64Encode(secretBox.mac.bytes),
+    });
+  }
+
+  static Future<Map<String, dynamic>> openBundle(
+    String content, {
+    String? password,
+  }) async {
+    final decoded = jsonDecode(content.trim());
+    if (decoded is! Map<String, dynamic> || decoded['format'] != format) {
+      throw const FormatException('Unsupported config file');
+    }
+
+    Map<String, dynamic> payload;
+    if (decoded['passwordProtected'] == true) {
+      final secret = password ?? '';
+      if (secret.isEmpty) {
+        throw const FormatException('PASSWORD_REQUIRED');
+      }
+      try {
+        final salt = base64Decode(decoded['salt'] as String);
+        final nonce = base64Decode(decoded['nonce'] as String);
+        final cipherText = base64Decode(decoded['cipherText'] as String);
+        final mac = base64Decode(decoded['mac'] as String);
+        final iterations = decoded['iterations'] as int? ?? _iterations;
+        if (iterations < 100000 || iterations > 1000000) {
+          throw const FormatException('Invalid encryption settings');
+        }
+        final kdf = Pbkdf2(
+          macAlgorithm: Hmac.sha256(),
+          iterations: iterations,
+          bits: 256,
+        );
+        final key = await kdf.deriveKey(
+          secretKey: SecretKey(utf8.encode(secret)),
+          nonce: salt,
+        );
+        final clear = await _cipher.decrypt(
+          SecretBox(cipherText, nonce: nonce, mac: Mac(mac)),
+          secretKey: key,
+        );
+        final value = jsonDecode(utf8.decode(clear));
+        if (value is! Map<String, dynamic>) {
+          throw const FormatException('Invalid config payload');
+        }
+        payload = value;
+      } catch (error) {
+        if (error is FormatException && error.message == 'PASSWORD_REQUIRED') {
+          rethrow;
+        }
+        throw const FormatException('Wrong password or damaged config file');
+      }
+    } else {
+      final value = decoded['payload'];
+      if (value is! Map<String, dynamic>) {
+        throw const FormatException('Invalid config payload');
+      }
+      payload = value;
+    }
+
+    final innerExpiry = payload['expiresAt'] as String?;
+    final outerExpiry = decoded['expiresAt'] as String?;
+    if (innerExpiry == null || outerExpiry == null || innerExpiry != outerExpiry) {
+      throw const FormatException('Config expiry metadata is invalid');
+    }
+    final expiry = DateTime.tryParse(innerExpiry);
+    if (expiry == null || !DateTime.now().toUtc().isBefore(expiry.toUtc())) {
+      throw const FormatException('CONFIG_EXPIRED');
+    }
+    if (payload['server'] is! Map<String, dynamic>) {
+      throw const FormatException('Invalid server config');
+    }
+    return payload;
   }
 }
