@@ -87,11 +87,26 @@ class _HomeScreenState extends State<HomeScreen> {
                             child: Text('VPN CONNECTION LOGS',
                               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
                           ),
-                          Text(vpn.isConnected ? 'CONNECTED' : vpn.isConnecting ? 'CONNECTING' : 'STATUS',
+                          Text(
+                            vpn.isConnected
+                                ? 'CONNECTED'
+                                : vpn.isConnecting
+                                    ? 'CONNECTING'
+                                    : vpn.lastError != null
+                                        ? 'FAILED'
+                                        : 'DISCONNECTED',
                             style: TextStyle(
-                              color: vpn.isConnected ? Colors.greenAccent :
-                                vpn.lastError != null ? Colors.redAccent : Colors.orangeAccent,
-                              fontSize: 10, fontWeight: FontWeight.bold)),
+                              color: vpn.isConnected
+                                  ? Colors.greenAccent
+                                  : vpn.lastError != null
+                                      ? Colors.redAccent
+                                      : vpn.isConnecting
+                                          ? Colors.orangeAccent
+                                          : Colors.white54,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
                         ],
                       ),
                       const SizedBox(height: 8),
