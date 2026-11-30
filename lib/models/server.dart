@@ -5,6 +5,10 @@ class Server {
   final String pubkey;
   final String nameserver;
   final String transport;
+  final String dnsTransport;
+  final bool authoritativeMode;
+  final bool autoTune;
+  final String dnsQuerySize;
   final String country;
   final bool isActive;
   final String sshUser;
@@ -19,6 +23,10 @@ class Server {
     required this.pubkey,
     required this.nameserver,
     this.transport = 'udp',
+    this.dnsTransport = 'udp',
+    this.authoritativeMode = true,
+    this.autoTune = true,
+    this.dnsQuerySize = 'Full',
     this.country = 'XX',
     this.isActive = true,
     required this.sshUser,
@@ -37,6 +45,10 @@ class Server {
       pubkey: json['pubkey'] as String? ?? '',
       nameserver: ns,
       transport: json['transport'] as String? ?? 'udp',
+      dnsTransport: json['dnsTransport'] as String? ?? 'udp',
+      authoritativeMode: json['authoritativeMode'] as bool? ?? true,
+      autoTune: json['autoTune'] as bool? ?? true,
+      dnsQuerySize: json['dnsQuerySize'] as String? ?? 'Full',
       country: json['country'] as String? ?? 'XX',
       isActive: json['isActive'] as bool? ?? true,
       sshUser: json['ssh_user'] as String? ?? json['sshUser'] as String? ?? '',
@@ -53,6 +65,10 @@ class Server {
         'pubkey': pubkey,
         'nameserver': nameserver,
         'transport': transport,
+        'dnsTransport': dnsTransport,
+        'authoritativeMode': authoritativeMode,
+        'autoTune': autoTune,
+        'dnsQuerySize': dnsQuerySize,
         'country': country,
         'isActive': isActive,
         'ssh_user': sshUser,
@@ -69,6 +85,10 @@ class Server {
     String? sshUser,
     String? sshPass,
     String? country,
+    String? dnsTransport,
+    bool? authoritativeMode,
+    bool? autoTune,
+    String? dnsQuerySize,
     bool? isCustom,
     String? id,
   }) {
@@ -84,6 +104,10 @@ class Server {
       id: id ?? this.id,
       type: type,
       transport: transport,
+      dnsTransport: dnsTransport ?? this.dnsTransport,
+      authoritativeMode: authoritativeMode ?? this.authoritativeMode,
+      autoTune: autoTune ?? this.autoTune,
+      dnsQuerySize: dnsQuerySize ?? this.dnsQuerySize,
       isActive: isActive,
     );
   }
