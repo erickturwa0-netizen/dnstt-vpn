@@ -23,11 +23,28 @@ class VpnProvider extends ChangeNotifier {
   List<String> get logs => List.unmodifiable(_logs);
 
   void _addLog(String message) {
+    var safeMessage = message;
+    final server = _connectedServer;
+    if (server?.isLocked == true) {
+      final privateValues = <String>[
+        server!.domain,
+        server.nameserver,
+        server.udpTarget,
+        server.sshUser,
+      ].where((value) => value.trim().length >= 3).toSet();
+      for (final value in privateValues) {
+        safeMessage = safeMessage.replaceAll(
+          RegExp(RegExp.escape(value), caseSensitive: false),
+          '[hidden]',
+        );
+      }
+    }
     final stamp = DateTime.now().toLocal().toString().substring(11, 19);
-    _logs.add('[$stamp] $message');
+    _logs.add('[' + stamp + '] ' + safeMessage);
     if (_logs.length > 150) _logs.removeAt(0);
     notifyListeners();
   }
+
   StreamSubscription? _statusSub;
   int _lastTxBytes = 0;
   int _lastRxBytes = 0;
@@ -64,7 +81,7 @@ class VpnProvider extends ChangeNotifier {
       if (event.startsWith('tunnel_failed:')) {
         _lastError = event.substring('tunnel_failed:'.length).trim();
         if (_lastError!.isEmpty) _lastError = 'Tunnel startup failed';
-        _addLog('TUNNEL FAILED: $_lastError');
+        _addLog('TUNNEL FAILED: ' + _lastError!);
         _status = VpnStatus.disconnected;
         _stage = '';
         _stopStats();
@@ -97,7 +114,7 @@ class VpnProvider extends ChangeNotifier {
           break;
         case 'ssh_failed':
           _lastError ??= 'SSH Failed: angalia log ya native';
-          _addLog('SSH FAILED: $_lastError');
+          _addLog('SSH FAILED: ' + _lastError!);
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
@@ -105,14 +122,14 @@ class VpnProvider extends ChangeNotifier {
           break;
         case 'dnstt_failed':
           _lastError ??= 'DNSTT Failed: angalia log ya native';
-          _addLog('DNSTT FAILED: $_lastError');
+          _addLog('DNSTT FAILED: ' + _lastError!);
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
           break;
         case 'tunnel_failed':
           _lastError ??= 'Tunnel Failed: angalia log ya native';
-          _addLog('TUNNEL FAILED: $_lastError');
+          _addLog('TUNNEL FAILED: ' + _lastError!);
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
@@ -129,21 +146,31 @@ class VpnProvider extends ChangeNotifier {
 
   Future<void> connect(Server server) async {
     if (_status == VpnStatus.connecting || _status == VpnStatus.connected) return;
+    if (server.isExpired) {
+      _lastError = 'Config expired';
+      _addLog('CONNECT BLOCKED: profile ' + server.name + ' ime-expire');
+      notifyListeners();
+      return;
+    }
     _status = VpnStatus.connecting;
     _connectedServer = server;
     _lastError = null;
     _stage = 'Connecting DNSTT...';
     _logs.clear();
-    _addLog('Server: ${server.name}');
-    _addLog('DNSTT domain: ${server.domain}');
-    _addLog('DNS resolver: ${server.udpTarget}');
-    _addLog('DNS transport: ${server.dnsTransport.toUpperCase()}');
-    _addLog('Authoritative mode: ${server.authoritativeMode ? "ON" : "OFF"}');
-    _addLog('Auto-tune: ${server.autoTune ? "ON" : "OFF"}');
-    _addLog('DNS query size: ${server.dnsQuerySize}');
+    _addLog('Profile: ' + server.name);
+    if (server.isLocked) {
+      _addLog('Locked config: server endpoint details are hidden');
+    } else {
+      _addLog('DNSTT domain: ' + server.domain);
+      _addLog('DNS resolver: ' + server.udpTarget);
+      _addLog('SSH user: ' + server.sshUser);
+    }
+    _addLog('DNS transport: ' + server.dnsTransport.toUpperCase());
+    _addLog('Authoritative mode: ' + (server.authoritativeMode ? 'ON' : 'OFF'));
+    _addLog('Auto-tune: ' + (server.autoTune ? 'ON' : 'OFF'));
+    _addLog('DNS query size: ' + server.dnsQuerySize);
     _addLog('DNSTT local endpoint: 127.0.0.1:2222 (DNS/UDP)');
     _addLog('Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 127.0.0.1:1080 -> TUN');
-    _addLog('SSH user: ${server.sshUser}');
     _addLog('SSH password na public key vimefichwa kwa usalama');
     notifyListeners();
     try {
@@ -171,11 +198,11 @@ class VpnProvider extends ChangeNotifier {
       );
     } catch (e) {
       _lastError = e is PlatformException
-          ? '${e.code}: ${e.message ?? 'Connection failed'}'
-          : 'Connection failed: $e';
+          ? e.code + ': ' + (e.message ?? 'Connection failed')
+          : 'Connection failed: ' + e.toString();
       _status = VpnStatus.disconnected;
       _stage = '';
-      _addLog('CONNECT FAILED: $_lastError');
+      _addLog('CONNECT FAILED: ' + _lastError!);
       notifyListeners();
     }
   }
@@ -218,7 +245,6 @@ class VpnProvider extends ChangeNotifier {
       if (_connectedAt != null) {
         _connectionTime = DateTime.now().difference(_connectedAt!);
       }
-
       if (!_statsBusy) {
         _statsBusy = true;
         try {
@@ -229,7 +255,6 @@ class VpnProvider extends ChangeNotifier {
             if (_hasPreviousStats) {
               final uploadDelta = txBytes >= _lastTxBytes ? txBytes - _lastTxBytes : 0;
               final downloadDelta = rxBytes >= _lastRxBytes ? rxBytes - _lastRxBytes : 0;
-              // StatsBar expects MB/s and formats values below 1 MB/s as KB/s.
               _uploadSpeed = uploadDelta / (1024 * 1024);
               _downloadSpeed = downloadDelta / (1024 * 1024);
             } else {
@@ -243,7 +268,7 @@ class VpnProvider extends ChangeNotifier {
             _downloadTotalBytes = rxBytes;
           }
         } catch (e) {
-          debugPrint('VPN traffic stats update failed: $e');
+          debugPrint('VPN traffic stats update failed: ' + e.toString());
         } finally {
           _statsBusy = false;
         }
