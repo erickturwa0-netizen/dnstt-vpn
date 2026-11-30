@@ -53,6 +53,7 @@ class VpnProvider extends ChangeNotifier {
           _status = VpnStatus.connecting;
           break;
         case 'tunnel_started':
+        case 'connected':
           _stage = 'Connected';
           _status = VpnStatus.connected;
           _connectedAt = DateTime.now();
@@ -63,20 +64,20 @@ class VpnProvider extends ChangeNotifier {
           NotificationService.showConnectedSuccess(name);
           break;
         case 'ssh_failed':
-          _lastError = 'SSH Failed';
+          _lastError ??= 'SSH Failed: angalia log ya native';
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
           NotificationService.showError('SSH Failed');
           break;
         case 'dnstt_failed':
-          _lastError = 'DNSTT Failed';
+          _lastError ??= 'DNSTT Failed: angalia log ya native';
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
           break;
         case 'tunnel_failed':
-          _lastError = 'Tunnel Failed';
+          _lastError ??= 'Tunnel Failed: angalia log ya native';
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
@@ -116,7 +117,9 @@ class VpnProvider extends ChangeNotifier {
         sshPass: server.sshPass,
       );
     } catch (e) {
-      _lastError = 'Connection failed';
+      _lastError = e is PlatformException
+          ? '${e.code}: ${e.message ?? 'Connection failed'}'
+          : 'Connection failed: $e';
       _status = VpnStatus.disconnected;
       _stage = '';
       notifyListeners();
