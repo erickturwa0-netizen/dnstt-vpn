@@ -82,7 +82,7 @@ jobs:
               namespace = "com.dnstt.vpn"
               packaging {
                   resources {
-                      excludes += ["META-INF/versions/9/OSGI-INF/MANIFEST.MF"]
+                      excludes += ["META-INF/versions/**/OSGI-INF/MANIFEST.MF"]
                   }
               }
               compileSdk = 35
