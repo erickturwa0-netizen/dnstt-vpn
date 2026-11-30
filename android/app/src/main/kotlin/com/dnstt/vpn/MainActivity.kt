@@ -53,6 +53,17 @@ class MainActivity : FlutterActivity() {
                 else -> null
             }
             if (event != null) postEvent(event)
+
+            // If end-to-end verification or tun2socks startup fails, release both
+            // upstream clients so a retry does not collide with stale local ports.
+            if (state == "error") {
+                engineScope.launch {
+                    try { sshClient?.disconnect() } catch (_: Exception) {}
+                    sshClient = null
+                    try { dnsttClient?.stop() } catch (_: Exception) {}
+                    dnsttClient = null
+                }
+            }
         }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -106,12 +117,12 @@ class MainActivity : FlutterActivity() {
                 client.start()
                 dnsttClient = client
                 dnsttStarted = true
-                postEvent("ssh_connected")
                 val ssh = SshTunnelClient()
                 sshClient = ssh
                 if (!ssh.connect(username = sshUser, password = sshPass)) {
                     throw IllegalStateException(ssh.lastError ?: "SSH login failed")
                 }
+                postEvent("ssh_connected")
                 val serviceIntent = Intent(this@MainActivity, DnsttVpnService::class.java).apply {
                     action = DnsttVpnService.ACTION_CONNECT
                     putExtra(DnsttVpnService.EXTRA_PROXY_HOST, "127.0.0.1")
