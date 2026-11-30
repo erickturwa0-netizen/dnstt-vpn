@@ -23,8 +23,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
-import java.net.DatagramPacket
-import java.net.DatagramSocket
+import java.util.concurrent.atomic.AtomicLong
+import java.net.Socket
 import mobile.Mobile
 
 class DnsttVpnService : VpnService() {
@@ -57,7 +57,6 @@ class DnsttVpnService : VpnService() {
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
-    private var hevTun2Socks: HevTun2Socks? = null
     private var proxyHost: String = "127.0.0.1"
     private var proxyPort: Int = 1080
     private var dnsServer: String = "8.8.8.8"
@@ -78,6 +77,10 @@ class DnsttVpnService : VpnService() {
     private var runningThread: Thread? = null
     private val shouldRun = AtomicBoolean(false)
     private val connectionInProgress = AtomicBoolean(false)
+    private val tunTxPackets = AtomicLong(0)
+    private val tunTxBytes = AtomicLong(0)
+    private val tunRxPackets = AtomicLong(0)
+    private val tunRxBytes = AtomicLong(0)
 
     // Wake lock to prevent CPU from sleeping
     private var wakeLock: PowerManager.WakeLock? = null
@@ -405,13 +408,9 @@ class DnsttVpnService : VpnService() {
      */
     private fun closePreviousTunInterface() {
         shouldRun.set(false)
-        try {
-            hevTun2Socks?.stop()
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not stop previous tun2socks instance: ${e.message}")
-        }
-        hevTun2Socks = null
         trafficStatsProvider = null
+        runningThread?.interrupt()
+        runningThread = null
 
         val previousInterface = vpnInterface
         vpnInterface = null
@@ -549,39 +548,36 @@ class DnsttVpnService : VpnService() {
             }
             Log.d(TAG, "End-to-end TCP proxy test passed")
 
-            // DNSTT has already completed its DNS/UDP handshake before SSH starts.
-            // Do not block tunnel startup on a separate DNS-over-TCP/FWD_UDP probe.
-            // Hev's UDP relay remains available for DNS packets after the TUN starts.
-
-            // Hev tun2socks replaces the fragile hand-written TCP packet state
-            // machine. It forwards all TUN TCP traffic to our SOCKS5 proxy and
-            // encapsulates DNS UDP into FWD_UDP over TCP for the SSH handler.
+            // Pure Kotlin/Java TUN forwarding: IPv4 TCP flows use Socks5Client
+            // (SOCKS5 CONNECT -> SSH direct-tcpip); DNS UDP uses the local
+            // SOCKS5 FWD_UDP extension -> SSH DNS-over-TCP channel.
             val tun = vpnInterface ?: throw IllegalStateException("VPN TUN interface is not established")
-            val tunEngine = HevTun2Socks()
-            Log.i(TAG, "HevTun2Socks Kotlin class loaded; initializing native engine")
-            tunEngine.start(
-                tun = tun,
-                socksHost = proxyHost,
-                socksPort = proxyPort,
-                mtu = vpnMtu,
-                enableUdpOverTcp = isSshMode
-            )
-            Log.i(TAG, "TUN established: 10.8.0.2")
-            try { stateCallback?.invoke("log:TUN established: 10.8.0.2") } catch (_: Throwable) {}
-            hevTun2Socks = tunEngine
-            trafficStatsProvider = { tunEngine.stats() }
+            Log.i(TAG, "TUN established: 10.8.0.2 (Android VpnService, no Hev)")
+            try { stateCallback?.invoke("log:TUN established: 10.8.0.2 (Android VpnService, no Hev)") } catch (_: Throwable) {}
 
-            isRunning.set(true)
+            tunTxPackets.set(0)
+            tunTxBytes.set(0)
+            tunRxPackets.set(0)
+            tunRxBytes.set(0)
             shouldRun.set(true)
+            isRunning.set(true)
+            trafficStatsProvider = {
+                longArrayOf(
+                    tunTxPackets.get(), tunTxBytes.get(),
+                    tunRxPackets.get(), tunRxBytes.get()
+                )
+            }
 
-            // Update notification to connected state
+            runningThread = Thread({ runVpnLoop() }, "DnsttVpn-TUN-IPv4").apply {
+                isDaemon = true
+                start()
+            }
+
             updateNotification("connected")
-
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 stateCallback?.invoke("connected")
             }
-
-            Log.d(TAG, "VPN connected with native tun2socks and ${if (isSshMode) "DNSTT + SSH" else transportType} proxy")
+            Log.i(TAG, "VPN connected using Android VpnService + Kotlin SOCKS5 packet forwarding")
 
         } catch (t: Throwable) {
             val errorDetail = t.message ?: t.javaClass.simpleName
@@ -589,10 +585,6 @@ class DnsttVpnService : VpnService() {
             Log.e(TAG, "TUN failed: $errorDetail", t)
             shouldRun.set(false)
             isRunning.set(false)
-            try { hevTun2Socks?.stop() } catch (cleanup: Throwable) {
-                recordCrash("TUN cleanup failed", cleanup)
-            }
-            hevTun2Socks = null
             trafficStatsProvider = null
             try { vpnInterface?.close() } catch (cleanup: Throwable) {
                 recordCrash("TUN descriptor close failed", cleanup)
@@ -633,6 +625,8 @@ class DnsttVpnService : VpnService() {
             while (shouldRun.get()) {
                 val length = inputStream.channel.read(packet)
                 if (length > 0) {
+                    tunTxPackets.incrementAndGet()
+                    tunTxBytes.addAndGet(length.toLong())
                     packet.flip()
                     val packetBytes = ByteArray(length)
                     packet.get(packetBytes)
@@ -666,9 +660,13 @@ class DnsttVpnService : VpnService() {
                     }
                 }
             }
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             if (shouldRun.get()) {
-                Log.e(TAG, "VPN loop error", e)
+                recordCrash("TUN packet loop failed", t)
+                Log.e(TAG, "TUN failed: ${t.message}", t)
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    try { stateCallback?.invoke("error:TUN failed: ${t.message ?: t.javaClass.simpleName}") } catch (_: Throwable) {}
+                }
             }
         } finally {
             try {
@@ -728,7 +726,11 @@ class DnsttVpnService : VpnService() {
                             destIp = dstIp,
                             destPort = dstPort,
                             vpnOutput = vpnOutput,
-                            socks5Client = socks5Client
+                            socks5Client = socks5Client,
+                            onPacketSent = { bytes ->
+                                tunRxPackets.incrementAndGet()
+                                tunRxBytes.addAndGet(bytes.toLong())
+                            }
                         )
 
                         if (tcpConnection.handleSyn(clientSeqNum)) {
@@ -766,76 +768,126 @@ class DnsttVpnService : VpnService() {
     private fun processUdpPacket(ipHeader: IPv4Header, vpnOutput: FileOutputStream) {
         val udpHeader = UDPHeader.parse(ipHeader.payload) ?: return
 
-        // Only handle DNS queries (port 53)
+        // This pure-Java packet path currently forwards DNS UDP only.
         if (udpHeader.destinationPort != 53) {
-            Log.d(TAG, "Non-DNS UDP packet discarded (port ${udpHeader.destinationPort})")
+            Log.d(TAG, "UDP packet discarded: only DNS port 53 is supported by this SOCKS bridge")
             return
         }
 
-        Log.d(TAG, "DNS query from ${ipHeader.sourceIp}:${udpHeader.sourcePort} to ${ipHeader.destinationIp}:53")
-
-        // Forward DNS query to the actual DNS server
-        Thread {
+        synExecutor.submit {
             try {
-                // Create a protected UDP socket to bypass VPN
-                val dnsSocket = DatagramSocket()
-                protect(dnsSocket)
+                val dnsResponse = forwardDnsThroughSocksFwdUdp(
+                    ipHeader.destinationIp,
+                    udpHeader.payload
+                ) ?: throw java.io.IOException("No DNS response returned through SSH FWD_UDP")
 
-                // Send DNS query to DNS server
-                val dnsServerAddr = InetAddress.getByName(dnsServer)
-                val queryPacket = DatagramPacket(
-                    udpHeader.payload,
-                    udpHeader.payload.size,
-                    dnsServerAddr,
-                    53
-                )
-                dnsSocket.soTimeout = 5000 // 5 second timeout
-                dnsSocket.send(queryPacket)
-
-                // Receive DNS response
-                val responseBuffer = ByteArray(4096)
-                val responsePacket = DatagramPacket(responseBuffer, responseBuffer.size)
-                dnsSocket.receive(responsePacket)
-                dnsSocket.close()
-
-                val responseData = responseBuffer.copyOf(responsePacket.length)
-                Log.d(TAG, "DNS response received: ${responsePacket.length} bytes")
-
-                // Build response packet
                 val responseUdp = UDPHeader(
                     sourcePort = 53,
                     destinationPort = udpHeader.sourcePort,
-                    length = 8 + responseData.size,
+                    length = 8 + dnsResponse.size,
                     checksum = 0,
-                    payload = responseData
+                    payload = dnsResponse
                 )
-
                 val responseIp = IPv4Header(
                     version = 4,
                     ihl = 5,
-                    totalLength = 20 + 8 + responseData.size,
+                    totalLength = 20 + 8 + dnsResponse.size,
                     identification = ipHeader.identification + 1,
                     flags = 0,
                     fragmentOffset = 0,
                     ttl = 64,
-                    protocol = 17, // UDP
+                    protocol = 17,
                     headerChecksum = 0,
                     sourceIp = ipHeader.destinationIp,
                     destinationIp = ipHeader.sourceIp,
                     payload = responseUdp.toByteArray(ipHeader.destinationIp, ipHeader.sourceIp)
                 )
-
-                val fullPacket = responseIp.toByteArrayForUdp()
+                val packet = responseIp.toByteArrayForUdp()
                 synchronized(vpnOutput) {
-                    vpnOutput.write(fullPacket)
+                    vpnOutput.write(packet)
                     vpnOutput.flush()
                 }
-                Log.d(TAG, "DNS response sent back to client")
-
+                tunRxPackets.incrementAndGet()
+                tunRxBytes.addAndGet(packet.size.toLong())
+                Log.d(TAG, "DNS response relayed through SSH FWD_UDP: ${dnsResponse.size} bytes")
             } catch (e: Exception) {
-                Log.e(TAG, "DNS forwarding failed", e)
+                Log.e(TAG, "DNS-over-SSH FWD_UDP failed: ${e.message}", e)
             }
-        }.start()
+        }
+    }
+
+    /**
+     * Send one DNS datagram through the app's local SOCKS5 FWD_UDP extension.
+     * SshTunnelClient handles this command by forwarding DNS-over-TCP over SSH.
+     * This avoids sending DNS directly outside the SSH/DNSTT tunnel.
+     */
+    private fun forwardDnsThroughSocksFwdUdp(
+        destination: InetAddress,
+        payload: ByteArray
+    ): ByteArray? {
+        val address = destination.address
+        if (address.size != 4) {
+            throw java.io.IOException("Only IPv4 DNS destinations are supported by the current TUN packet handler")
+        }
+        if (payload.isEmpty() || payload.size > 65507) {
+            throw java.io.IOException("Invalid DNS datagram length: ${payload.size}")
+        }
+
+        val destinationAddress = byteArrayOf(0x01) + address +
+            byteArrayOf(0x00, 0x35) // IPv4 ATYP + DNS port 53
+        val socket = Socket()
+        try {
+            protect(socket)
+            socket.tcpNoDelay = true
+            socket.soTimeout = 20000
+            socket.connect(java.net.InetSocketAddress(proxyHost, proxyPort), 10000)
+            val input = socket.getInputStream()
+            val output = socket.getOutputStream()
+
+            output.write(byteArrayOf(0x05, 0x01, 0x00)) // SOCKS5, one method, no-auth
+            output.flush()
+            val greeting = readExactBytes(input, 2)
+                ?: throw java.io.IOException("SOCKS5 DNS greeting timed out")
+            if (greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
+                throw java.io.IOException("SOCKS5 DNS no-auth negotiation rejected")
+            }
+
+            // Private command 0x05 is the existing SSH FWD_UDP extension.
+            output.write(byteArrayOf(0x05, 0x05, 0x00, 0x01) + address + byteArrayOf(0x00, 0x35))
+            output.flush()
+            val associateReply = readExactBytes(input, 10)
+                ?: throw java.io.IOException("SOCKS5 FWD_UDP setup response timed out")
+            if (associateReply[0] != 0x05.toByte() || associateReply[1] != 0x00.toByte()) {
+                throw java.io.IOException("SOCKS5 FWD_UDP setup rejected: ${associateReply[1].toInt() and 0xFF}")
+            }
+
+            // Frame: payload length (2), complete header length (3 + ATYP/address/port), address, payload.
+            val frameHeader = byteArrayOf(
+                ((payload.size shr 8) and 0xFF).toByte(),
+                (payload.size and 0xFF).toByte(),
+                (3 + destinationAddress.size).toByte()
+            )
+            output.write(frameHeader)
+            output.write(destinationAddress)
+            output.write(payload)
+            output.flush()
+
+            val responseHeader = readExactBytes(input, 3)
+                ?: throw java.io.IOException("SOCKS5 FWD_UDP response header timed out")
+            val responseLength = ((responseHeader[0].toInt() and 0xFF) shl 8) or
+                (responseHeader[1].toInt() and 0xFF)
+            val responseAddressLength = (responseHeader[2].toInt() and 0xFF) - 3
+            if (responseLength !in 1..65507 || responseAddressLength !in 1..259) {
+                throw java.io.IOException("Invalid SOCKS5 FWD_UDP response frame")
+            }
+            if (readExactBytes(input, responseAddressLength) == null) {
+                throw java.io.IOException("Incomplete SOCKS5 FWD_UDP response address")
+            }
+            return readExactBytes(input, responseLength)
+                ?: throw java.io.IOException("Incomplete SOCKS5 FWD_UDP DNS response")
+        } finally {
+            try { socket.close() } catch (_: Exception) {}
+        }
     }
 
     private fun disconnect() {
@@ -848,13 +900,6 @@ class DnsttVpnService : VpnService() {
         runningThread?.interrupt()
         runningThread = null
 
-        // Stop the native TUN forwarder before closing its file descriptor.
-        try {
-            hevTun2Socks?.stop()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error stopping native tun2socks", e)
-        }
-        hevTun2Socks = null
         trafficStatsProvider = null
 
         // Cancel pending SYN processing
