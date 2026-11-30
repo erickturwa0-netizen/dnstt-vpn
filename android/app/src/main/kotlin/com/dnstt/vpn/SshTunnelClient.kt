@@ -32,7 +32,8 @@ class SshTunnelClient(
     private val dnsttHost: String = "127.0.0.1",
     private val dnsttPort: Int = 2222,
     private val socksHost: String = "127.0.0.1",
-    private val socksPort: Int = 1080
+    private val socksPort: Int = 1080,
+    private val onLog: (String) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "SshTunnelClient"
@@ -96,6 +97,11 @@ class SshTunnelClient(
     private var socksJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var shareProxyEnabled = false
+
+    private fun emitAuthLog(message: String) {
+        Log.i(TAG, message)
+        try { onLog(message) } catch (_: Exception) {}
+    }
 
     var lastError: String? = null
         private set
@@ -185,7 +191,11 @@ class SshTunnelClient(
                 authAttempts.add("password")
                 authAttempts.add("keyboard-interactive")
             }
-            if (!privateKey.isNullOrEmpty()) authAttempts.add("publickey")
+            if (!privateKey.isNullOrEmpty()) {
+                authAttempts.add("publickey")
+            } else {
+                emitAuthLog("SSH auth: publickey imerukwa; hakuna SSH private key iliyowekwa (DNSTT server public key si SSH login private key)")
+            }
 
             var connectedSession: Session? = null
             val authErrors = mutableListOf<String>()
@@ -193,7 +203,7 @@ class SshTunnelClient(
             for (method in authAttempts) {
                 var attemptSession: Session? = null
                 try {
-                    Log.i(TAG, "SSH authentication attempt: $method")
+                    emitAuthLog("SSH auth: inajaribu njia $method")
                     attemptSession = jsch.getSession(username, dnsttHost, dnsttPort).apply {
                         if (method == "password" || method == "keyboard-interactive") {
                             setPassword(password!!)
@@ -213,14 +223,14 @@ class SshTunnelClient(
                     attemptSession.connect(TUNNEL_CONNECT_TIMEOUT_MS)
                     if (attemptSession.isConnected) {
                         connectedSession = attemptSession
-                        Log.i(TAG, "SSH authentication succeeded using: $method")
+                        emitAuthLog("SSH auth: imefanikiwa kwa njia $method")
                         break
                     }
                     throw IOException("SSH session did not reach connected state")
                 } catch (e: Exception) {
                     val reason = e.message ?: e.javaClass.simpleName
                     authErrors.add("$method: $reason")
-                    Log.w(TAG, "SSH authentication failed using $method: $reason")
+                    emitAuthLog("SSH auth: $method imeshindwa: $reason")
                     try { attemptSession?.disconnect() } catch (_: Exception) {}
                 }
             }
