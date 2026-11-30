@@ -51,8 +51,9 @@ jobs:
       - name: Backup custom sources and engine library
         run: |
           cp -a lib lib_backup
-          mkdir -p android_kotlin_backup android_libs_backup
+          mkdir -p android_kotlin_backup android_libs_backup android_cpp_backup
           [ -d android/app/src/main/kotlin ] && cp -a android/app/src/main/kotlin/. android_kotlin_backup/ || true
+          [ -d android/app/src/main/cpp ] && cp -a android/app/src/main/cpp/. android_cpp_backup/ || true
           [ -d android/app/libs ] && cp -a android/app/libs/. android_libs_backup/ || true
           [ -f android/app/src/main/AndroidManifest.xml ] && cp android/app/src/main/AndroidManifest.xml android_manifest_backup.xml || true
       - name: Scaffold Android
@@ -62,9 +63,10 @@ jobs:
           set -e
           rm -rf lib && cp -a lib_backup lib
           rm -rf lib_backup
-          mkdir -p android/app/src/main/kotlin android/app/libs
+          mkdir -p android/app/src/main/kotlin android/app/libs android/app/src/main/cpp
           cp -a android_kotlin_backup/. android/app/src/main/kotlin/ || true
           cp -a android_libs_backup/. android/app/libs/ || true
+          cp -a android_cpp_backup/. android/app/src/main/cpp/ || true
           [ -f android_manifest_backup.xml ] && cp android_manifest_backup.xml android/app/src/main/AndroidManifest.xml || true
           rm -rf test
           mkdir -p test
@@ -90,6 +92,24 @@ jobs:
           """
           if "com.github.mwiede:jsch" not in s:
               s = s.replace("dependencies {", deps, 1)
+          # The Android scaffold step resets app/build.gradle, so re-apply the
+          # native Hev ndk-build configuration after Flutter creates its template.
+          if "externalNativeBuild" not in s:
+              s = s.replace(
+                  "android {",
+                  """android {
+              ndkVersion "27.2.12479018"
+              externalNativeBuild {
+                  ndkBuild { path file("src/main/cpp/Android.mk") }
+              }""",
+                  1
+              )
+          if "abiFilters" not in s:
+              s = s.replace(
+                  "    defaultConfig {",
+                  '    defaultConfig {\\n        ndk { abiFilters "arm64-v8a" }',
+                  1
+              )
           open(p, "w").write(s)
           PY
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
