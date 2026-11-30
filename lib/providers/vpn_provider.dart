@@ -201,9 +201,11 @@ class VpnProvider extends ChangeNotifier {
         dnsQuerySize: server.dnsQuerySize,
       );
     } catch (e) {
-      _lastError = e is PlatformException
-          ? e.code + ': ' + (e.message ?? 'Connection failed')
-          : _redactPrivateDetails('Connection failed: ' + e.toString());
+      _lastError = _redactPrivateDetails(
+        e is PlatformException
+            ? e.code + ': ' + (e.message ?? 'Connection failed')
+            : 'Connection failed: ' + e.toString(),
+      );
       _status = VpnStatus.disconnected;
       _stage = '';
       _addLog('CONNECT FAILED: ' + _lastError!);
