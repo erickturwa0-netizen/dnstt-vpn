@@ -39,7 +39,7 @@ class DnsttVpnApp extends StatelessWidget {
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsProvider>();
     return MaterialApp(
-      title: 'DNSTT VPN',
+      title: 'ETUZA TUNNEL PLUS',
       debugShowCheckedModeBanner: false,
       themeMode: settings.darkMode ? ThemeMode.dark : ThemeMode.light,
       theme: ThemeData(

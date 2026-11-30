@@ -29,7 +29,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('DNSTT VPN', style: TextStyle(fontWeight: FontWeight.w700)),
+        title: const Text('ETUZA TUNNEL PLUS', style: TextStyle(fontWeight: FontWeight.w700)),
         actions: [
           IconButton(
             tooltip: 'Update Servers',
