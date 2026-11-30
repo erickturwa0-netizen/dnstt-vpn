@@ -50,6 +50,15 @@ class VpnService {
     }
   }
 
+  Future<String> getPublicIp() async {
+    try {
+      return await _method.invokeMethod<String>('get_public_ip') ?? '';
+    } on PlatformException catch (e) {
+      debugPrint('Public IP lookup failed: ${e.message}');
+      return '';
+    }
+  }
+
   Future<Map<String, int>?> getStats() async {
     try {
       final result = await _method.invokeMapMethod<String, dynamic>('get_stats');
