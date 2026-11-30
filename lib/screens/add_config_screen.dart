@@ -101,7 +101,10 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           ),
           DropdownButtonFormField<String>(
             value: _dnsTransport,
-            decoration: const InputDecoration(labelText: 'DNS Transport'),
+            decoration: const InputDecoration(
+              labelText: 'DNS Transport',
+              helperText: 'DNSTT engine currently connects using UDP; TCP / DoT / DoH need transport support.',
+            ),
             items: const [
               DropdownMenuItem(value: 'udp', child: Text('UDP')),
               DropdownMenuItem(value: 'tcp', child: Text('TCP')),
