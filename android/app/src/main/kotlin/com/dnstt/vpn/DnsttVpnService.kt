@@ -551,7 +551,7 @@ class DnsttVpnService : VpnService() {
             // SOCKS5 FWD_UDP extension -> SSH DNS-over-TCP channel.
             val tun = vpnInterface ?: throw IllegalStateException("VPN TUN interface is not established")
             Log.i(TAG, "TUN established: 10.8.0.2 (Android VpnService)")
-            try { stateCallback?.invoke("log:TUN established: 10.8.0.2 (Android VpnService, no Hev)") } catch (_: Throwable) {}
+            try { stateCallback?.invoke("log:TUN established: 10.8.0.2 (Android VpnService)") } catch (_: Throwable) {}
 
             tunTxPackets.set(0)
             tunTxBytes.set(0)
