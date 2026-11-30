@@ -428,6 +428,7 @@ class DnsttVpnService : VpnService() {
     private fun connect() {
         if (isRunning.get()) {
             Log.d(TAG, "VPN already running")
+            connectionInProgress.set(false)
             return
         }
 
@@ -609,7 +610,7 @@ class DnsttVpnService : VpnService() {
     private fun recordCrash(context: String, error: Throwable) {
         val trace = StringWriter()
         error.printStackTrace(PrintWriter(trace))
-        val entry = "\n[${java.time.Instant.now()}] $context: ${error.message}\n$trace\n"
+        val entry = "\n[${System.currentTimeMillis()}] $context: ${error.message}\n$trace\n"
         try {
             openFileOutput("dnstt-crash.log", Context.MODE_APPEND).bufferedWriter().use { it.write(entry) }
         } catch (writeError: Throwable) {
