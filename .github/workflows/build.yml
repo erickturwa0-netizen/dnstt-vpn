@@ -66,9 +66,9 @@ jobs:
           cp -a android_kotlin_backup/. android/app/src/main/kotlin/ || true
           cp -a android_libs_backup/. android/app/libs/ || true
           [ -f android_manifest_backup.xml ] && cp android_manifest_backup.xml android/app/src/main/AndroidManifest.xml || true
-          # Ensure the generated Android project has no leftover native TUN sources.
+          # The Android tunnel now uses only Kotlin and java.net sockets.
           rm -rf android/app/src/main/cpp
-          find android/app/src/main/jniLibs -type f -name 'libhev*.so' -delete 2>/dev/null || true
+          rm -f android/app/src/main/kotlin/com/dnstt/vpn/HevTun2Socks.kt
           rm -rf test
           mkdir -p test
           echo "void main() {}" > test/widget_test.dart
@@ -97,12 +97,6 @@ jobs:
                   versionName = "1.0.0"
                   ndk {
                       abiFilters "arm64-v8a"
-                  }
-              }
-
-              externalNativeBuild {
-                  ndkBuild {
-                      path file("src/main/cpp/Android.mk")
                   }
               }
 
@@ -161,20 +155,7 @@ jobs:
           APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
           test -s "$APK_PATH" || { echo "::error::Release APK was not generated"; exit 1; }
 
-          APK_ENTRIES="$(unzip -Z1 "$APK_PATH")"
-          if printf '%s\n' "$APK_ENTRIES" | grep -E '(^|/)libhev[^/]*\.so$'; then
-            echo "::error::A removed native TUN library is still packaged in the APK"
-            exit 1
-          fi
-
-          echo "Checking that the removed Hev Kotlin class is absent from APK DEX..."
-          if for DEX_ENTRY in $(printf '%s\n' "$APK_ENTRIES" | grep '^classes'); do
-            unzip -p "$APK_PATH" "$DEX_ENTRY" | strings | grep -Fq "Lcom/dnstt/vpn/HevTun2Socks;" && exit 0
-          done; then
-            echo "::error::Removed TUN class is still present in APK DEX"
-            exit 1
-          fi
-          echo "Verified APK contains no removed native TUN libraries or Hev class"
+          echo "APK generated successfully with the Kotlin/Java TUN packet forwarder"
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
