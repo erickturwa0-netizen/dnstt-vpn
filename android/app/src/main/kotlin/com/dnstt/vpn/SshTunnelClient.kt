@@ -24,7 +24,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 4. Creates local SOCKS5 proxy on specified port (e.g., 1080)
  * 5. User apps connect to 127.0.0.1:1080 for proxied internet access
  */
-class SshTunnelClient {
+class SshTunnelClient(
+    private val dnsttHost: String = "127.0.0.1",
+    private val dnsttPort: Int = 2222,
+    private val socksHost: String = "127.0.0.1",
+    private val socksPort: Int = 1080
+) {
     companion object {
         private const val TAG = "SshTunnelClient"
         private const val TUNNEL_CONNECT_TIMEOUT_MS = 60_000
@@ -46,12 +51,6 @@ class SshTunnelClient {
             JSch.setConfig("kex", KEX_ORDER)
         }
 
-        // DNSTT tunnel endpoint - SSH server is accessible through this internal port
-        private const val DNSTT_TUNNEL_HOST = "127.0.0.1"
-        private const val DNSTT_TUNNEL_PORT = 7001
-
-        // SOCKS5 proxy output port (same as other modes)
-        private const val SOCKS5_PROXY_PORT = 7000
     }
 
     private var session: Session? = null
@@ -99,7 +98,7 @@ class SshTunnelClient {
             }
 
             lastError = null
-            Log.i(TAG, "Connecting SSH through DNSTT tunnel at $DNSTT_TUNNEL_HOST:$DNSTT_TUNNEL_PORT")
+            Log.i(TAG, "Connecting SSH through DNSTT tunnel at $dnsttHost:$dnsttPort")
 
             val jsch = JSch()
 
@@ -115,7 +114,7 @@ class SshTunnelClient {
 
             // Create session connecting THROUGH the DNSTT tunnel
             // The DNSTT tunnel (127.0.0.1:7000) forwards to the SSH server
-            session = jsch.getSession(username, DNSTT_TUNNEL_HOST, DNSTT_TUNNEL_PORT).apply {
+            session = jsch.getSession(username, dnsttHost, dnsttPort).apply {
                 // Set password if provided
                 if (!password.isNullOrEmpty()) {
                     setPassword(password)
@@ -150,8 +149,8 @@ class SshTunnelClient {
             // Mark the tunnel running before launching the accept loop.
             // Otherwise the IO coroutine can observe false and exit immediately.
             isRunning.set(true)
-            startSocksProxy(SOCKS5_PROXY_PORT)
-            Log.i(TAG, "SSH tunnel with SOCKS5 proxy started on port $SOCKS5_PROXY_PORT")
+            startSocksProxy(socksPort)
+            Log.i(TAG, "SSH tunnel with SOCKS5 proxy started on $socksHost:$socksPort")
 
             true
         } catch (e: Exception) {
@@ -170,7 +169,7 @@ class SshTunnelClient {
         val bindAddress = if (shareProxyEnabled) {
             InetSocketAddress(InetAddress.getByName("0.0.0.0"), port)
         } else {
-            InetSocketAddress(InetAddress.getByName("127.0.0.1"), port)
+            InetSocketAddress(InetAddress.getByName(socksHost), port)
         }
 
         socksServerSocket = ServerSocket().apply {
