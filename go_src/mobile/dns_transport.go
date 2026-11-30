@@ -9,9 +9,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -23,18 +23,21 @@ type dnsStreamPacketConn struct {
 	client *http.Client
 	responses chan packetResponse
 	closed chan struct{}
+	protect ProtectSocketFunc
 	once sync.Once
 	mu sync.Mutex
 	deadline time.Time
 }
 type packetResponse struct { data []byte; addr net.Addr; err error }
 
-func newDNSStreamPacketConn(kind, endpoint string) (*dnsStreamPacketConn, error) {
-	c := &dnsStreamPacketConn{transport: kind, endpoint: endpoint, responses: make(chan packetResponse, 128), closed: make(chan struct{})}
+func newDNSStreamPacketConn(kind, endpoint string, protect ProtectSocketFunc) (*dnsStreamPacketConn, error) {
+	c := &dnsStreamPacketConn{transport: kind, endpoint: endpoint, protect: protect, responses: make(chan packetResponse, 128), closed: make(chan struct{})}
 	if kind == "doh" {
 		u, err := url.Parse(endpoint)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" { return nil, fmt.Errorf("DoH resolver must be an https:// URL") }
-		c.client = &http.Client{Timeout: 12*time.Second}
+		dialer := &net.Dialer{Timeout:8*time.Second}
+		if protect != nil { dialer.Control = func(_, _ string, raw syscall.RawConn) error { var callErr error; err:=raw.Control(func(fd uintptr){ if !protect(int(fd)) { callErr=fmt.Errorf("failed to protect DNS socket") } }); if err!=nil{return err}; return callErr } }
+		c.client = &http.Client{Timeout:12*time.Second, Transport:&http.Transport{DialContext:dialer.DialContext, TLSClientConfig:&tls.Config{MinVersion:tls.VersionTLS12}}}
 	}
 	return c, nil
 }
@@ -60,6 +63,7 @@ func (c *dnsStreamPacketConn) exchange(q []byte) ([]byte, error) {
 	case "tcp", "dot":
 		host, port := splitResolverEndpoint(c.endpoint, map[string]string{"tcp":"53","dot":"853"}[c.transport])
 		d := net.Dialer{Timeout: 8*time.Second}
+		if c.protect != nil { d.Control = func(_, _ string, raw syscall.RawConn) error { var callErr error; err:=raw.Control(func(fd uintptr){ if !c.protect(int(fd)) { callErr=fmt.Errorf("failed to protect DNS socket") } }); if err!=nil{return err}; return callErr } }
 		var conn net.Conn; var err error
 		if c.transport == "dot" {
 			conn, err = tls.DialWithDialer(&d, "tcp", net.JoinHostPort(host,port), &tls.Config{ServerName:host, MinVersion:tls.VersionTLS12})
@@ -101,4 +105,4 @@ func (timeoutError) Error() string { return "DNS transport read timeout" }
 func (timeoutError) Timeout() bool { return true }
 func (timeoutError) Temporary() bool { return true }
 var _ net.PacketConn = (*dnsStreamPacketConn)(nil)
-var _ = strconv.Itoa
+
