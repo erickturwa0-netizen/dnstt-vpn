@@ -196,7 +196,7 @@ class SshTunnelClient(
                     Log.i(TAG, "SSH authentication attempt: $method")
                     attemptSession = jsch.getSession(username, dnsttHost, dnsttPort).apply {
                         if (method == "password" || method == "keyboard-interactive") {
-                            setPassword(password)
+                            setPassword(password!!)
                             setUserInfo(PasswordPromptHandler(password!!))
                         }
                         val config = Properties().apply {
