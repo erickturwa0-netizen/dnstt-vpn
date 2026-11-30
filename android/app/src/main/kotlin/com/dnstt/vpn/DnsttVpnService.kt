@@ -68,7 +68,7 @@ class DnsttVpnService : VpnService() {
     private var congestionControl: String = "dcubic"
     private var keepAliveInterval: Int = 400
     private var gso: Boolean = false
-    private var vpnMtu: Int = 1200
+    private var vpnMtu: Int = 1500
 
     // Slipstream bridge for VPN mode
     private var slipstreamBridge: SlipstreamBridge? = null
@@ -109,7 +109,7 @@ class DnsttVpnService : VpnService() {
                 congestionControl = intent.getStringExtra(EXTRA_CONGESTION_CONTROL) ?: "dcubic"
                 keepAliveInterval = intent.getIntExtra(EXTRA_KEEP_ALIVE_INTERVAL, 400)
                 gso = intent.getBooleanExtra(EXTRA_GSO, false)
-                vpnMtu = intent.getIntExtra(EXTRA_MTU, 1200).coerceIn(576, 1500)
+                vpnMtu = intent.getIntExtra(EXTRA_MTU, 1500).coerceIn(576, 1500)
                 // Run connect on background thread to avoid ANR
                 Thread { connect() }.start()
                 START_STICKY
@@ -385,6 +385,32 @@ class DnsttVpnService : VpnService() {
         }
     }
 
+    /**
+     * Release any stale native forwarder and Android TUN descriptor before
+     * rebuilding the interface on a reconnect attempt.
+     */
+    private fun closePreviousTunInterface() {
+        shouldRun.set(false)
+        try {
+            hevTun2Socks?.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not stop previous tun2socks instance: ${e.message}")
+        }
+        hevTun2Socks = null
+        trafficStatsProvider = null
+
+        val previousInterface = vpnInterface
+        vpnInterface = null
+        try {
+            previousInterface?.close()
+            if (previousInterface != null) {
+                Log.i(TAG, "Previous TUN file descriptor closed before re-establish")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not close previous TUN descriptor: ${e.message}")
+        }
+    }
+
     private fun connect() {
         if (isRunning.get()) {
             Log.d(TAG, "VPN already running")
@@ -402,15 +428,20 @@ class DnsttVpnService : VpnService() {
             // Acquire wake lock to prevent CPU from sleeping
             acquireWakeLock()
 
-            // IMPORTANT: Establish VPN interface FIRST with app exclusion
-            // This ensures dnstt client's sockets bypass the VPN
+            // Remove stale TUN state before assigning the fixed IPv4 address.
+            closePreviousTunInterface()
+
+            // The TUN address must match the address configured in HevTun2Socks.
+            Log.i(TAG, "TUN address inayotumika: 10.8.0.2/24")
+            Log.i(TAG, "TUN default route: 0.0.0.0/0; MTU=$vpnMtu")
             val builder = Builder()
-                .setSession("DNSTT Tunnel")
-                .addAddress("10.0.0.2", 32)
+                .setSession("DNSTT VPN")
+                .addAddress("10.8.0.2", 24)
                 .addAddress("fd00::1", 64)
                 .addRoute("0.0.0.0", 0)
                 .addRoute("::", 0)
-                .addDnsServer(dnsServer)
+                .addDnsServer("8.8.8.8")
+                .addDnsServer("1.1.1.1")
                 .setMtu(vpnMtu)
                 .setBlocking(true)
 
@@ -418,7 +449,13 @@ class DnsttVpnService : VpnService() {
                 builder.addDisallowedApplication(packageName)
             }
 
-            vpnInterface = builder.establish()
+            Log.i(TAG, "Establishing Android VPN TUN interface...")
+            vpnInterface = try {
+                builder.establish()
+            } catch (e: Exception) {
+                Log.e(TAG, "Android VPN Builder could not establish TUN at 10.8.0.2/24: ${e.message}", e)
+                throw e
+            }
 
             if (vpnInterface == null) {
                 Log.e(TAG, "Failed to establish VPN interface")
