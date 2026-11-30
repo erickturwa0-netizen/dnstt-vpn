@@ -122,6 +122,9 @@ class VpnProvider extends ChangeNotifier {
     _addLog('Server: ${server.name}');
     _addLog('DNSTT domain: ${server.domain}');
     _addLog('DNS resolver: ${server.udpTarget}');
+    _addLog('Transport: DNSTT over DNS/UDP');
+    _addLog('DNSTT local endpoint: 127.0.0.1:7001');
+    _addLog('Tunnel path: TUN -> SOCKS5 127.0.0.1:7000 -> SSH -> DNSTT');
     _addLog('SSH user: ${server.sshUser}');
     _addLog('SSH password na public key vimefichwa kwa usalama');
     notifyListeners();
