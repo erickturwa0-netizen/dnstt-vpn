@@ -208,11 +208,18 @@ class SshTunnelClient {
             output.write(byteArrayOf(0x05, 0x00))
             output.flush()
 
-            // Read the fixed request header and then its complete variable address.
+            // CONNECT (0x01) is TCP. Hev tun2socks uses its FWD_UDP (0x05)
+            // extension to carry UDP, including DNS, inside this SOCKS5 TCP stream.
             val requestHeader = readExact(input, 4)
-            if (requestHeader == null || requestHeader[0] != 0x05.toByte() ||
-                requestHeader[1] != 0x01.toByte()) {
-                Log.w(TAG, "Invalid SOCKS5 request")
+            if (requestHeader == null || requestHeader[0] != 0x05.toByte()) {
+                Log.w(TAG, "Invalid SOCKS5 request header")
+                clientSocket.close()
+                return@withContext
+            }
+            val command = requestHeader[1].toInt() and 0xFF
+            if (command != 0x01 && command != 0x05) {
+                Log.w(TAG, "Unsupported SOCKS5 command: $command")
+                sendSocksError(output, 0x07)
                 clientSocket.close()
                 return@withContext
             }
@@ -252,7 +259,14 @@ class SshTunnelClient {
                 }
             }
 
-            Log.d(TAG, "SOCKS5 connect request to $host:$port")
+            if (command == 0x05) {
+                Log.d(TAG, "SOCKS5 FWD_UDP stream requested (initial target $host:$port)")
+                handleFwdUdp(input, output)
+                clientSocket.close()
+                return@withContext
+            }
+
+            Log.d(TAG, "SOCKS5 CONNECT request to $host:$port")
 
             // Create SSH direct-tcpip channel to forward the connection
             try {
@@ -322,6 +336,135 @@ class SshTunnelClient {
         } catch (e: Exception) {
             Log.e(TAG, "SOCKS client error: ${e.message}")
             try { clientSocket.close() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Handles Hev's FWD_UDP extension. DNS UDP datagrams are transported as
+     * length-prefixed DNS-over-TCP messages through SSH direct-tcpip to resolver:53.
+     * Other UDP is deliberately not relayed over this TCP-only SSH tunnel.
+     */
+    private fun handleFwdUdp(input: java.io.InputStream, output: java.io.OutputStream) {
+        output.write(byteArrayOf(
+            0x05, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        ))
+        output.flush()
+
+        while (isRunning.get() && session?.isConnected == true) {
+            val frameHeader = readExact(input, 3) ?: break
+            val dataLength = ((frameHeader[0].toInt() and 0xFF) shl 8) or
+                (frameHeader[1].toInt() and 0xFF)
+            val fullHeaderLength = frameHeader[2].toInt() and 0xFF
+            val addressLength = fullHeaderLength - 3
+            if (dataLength <= 0 || dataLength > 65507 || addressLength <= 0 || addressLength > 259) {
+                Log.w(TAG, "Invalid FWD_UDP frame: data=$dataLength address=$addressLength")
+                break
+            }
+
+            val addressBytes = readExact(input, addressLength) ?: break
+            val payload = readExact(input, dataLength) ?: break
+            val destination = parseFwdUdpAddress(addressBytes) ?: continue
+            val (host, port) = destination
+
+            if (port != 53) {
+                Log.d(TAG, "Dropping non-DNS UDP over SSH: $host:$port")
+                continue
+            }
+
+            val response = try {
+                forwardDnsOverSsh(host, payload)
+            } catch (e: Exception) {
+                Log.w(TAG, "DNS-over-SSH request failed for $host:53: ${e.message}")
+                null
+            } ?: continue
+
+            if (response.isEmpty() || response.size > 65507) continue
+            val responseHeader = byteArrayOf(
+                ((response.size shr 8) and 0xFF).toByte(),
+                (response.size and 0xFF).toByte(),
+                (3 + addressBytes.size).toByte()
+            )
+            synchronized(output) {
+                output.write(responseHeader)
+                output.write(addressBytes)
+                output.write(response)
+                output.flush()
+            }
+        }
+        Log.d(TAG, "FWD_UDP stream ended")
+    }
+
+    /** SOCKS5 address bytes: ATYP + address + two-byte port. */
+    private fun parseFwdUdpAddress(bytes: ByteArray): Pair<String, Int>? {
+        if (bytes.isEmpty()) return null
+        return try {
+            when (bytes[0].toInt() and 0xFF) {
+                0x01 -> {
+                    if (bytes.size < 7) return null
+                    val host = bytes.copyOfRange(1, 5).joinToString(".") {
+                        (it.toInt() and 0xFF).toString()
+                    }
+                    val port = ((bytes[5].toInt() and 0xFF) shl 8) or
+                        (bytes[6].toInt() and 0xFF)
+                    Pair(host, port)
+                }
+                0x03 -> {
+                    if (bytes.size < 4) return null
+                    val length = bytes[1].toInt() and 0xFF
+                    if (bytes.size < 2 + length + 2) return null
+                    val host = String(bytes, 2, length, Charsets.UTF_8)
+                    val port = ((bytes[2 + length].toInt() and 0xFF) shl 8) or
+                        (bytes[3 + length].toInt() and 0xFF)
+                    Pair(host, port)
+                }
+                0x04 -> {
+                    if (bytes.size < 19) return null
+                    val host = InetAddress.getByAddress(bytes.copyOfRange(1, 17)).hostAddress
+                    val port = ((bytes[17].toInt() and 0xFF) shl 8) or
+                        (bytes[18].toInt() and 0xFF)
+                    Pair(host, port)
+                }
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Send one DNS query using the SSH server's direct-tcpip channel to resolver:53. */
+    private fun forwardDnsOverSsh(host: String, payload: ByteArray): ByteArray? {
+        val activeSession = session
+        if (activeSession == null || !activeSession.isConnected) {
+            throw IOException("SSH session is not connected")
+        }
+
+        val channel = activeSession.openChannel("direct-tcpip") as? ChannelDirectTCPIP
+            ?: throw IOException("Could not create SSH DNS channel")
+        try {
+            channel.setHost(host)
+            channel.setPort(53)
+            channel.connect(15000)
+            val channelInput = channel.inputStream
+            val channelOutput = channel.outputStream
+
+            channelOutput.write(byteArrayOf(
+                ((payload.size shr 8) and 0xFF).toByte(),
+                (payload.size and 0xFF).toByte()
+            ))
+            channelOutput.write(payload)
+            channelOutput.flush()
+
+            val responseLengthBytes = readExact(channelInput, 2)
+                ?: throw IOException("DNS TCP response length missing")
+            val responseLength = ((responseLengthBytes[0].toInt() and 0xFF) shl 8) or
+                (responseLengthBytes[1].toInt() and 0xFF)
+            if (responseLength <= 0 || responseLength > 65535) {
+                throw IOException("Invalid DNS TCP response length: $responseLength")
+            }
+            return readExact(channelInput, responseLength)
+                ?: throw IOException("Incomplete DNS TCP response")
+        } finally {
+            channel.disconnect()
         }
     }
 
