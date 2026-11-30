@@ -94,6 +94,13 @@ jobs:
           PY
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "flutter.sdk=$FLUTTER_ROOT" >> android/local.properties
+      - name: Fetch pinned Hev tun2socks source
+        run: |
+          set -e
+          git clone https://github.com/heiher/hev-socks5-tunnel.git android/app/src/main/cpp/hev-socks5-tunnel-src
+          git -C android/app/src/main/cpp/hev-socks5-tunnel-src checkout 2d5b09931813c91e79df08682c388b295fd6a5e4
+          git -C android/app/src/main/cpp/hev-socks5-tunnel-src submodule update --init --recursive
+
       - name: pub get
         run: flutter pub get
       - name: Dart analyze
