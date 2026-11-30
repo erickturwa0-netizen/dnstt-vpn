@@ -51,9 +51,8 @@ jobs:
       - name: Backup custom sources and engine library
         run: |
           cp -a lib lib_backup
-          mkdir -p android_kotlin_backup android_libs_backup android_cpp_backup
+          mkdir -p android_kotlin_backup android_libs_backup
           [ -d android/app/src/main/kotlin ] && cp -a android/app/src/main/kotlin/. android_kotlin_backup/ || true
-          [ -d android/app/src/main/cpp ] && cp -a android/app/src/main/cpp/. android_cpp_backup/ || true
           [ -d android/app/libs ] && cp -a android/app/libs/. android_libs_backup/ || true
           [ -f android/app/src/main/AndroidManifest.xml ] && cp android/app/src/main/AndroidManifest.xml android_manifest_backup.xml || true
       - name: Scaffold Android
@@ -63,16 +62,13 @@ jobs:
           set -e
           rm -rf lib && cp -a lib_backup lib
           rm -rf lib_backup
-          mkdir -p android/app/src/main/kotlin android/app/libs android/app/src/main/cpp
+          mkdir -p android/app/src/main/kotlin android/app/libs
           cp -a android_kotlin_backup/. android/app/src/main/kotlin/ || true
           cp -a android_libs_backup/. android/app/libs/ || true
-          cp -a android_cpp_backup/. android/app/src/main/cpp/ || true
           [ -f android_manifest_backup.xml ] && cp android_manifest_backup.xml android/app/src/main/AndroidManifest.xml || true
-          HEV_KOTLIN="android/app/src/main/kotlin/com/dnstt/vpn/HevTun2Socks.kt"
-          test -s "$HEV_KOTLIN" || { echo "::error::HevTun2Socks.kt missing after Android scaffold restore"; exit 1; }
-          grep -q "class HevTun2Socks" "$HEV_KOTLIN" || { echo "::error::HevTun2Socks class declaration missing"; exit 1; }
-          grep -q 'LOCAL_MODULE := hev-tunnel-jni' android/app/src/main/cpp/Android.mk || { echo "::error::Hev JNI module is not configured"; exit 1; }
-          echo "Verified Hev Kotlin source and NDK modules are present"
+          # Ensure the generated Android project has no leftover native TUN sources.
+          rm -rf android/app/src/main/cpp
+          find android/app/src/main/jniLibs -type f -name 'libhev*.so' -delete 2>/dev/null || true
           rm -rf test
           mkdir -p test
           echo "void main() {}" > test/widget_test.dart
@@ -147,19 +143,6 @@ jobs:
           nl -ba android/app/build.gradle
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "flutter.sdk=$FLUTTER_ROOT" >> android/local.properties
-      - name: Fetch pinned Hev tun2socks source
-        run: |
-          set -e
-          git clone https://github.com/heiher/hev-socks5-tunnel.git android/app/src/main/cpp/hev-socks5-tunnel-src
-          git -C android/app/src/main/cpp/hev-socks5-tunnel-src checkout 2d5b09931813c91e79df08682c388b295fd6a5e4
-          git -C android/app/src/main/cpp/hev-socks5-tunnel-src submodule update --init --recursive
-      - name: Verify Hev native source modules
-        run: |
-          set -e
-          grep -q 'LOCAL_MODULE := hev-socks5-tunnel' android/app/src/main/cpp/hev-socks5-tunnel-src/Android.mk
-          grep -q 'LOCAL_MODULE := hev-tunnel-jni' android/app/src/main/cpp/Android.mk
-          echo "Verified Hev native source modules"
-
       - name: pub get
         run: flutter pub get
       - name: Dart analyze
@@ -178,29 +161,20 @@ jobs:
           APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
           test -s "$APK_PATH" || { echo "::error::Release APK was not generated"; exit 1; }
 
-          echo "Checking Hev native libraries in APK..."
           APK_ENTRIES="$(unzip -Z1 "$APK_PATH")"
-          for LIB in "lib/arm64-v8a/libhev-socks5-tunnel.so" "lib/arm64-v8a/libhev-tunnel-jni.so"; do
-            if ! printf '%s\n' "$APK_ENTRIES" | grep -Fxq "$LIB"; then
-              echo "::error::Required native library missing from APK: $LIB"
-              exit 1
-            fi
-          done
-
-          echo "Checking HevTun2Socks class in APK DEX..."
-          FOUND_HEV_CLASS=0
-          for DEX_ENTRY in $(printf '%s\n' "$APK_ENTRIES" | grep '^classes'); do
-            if unzip -p "$APK_PATH" "$DEX_ENTRY" | strings | grep -Fq "Lcom/dnstt/vpn/HevTun2Socks;"; then
-              FOUND_HEV_CLASS=1
-              echo "HevTun2Socks found in $DEX_ENTRY"
-              break
-            fi
-          done
-          if [ "$FOUND_HEV_CLASS" -ne 1 ]; then
-            echo "::error::HevTun2Socks class is missing from APK DEX files"
+          if printf '%s\n' "$APK_ENTRIES" | grep -E '(^|/)libhev[^/]*\.so$'; then
+            echo "::error::A removed native TUN library is still packaged in the APK"
             exit 1
           fi
-          echo "Verified HevTun2Socks class and both ARM64 native libraries in APK"
+
+          echo "Checking that the removed Hev Kotlin class is absent from APK DEX..."
+          if for DEX_ENTRY in $(printf '%s\n' "$APK_ENTRIES" | grep '^classes'); do
+            unzip -p "$APK_PATH" "$DEX_ENTRY" | strings | grep -Fq "Lcom/dnstt/vpn/HevTun2Socks;" && exit 0
+          done; then
+            echo "::error::Removed TUN class is still present in APK DEX"
+            exit 1
+          fi
+          echo "Verified APK contains no removed native TUN libraries or Hev class"
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
