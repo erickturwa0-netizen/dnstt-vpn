@@ -92,10 +92,7 @@ class MainActivity : FlutterActivity() {
                     "get_public_ip" -> {
                         engineScope.launch {
                             try {
-                                val connection = java.net.URL("https://api.ipify.org").openConnection()
-                                connection.connectTimeout = 5000
-                                connection.readTimeout = 5000
-                                val ip = connection.getInputStream().bufferedReader().use { it.readText().trim() }
+                                val ip = fetchPublicIpThroughSocks()
                                 withContext(Dispatchers.Main) { result.success(ip) }
                             } catch (t: Throwable) {
                                 withContext(Dispatchers.Main) { result.success("") }
@@ -120,6 +117,53 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+
+    private fun fetchPublicIpThroughSocks(): String {
+        return java.net.Socket().use { socket ->
+            socket.connect(java.net.InetSocketAddress("127.0.0.1", 1080), 5000)
+            socket.soTimeout = 7000
+            val input = socket.getInputStream()
+            val output = socket.getOutputStream()
+            output.write(byteArrayOf(0x05, 0x01, 0x00))
+            output.flush()
+            val greeting = ByteArray(2)
+            if (input.read(greeting) != 2 || greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
+                throw java.io.IOException("SOCKS5 IP probe greeting failed")
+            }
+            val host = "api.ipify.org".toByteArray(Charsets.US_ASCII)
+            output.write(byteArrayOf(0x05, 0x01, 0x00, 0x03, host.size.toByte()) + host + byteArrayOf(0x00, 0x50))
+            output.flush()
+            val reply = ByteArray(4)
+            if (input.read(reply) != 4 || reply[1] != 0x00.toByte()) {
+                throw java.io.IOException("SOCKS5 IP probe CONNECT failed")
+            }
+            val addressLength = when (reply[3].toInt() and 0xFF) {
+                0x01 -> 4
+                0x04 -> 16
+                0x03 -> {
+                    val n = input.read()
+                    if (n < 0) throw java.io.IOException("SOCKS5 IP probe domain reply missing")
+                    n
+                }
+                else -> throw java.io.IOException("SOCKS5 IP probe address type invalid")
+            }
+            val skip = addressLength + 2
+            var remaining = skip
+            while (remaining > 0) {
+                val n = input.skip(remaining.toLong()).toInt()
+                if (n <= 0) {
+                    if (input.read() < 0) throw java.io.IOException("SOCKS5 IP probe reply truncated")
+                    remaining--
+                } else remaining -= n
+            }
+            output.write("GET / HTTP/1.1\\r\\nHost: api.ipify.org\\r\\nConnection: close\\r\\n\\r\\n".toByteArray(Charsets.US_ASCII))
+            output.flush()
+            val response = input.bufferedReader(Charsets.US_ASCII).readText()
+            val body = response.substringAfter("\\r\\n\\r\\n", "").trim()
+            if (body.matches(Regex("[0-9]{1,3}(\\\\.[0-9]{1,3}){3}"))) body else ""
+        }
     }
 
     private fun postEvent(event: String) { Handler(Looper.getMainLooper()).post { eventSink?.success(event) } }
