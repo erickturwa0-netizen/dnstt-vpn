@@ -222,7 +222,7 @@ class MainActivity : FlutterActivity() {
                 )
                 dnsttClient = client
                 dnsttStarted = true
-                val ssh = SshTunnelClient(dnsttHost, dnsttPort, socksHost, socksPort)
+                val ssh = SshTunnelClient(dnsttHost, dnsttPort, socksHost, socksPort) { message -> postEvent("log:$message") }
                 sshClient = ssh
                 if (!ssh.connect(username = sshUser, password = sshPass)) {
                     throw IllegalStateException(ssh.lastError ?: "SSH login failed")
