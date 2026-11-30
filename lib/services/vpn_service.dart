@@ -43,6 +43,23 @@ class VpnService {
     }
   }
 
+  Future<Map<String, int>?> getStats() async {
+    try {
+      final result = await _method.invokeMapMethod<String, dynamic>('get_stats');
+      if (result == null) return null;
+      int read(String key) => (result[key] as num?)?.toInt() ?? 0;
+      return {
+        'tx_packets': read('tx_packets'),
+        'tx_bytes': read('tx_bytes'),
+        'rx_packets': read('rx_packets'),
+        'rx_bytes': read('rx_bytes'),
+      };
+    } on PlatformException catch (e) {
+      debugPrint('VPN stats read failed: ${e.message}');
+      return null;
+    }
+  }
+
   Future<void> stop() async {
     try {
       await _method.invokeMethod('stop');
