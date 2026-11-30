@@ -42,7 +42,7 @@ class UdpConnection(
         lastActivityMs = System.currentTimeMillis()
         socksUdp.send(destinationIp, destinationPort, payload)
         if (loggedFirstPacket.compareAndSet(false, true)) {
-            val message = "UDP forwarded: §{destinationIp.hostAddress}:$destinationPort -> SOCKS5"
+            val message = "UDP forwarded: ${destinationIp.hostAddress}:$destinationPort -> SOCKS5"
             Log.i(TAG, message)
             try { onLog?.invoke(message) } catch (_: Exception) {}
         }
@@ -82,7 +82,7 @@ class UdpConnection(
             }
             try { onPacketSent?.invoke(packet.size) } catch (_: Exception) {}
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to write UDP response to TUN: §{e.message}", e)
+            Log.e(TAG, "Failed to write UDP response to TUN: ${e.message}", e)
         }
     }
 

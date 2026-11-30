@@ -65,7 +65,7 @@ class Socks5UdpClient(
             val response = readExact(input, 4)
                 ?: throw IOException("SOCKS5 UDP ASSOCIATE response timed out")
             if (response[0] != 0x05.toByte() || response[1] != 0x00.toByte()) {
-                throw IOException("SOCKS5 UDP ASSOCIATE rejected: §{response[1].toInt() and 0xFF}")
+                throw IOException("SOCKS5 UDP ASSOCIATE rejected: ${response[1].toInt() and 0xFF}")
             }
             if (response[2] != 0.toByte()) throw IOException("Invalid SOCKS5 UDP reserved field")
 
@@ -108,10 +108,10 @@ class Socks5UdpClient(
                 isDaemon = true
                 start()
             }
-            Log.i(TAG, "RFC 1928 UDP ASSOCIATE ready at §{relayAddress?.hostAddress}:$relayPort")
+            Log.i(TAG, "RFC 1928 UDP ASSOCIATE ready at ${relayAddress?.hostAddress}:$relayPort")
             true
         } catch (e: Exception) {
-            Log.e(TAG, "SOCKS5 UDP ASSOCIATE failed: §{e.message}", e)
+            Log.e(TAG, "SOCKS5 UDP ASSOCIATE failed: ${e.message}", e)
             disconnect()
             false
         }
@@ -157,13 +157,13 @@ class Socks5UdpClient(
                 try {
                     onDatagram(payload)
                 } catch (e: Exception) {
-                    Log.e(TAG, "UDP response callback failed: §{e.message}", e)
+                    Log.e(TAG, "UDP response callback failed: ${e.message}", e)
                 }
             } catch (e: SocketException) {
-                if (running.get()) Log.e(TAG, "UDP relay socket error: §{e.message}", e)
+                if (running.get()) Log.e(TAG, "UDP relay socket error: ${e.message}", e)
                 break
             } catch (e: Exception) {
-                if (running.get()) Log.e(TAG, "UDP receive failed: §{e.message}", e)
+                if (running.get()) Log.e(TAG, "UDP receive failed: ${e.message}", e)
             }
         }
     }

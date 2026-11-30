@@ -813,15 +813,15 @@ class DnsttVpnService : VpnService() {
         }
 
         val connectionId =
-            "§{ipHeader.sourceIp.hostAddress}:§{udpHeader.sourcePort}-" +
-                "§{ipHeader.destinationIp.hostAddress}:§{udpHeader.destinationPort}"
+            "${ipHeader.sourceIp.hostAddress}:${udpHeader.sourcePort}-" +
+                "${ipHeader.destinationIp.hostAddress}:${udpHeader.destinationPort}"
 
         val active = udpConnections[connectionId]
         if (active != null) {
             try {
                 active.send(udpHeader.payload)
             } catch (e: Exception) {
-                Log.w(TAG, "UDP flow send failed for $connectionId: §{e.message}")
+                Log.w(TAG, "UDP flow send failed for $connectionId: ${e.message}")
                 udpConnections.remove(connectionId, active)
                 active.close()
             }
@@ -880,8 +880,8 @@ class DnsttVpnService : VpnService() {
                         }
                     }
                 } catch (e: Exception) {
-                    Log.e(TAG, "UDP forwarding setup failed for $connectionId: §{e.message}", e)
-                    try { stateCallback?.invoke("log:UDP forwarding failed: §{e.message}") } catch (_: Throwable) {}
+                    Log.e(TAG, "UDP forwarding setup failed for $connectionId: ${e.message}", e)
+                    try { stateCallback?.invoke("log:UDP forwarding failed: ${e.message}") } catch (_: Throwable) {}
                     connection?.let {
                         udpConnections.remove(connectionId, it)
                         it.close()
@@ -894,7 +894,7 @@ class DnsttVpnService : VpnService() {
         } catch (e: Exception) {
             pendingUdpPackets.remove(connectionId)
             pendingUdpConnections.remove(connectionId)
-            Log.e(TAG, "Could not schedule UDP forwarding for $connectionId: §{e.message}", e)
+            Log.e(TAG, "Could not schedule UDP forwarding for $connectionId: ${e.message}", e)
         }
     }
 

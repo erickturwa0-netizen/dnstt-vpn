@@ -526,7 +526,7 @@ class SshTunnelClient(
                         ?: continue
                     clientUdpEndpoint.set(InetSocketAddress(packet.address, packet.port))
 
-                    val key = "§{target.host}:§{target.port}"
+                    val key = "${target.host}:${target.port}"
                     val flow = try {
                         udpFlows.computeIfAbsent(key) {
                             SshUdpFlow(target.host, target.port) { response ->
@@ -537,7 +537,7 @@ class SshTunnelClient(
                                         relaySocket.send(DatagramPacket(frame, frame.size, clientEndpoint))
                                     } catch (e: Exception) {
                                         if (associationRunning.get()) {
-                                            Log.w(TAG, "Could not return UDP response to SOCKS client: §{e.message}")
+                                            Log.w(TAG, "Could not return UDP response to SOCKS client: ${e.message}")
                                         }
                                     }
                                 }
@@ -545,8 +545,8 @@ class SshTunnelClient(
                         }
                     } catch (e: Exception) {
                         emitAuthLog(
-                            "UDP relay failed for §{target.host}:§{target.port}: " +
-                                "§{e.message ?: e.javaClass.simpleName}; server needs Python 3 and SSH exec access"
+                            "UDP relay failed for ${target.host}:${target.port}: " +
+                                "${e.message ?: e.javaClass.simpleName}; server needs Python 3 and SSH exec access"
                         )
                         continue
                     }
@@ -554,18 +554,18 @@ class SshTunnelClient(
                     try {
                         flow.send(target.payload)
                     } catch (e: Exception) {
-                        emitAuthLog("UDP send failed for §{target.host}:§{target.port}: §{e.message}")
+                        emitAuthLog("UDP send failed for ${target.host}:${target.port}: ${e.message}")
                         udpFlows.remove(key, flow)
                         flow.close()
                     }
                 } catch (e: SocketException) {
                     if (associationRunning.get()) {
-                        Log.e(TAG, "SOCKS5 UDP relay socket error: §{e.message}", e)
+                        Log.e(TAG, "SOCKS5 UDP relay socket error: ${e.message}", e)
                     }
                     break
                 } catch (e: Exception) {
                     if (associationRunning.get()) {
-                        Log.e(TAG, "SOCKS5 UDP receive error: §{e.message}", e)
+                        Log.e(TAG, "SOCKS5 UDP receive error: ${e.message}", e)
                     }
                 }
             }
