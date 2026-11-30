@@ -71,7 +71,6 @@ jobs:
           HEV_KOTLIN="android/app/src/main/kotlin/com/dnstt/vpn/HevTun2Socks.kt"
           test -s "$HEV_KOTLIN" || { echo "::error::HevTun2Socks.kt missing after Android scaffold restore"; exit 1; }
           grep -q "class HevTun2Socks" "$HEV_KOTLIN" || { echo "::error::HevTun2Socks class declaration missing"; exit 1; }
-          grep -q 'LOCAL_MODULE := hev-socks5-tunnel' android/app/src/main/cpp/hev-socks5-tunnel-src/Android.mk || { echo "::error::Hev native source checkout is missing"; exit 1; }
           grep -q 'LOCAL_MODULE := hev-tunnel-jni' android/app/src/main/cpp/Android.mk || { echo "::error::Hev JNI module is not configured"; exit 1; }
           echo "Verified Hev Kotlin source and NDK modules are present"
           rm -rf test
@@ -154,6 +153,12 @@ jobs:
           git clone https://github.com/heiher/hev-socks5-tunnel.git android/app/src/main/cpp/hev-socks5-tunnel-src
           git -C android/app/src/main/cpp/hev-socks5-tunnel-src checkout 2d5b09931813c91e79df08682c388b295fd6a5e4
           git -C android/app/src/main/cpp/hev-socks5-tunnel-src submodule update --init --recursive
+      - name: Verify Hev native source modules
+        run: |
+          set -e
+          grep -q 'LOCAL_MODULE := hev-socks5-tunnel' android/app/src/main/cpp/hev-socks5-tunnel-src/Android.mk
+          grep -q 'LOCAL_MODULE := hev-tunnel-jni' android/app/src/main/cpp/Android.mk
+          echo "Verified Hev native source modules"
 
       - name: pub get
         run: flutter pub get
