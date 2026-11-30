@@ -73,6 +73,9 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "get_hardware_id" -> {
+                        result.success(android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "unavailable")
+                    }
                     "prepare" -> {
                         val permissionIntent = VpnService.prepare(this)
                         if (permissionIntent == null) result.success(true)
