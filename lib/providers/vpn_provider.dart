@@ -188,6 +188,7 @@ class VpnProvider extends ChangeNotifier {
     _statsTimer?.cancel();
     _status = VpnStatus.disconnected;
     _connectedServer = null;
+    _currentIp = '—';
     _stage = '';
     _stopStats();
     _addLog('VPN DISCONNECTED');
