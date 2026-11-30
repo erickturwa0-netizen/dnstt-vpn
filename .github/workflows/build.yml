@@ -195,7 +195,12 @@ jobs:
               echo "HevTun2Socks found in $DEX_ENTRY"
               break
             fi
-          done < <(printf '%s\n' "$APK_ENTRIES" | grep -E '^classes([0-9]+)?[.]dex
+          done < <(printf '%s\\n' "$APK_ENTRIES" | grep '^classes')
+          if [ "$FOUND_HEV_CLASS" -ne 1 ]; then
+            echo "::error::HevTun2Socks class is missing from the APK DEX files"
+            exit 1
+          fi
+          echo "Verified HevTun2Socks Kotlin class and both ARM64 native libraries inside APK"
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
