@@ -90,6 +90,7 @@ class VpnProvider extends ChangeNotifier {
           _connectedAt = DateTime.now();
           _lastError = null;
           _startStats();
+          _refreshPublicIp();
           final name = _connectedServer?.name ?? 'VPN';
           NotificationService.showConnected(name);
           NotificationService.showConnectedSuccess(name);
@@ -192,6 +193,14 @@ class VpnProvider extends ChangeNotifier {
     _addLog('VPN DISCONNECTED');
     await NotificationService.showDisconnected();
     notifyListeners();
+  }
+
+  Future<void> _refreshPublicIp() async {
+    final ip = await _vpnService.getPublicIp();
+    if (ip.isNotEmpty && _status == VpnStatus.connected) {
+      _currentIp = ip;
+      notifyListeners();
+    }
   }
 
   void _startStats() {
