@@ -128,15 +128,17 @@ class MainActivity : FlutterActivity() {
             val output = socket.getOutputStream()
             output.write(byteArrayOf(0x05, 0x01, 0x00))
             output.flush()
-            val greeting = ByteArray(2)
-            if (input.read(greeting) != 2 || greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
+            val greeting = readExactBytes(input, 2)
+                ?: throw java.io.IOException("SOCKS5 IP probe greeting truncated")
+            if (greeting.size != 2 || greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
                 throw java.io.IOException("SOCKS5 IP probe greeting failed")
             }
             val host = "api.ipify.org".toByteArray(Charsets.US_ASCII)
             output.write(byteArrayOf(0x05, 0x01, 0x00, 0x03, host.size.toByte()) + host + byteArrayOf(0x00, 0x50))
             output.flush()
-            val reply = ByteArray(4)
-            if (input.read(reply) != 4 || reply[1] != 0x00.toByte()) {
+            val reply = readExactBytes(input, 4)
+                ?: throw java.io.IOException("SOCKS5 IP probe CONNECT reply truncated")
+            if (reply.size != 4 || reply[1] != 0x00.toByte()) {
                 throw java.io.IOException("SOCKS5 IP probe CONNECT failed")
             }
             val addressLength = when (reply[3].toInt() and 0xFF) {
@@ -158,11 +160,11 @@ class MainActivity : FlutterActivity() {
                     remaining--
                 } else remaining -= n
             }
-            output.write("GET / HTTP/1.1\\r\\nHost: api.ipify.org\\r\\nConnection: close\\r\\n\\r\\n".toByteArray(Charsets.US_ASCII))
+            output.write("GET / HTTP/1.1\r\nHost: api.ipify.org\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
             output.flush()
             val response = input.bufferedReader(Charsets.US_ASCII).readText()
-            val body = response.substringAfter("\\r\\n\\r\\n", "").trim()
-            if (body.matches(Regex("[0-9]{1,3}(\\\\.[0-9]{1,3}){3}"))) body else ""
+            val body = response.substringAfter("\r\n\r\n", "").trim()
+            if (body.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))) body else ""
         }
     }
 
