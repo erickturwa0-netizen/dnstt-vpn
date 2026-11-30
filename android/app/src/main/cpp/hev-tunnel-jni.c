@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,7 +16,7 @@
 static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t tunnel_thread;
 static int thread_created = 0;
-static volatile int tunnel_running = 0;
+static atomic_int tunnel_running;
 static char *config_content = NULL;
 static int tun_fd_global = -1;
 
@@ -28,7 +29,7 @@ static void *tunnel_thread_main(void *unused) {
         tun_fd_global
     );
     LOGI("tun2socks worker exited with result=%d", result);
-    tunnel_running = 0;
+    atomic_store_explicit(&tunnel_running, 0, memory_order_release);
     return NULL;
 }
 
@@ -41,13 +42,15 @@ Java_com_dnstt_vpn_HevTun2Socks_nativeStart(
 
     if (thread_created) {
         LOGW("Previous tun2socks worker still has a thread handle; stopping it first");
-        hev_socks5_tunnel_quit();
+        if (atomic_load_explicit(&tunnel_running, memory_order_acquire)) {
+            hev_socks5_tunnel_quit();
+        }
         pthread_t old_thread = tunnel_thread;
         pthread_mutex_unlock(&state_mutex);
         pthread_join(old_thread, NULL);
         pthread_mutex_lock(&state_mutex);
         thread_created = 0;
-        tunnel_running = 0;
+        atomic_store_explicit(&tunnel_running, 0, memory_order_release);
         free(config_content);
         config_content = NULL;
     }
@@ -68,7 +71,7 @@ Java_com_dnstt_vpn_HevTun2Socks_nativeStart(
     }
 
     tun_fd_global = tun_fd;
-    tunnel_running = 1;
+    atomic_store_explicit(&tunnel_running, 1, memory_order_release);
     int result = pthread_create(&tunnel_thread, NULL, tunnel_thread_main, NULL);
     if (result != 0) {
         tunnel_running = 0;
@@ -99,7 +102,9 @@ Java_com_dnstt_vpn_HevTun2Socks_nativeStop(
     }
 
     pthread_t old_thread = tunnel_thread;
-    hev_socks5_tunnel_quit();
+    if (atomic_load_explicit(&tunnel_running, memory_order_acquire)) {
+        hev_socks5_tunnel_quit();
+    }
     pthread_mutex_unlock(&state_mutex);
 
     pthread_join(old_thread, NULL);
@@ -120,7 +125,7 @@ Java_com_dnstt_vpn_HevTun2Socks_nativeIsRunning(
 ) {
     (void) env;
     (void) thiz;
-    return tunnel_running ? JNI_TRUE : JNI_FALSE;
+    return atomic_load_explicit(&tunnel_running, memory_order_acquire) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jlongArray JNICALL
@@ -129,7 +134,7 @@ Java_com_dnstt_vpn_HevTun2Socks_nativeGetStats(
 ) {
     (void) thiz;
     size_t tx_packets = 0, tx_bytes = 0, rx_packets = 0, rx_bytes = 0;
-    if (tunnel_running) {
+    if (atomic_load_explicit(&tunnel_running, memory_order_acquire)) {
         hev_socks5_tunnel_stats(&tx_packets, &tx_bytes, &rx_packets, &rx_bytes);
     }
 
