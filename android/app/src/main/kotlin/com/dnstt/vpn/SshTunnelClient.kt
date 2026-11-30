@@ -6,15 +6,23 @@ import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
 import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.ChannelDirectTCPIP
+import com.jcraft.jsch.ChannelExec
 import kotlinx.coroutines.*
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.util.Properties
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * SSH Tunnel Client that creates a local SOCKS5 proxy through SSH dynamic port forwarding.
@@ -36,6 +44,7 @@ class SshTunnelClient(
     companion object {
         private const val TAG = "SshTunnelClient"
         private const val TUNNEL_CONNECT_TIMEOUT_MS = 60_000
+        private const val UDP_RELAY_IDLE_TIMEOUT_MS = 90_000L
         private const val KEX_ORDER =
             "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256"
 
@@ -328,7 +337,7 @@ class SshTunnelClient(
                 return@withContext
             }
             val command = requestHeader[1].toInt() and 0xFF
-            if (command != 0x01 && command != 0x05) {
+            if (command != 0x01 && command != 0x03 && command != 0x05) {
                 Log.w(TAG, "Unsupported SOCKS5 command: $command")
                 sendSocksError(output, 0x07)
                 clientSocket.close()
@@ -368,6 +377,13 @@ class SshTunnelClient(
                     clientSocket.close()
                     return@withContext
                 }
+            }
+
+            if (command == 0x03) {
+                Log.i(TAG, "SOCKS5 UDP ASSOCIATE requested by " + clientSocket.inetAddress.hostAddress)
+                handleSocksUdpAssociate(clientSocket, input, output)
+                clientSocket.close()
+                return@withContext
             }
 
             if (command == 0x05) {
@@ -457,6 +473,364 @@ class SshTunnelClient(
         } catch (e: Exception) {
             Log.e(TAG, "SOCKS client error: ${e.message}")
             try { clientSocket.close() } catch (_: Exception) {}
+        }
+    }
+
+
+    private data class SocksUdpTarget(
+        val host: String,
+        val port: Int,
+        val payload: ByteArray
+    )
+
+    /**
+     * RFC 1928 UDP ASSOCIATE endpoint. UDP datagrams are received on a local
+     * UDP relay socket; each destination gets a persistent SSH exec channel
+     * running a small Python 3 UDP socket relay on the SSH server.
+     */
+    private fun handleSocksUdpAssociate(
+        clientSocket: Socket,
+        input: InputStream,
+        output: java.io.OutputStream
+    ) {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        val relaySocket = DatagramSocket(null)
+        relaySocket.reuseAddress = true
+        relaySocket.bind(InetSocketAddress(loopback, 0))
+        val boundPort = relaySocket.localPort
+
+        output.write(byteArrayOf(
+            0x05, 0x00, 0x00, 0x01,
+            127.toByte(), 0, 0, 1,
+            ((boundPort shr 8) and 0xFF).toByte(),
+            (boundPort and 0xFF).toByte()
+        ))
+        output.flush()
+
+        val associationRunning = AtomicBoolean(true)
+        val clientUdpEndpoint = AtomicReference<InetSocketAddress?>(null)
+        val udpFlows = ConcurrentHashMap<String, SshUdpFlow>()
+
+        val receiver = Thread({
+            val buffer = ByteArray(65535)
+            while (associationRunning.get()) {
+                try {
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    relaySocket.receive(packet)
+                    if (packet.address != clientSocket.inetAddress) {
+                        Log.w(TAG, "Ignoring SOCKS5 UDP datagram from an unexpected address")
+                        continue
+                    }
+
+                    val target = parseSocksUdpRequest(packet.data, packet.offset, packet.length)
+                        ?: continue
+                    clientUdpEndpoint.set(InetSocketAddress(packet.address, packet.port))
+
+                    val key = "§{target.host}:§{target.port}"
+                    val flow = try {
+                        udpFlows.computeIfAbsent(key) {
+                            SshUdpFlow(target.host, target.port) { response ->
+                                val clientEndpoint = clientUdpEndpoint.get()
+                                if (clientEndpoint != null && associationRunning.get()) {
+                                    val frame = buildSocksUdpResponse(target.host, target.port, response)
+                                    try {
+                                        relaySocket.send(DatagramPacket(frame, frame.size, clientEndpoint))
+                                    } catch (e: Exception) {
+                                        if (associationRunning.get()) {
+                                            Log.w(TAG, "Could not return UDP response to SOCKS client: §{e.message}")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        emitAuthLog(
+                            "UDP relay failed for §{target.host}:§{target.port}: " +
+                                "§{e.message ?: e.javaClass.simpleName}; server needs Python 3 and SSH exec access"
+                        )
+                        continue
+                    }
+
+                    try {
+                        flow.send(target.payload)
+                    } catch (e: Exception) {
+                        emitAuthLog("UDP send failed for §{target.host}:§{target.port}: §{e.message}")
+                        udpFlows.remove(key, flow)
+                        flow.close()
+                    }
+                } catch (e: SocketException) {
+                    if (associationRunning.get()) {
+                        Log.e(TAG, "SOCKS5 UDP relay socket error: §{e.message}", e)
+                    }
+                    break
+                } catch (e: Exception) {
+                    if (associationRunning.get()) {
+                        Log.e(TAG, "SOCKS5 UDP receive error: §{e.message}", e)
+                    }
+                }
+            }
+        }, "SshTunnel-UDP-Relay").apply {
+            isDaemon = true
+            start()
+        }
+
+        clientSocket.soTimeout = 1000
+        var lastCleanup = System.currentTimeMillis()
+        try {
+            // RFC 1928 keeps the TCP control socket open for the UDP association.
+            while (isRunning.get() && session?.isConnected == true && !clientSocket.isClosed) {
+                try {
+                    val unexpected = input.read()
+                    if (unexpected < 0) break
+                    Log.w(TAG, "Unexpected bytes on SOCKS5 UDP control connection")
+                    break
+                } catch (_: SocketTimeoutException) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastCleanup >= 10_000) {
+                        lastCleanup = now
+                        val expired = udpFlows.entries
+                            .filter { now - it.value.lastActivityMs > UDP_RELAY_IDLE_TIMEOUT_MS }
+                        for (entry in expired) {
+                            if (udpFlows.remove(entry.key, entry.value)) {
+                                entry.value.close()
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            associationRunning.set(false)
+            try { relaySocket.close() } catch (_: Exception) {}
+            udpFlows.values.forEach { it.close() }
+            udpFlows.clear()
+            try { receiver.join(500) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        Log.i(TAG, "SOCKS5 UDP ASSOCIATE closed; relay sessions released")
+    }
+
+    private fun parseSocksUdpRequest(
+        data: ByteArray,
+        offset: Int,
+        length: Int
+    ): SocksUdpTarget? {
+        val end = offset + length
+        if (length < 10 || end > data.size) return null
+        if (data[offset] != 0.toByte() || data[offset + 1] != 0.toByte()) return null
+        if (data[offset + 2] != 0.toByte()) {
+            Log.w(TAG, "SOCKS5 UDP FRAG is non-zero; fragmented SOCKS datagram ignored")
+            return null
+        }
+
+        var cursor = offset + 4
+        val host = when (data[offset + 3].toInt() and 0xFF) {
+            0x01 -> {
+                if (cursor + 4 > end) return null
+                val value = InetAddress.getByAddress(data.copyOfRange(cursor, cursor + 4)).hostAddress
+                cursor += 4
+                value
+            }
+            0x03 -> {
+                if (cursor >= end) return null
+                val size = data[cursor].toInt() and 0xFF
+                cursor++
+                if (size == 0 || cursor + size > end) return null
+                val value = String(data, cursor, size, Charsets.UTF_8)
+                cursor += size
+                value
+            }
+            0x04 -> {
+                if (cursor + 16 > end) return null
+                val value = InetAddress.getByAddress(data.copyOfRange(cursor, cursor + 16)).hostAddress
+                cursor += 16
+                value
+            }
+            else -> return null
+        }
+
+        if (cursor + 2 > end) return null
+        val port = ((data[cursor].toInt() and 0xFF) shl 8) or
+            (data[cursor + 1].toInt() and 0xFF)
+        cursor += 2
+        if (port !in 1..65535) return null
+        return SocksUdpTarget(host, port, data.copyOfRange(cursor, end))
+    }
+
+    private fun buildSocksUdpResponse(host: String, port: Int, payload: ByteArray): ByteArray {
+        val frame = ByteArrayOutputStream(22 + payload.size)
+        frame.write(0)
+        frame.write(0)
+        frame.write(0)
+
+        val address = try {
+            if (host.contains(":") || host.matches(Regex("[0-9.]+"))) {
+                InetAddress.getByName(host)
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        if (address != null && address.address.size == 4) {
+            frame.write(0x01)
+            frame.write(address.address)
+        } else if (address != null && address.address.size == 16) {
+            frame.write(0x04)
+            frame.write(address.address)
+        } else {
+            val name = host.toByteArray(Charsets.UTF_8)
+            if (name.isEmpty() || name.size > 255) throw IOException("Invalid UDP response domain")
+            frame.write(0x03)
+            frame.write(name.size)
+            frame.write(name)
+        }
+
+        frame.write((port shr 8) and 0xFF)
+        frame.write(port and 0xFF)
+        frame.write(payload)
+        return frame.toByteArray()
+    }
+
+    /**
+     * One persistent UDP socket on the SSH server, transported over a full
+     * duplex SSH exec channel. Two-byte length framing preserves datagram
+     * boundaries while allowing arbitrary UDP ports and payloads.
+     */
+    private inner class SshUdpFlow(
+        host: String,
+        port: Int,
+        private val onDatagram: (ByteArray) -> Unit
+    ) {
+        private val channel: ChannelExec
+        private val channelInput: InputStream
+        private val channelOutput: java.io.OutputStream
+        private val writeLock = Any()
+
+        @Volatile
+        var lastActivityMs: Long = System.currentTimeMillis()
+            private set
+
+        init {
+            val activeSession = session
+                ?: throw IOException("SSH session is unavailable for UDP forwarding")
+            if (!activeSession.isConnected) throw IOException("SSH session is not connected")
+
+            val script = """
+import base64
+import socket
+import struct
+import sys
+import threading
+
+host = base64.b64decode(sys.argv[1]).decode("utf-8")
+port = int(sys.argv[2])
+info = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)[0]
+sock = socket.socket(info[0], socket.SOCK_DGRAM)
+sock.connect(info[4])
+write_lock = threading.Lock()
+
+def read_exact(stream, size):
+    parts = []
+    remaining = size
+    while remaining:
+        part = stream.read(remaining)
+        if not part:
+            return None
+        parts.append(part)
+        remaining -= len(part)
+    return b"".join(parts)
+
+def receive_loop():
+    while True:
+        data = sock.recv(65535)
+        with write_lock:
+            sys.stdout.buffer.write(struct.pack("!H", len(data)) + data)
+            sys.stdout.buffer.flush()
+
+threading.Thread(target=receive_loop, daemon=True).start()
+while True:
+    header = read_exact(sys.stdin.buffer, 2)
+    if header is None:
+        break
+    size = struct.unpack("!H", header)[0]
+    payload = read_exact(sys.stdin.buffer, size)
+    if payload is None:
+        break
+    sock.send(payload)
+sock.close()
+""".trimIndent()
+
+            val scriptHex = script.toByteArray(Charsets.UTF_8)
+                .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+            val hostBase64 = android.util.Base64.encodeToString(
+                host.toByteArray(Charsets.UTF_8),
+                android.util.Base64.NO_WRAP
+            )
+            val command = "python3 -u -c \"exec(bytes.fromhex('$scriptHex').decode())\" '$hostBase64' $port"
+
+            val execChannel = activeSession.openChannel("exec") as? ChannelExec
+                ?: throw IOException("Could not open SSH exec channel for UDP")
+            execChannel.setCommand(command)
+            channelInput = execChannel.inputStream
+            channelOutput = execChannel.outputStream
+            channel = execChannel
+            execChannel.connect(10_000)
+            Thread.sleep(100)
+            if (execChannel.isClosed) {
+                val status = try { execChannel.exitStatus } catch (_: Exception) { -1 }
+                throw IOException(
+                    "Remote UDP relay exited (status $status); install Python 3 and allow SSH exec commands"
+                )
+            }
+
+            Thread({
+                readLoop()
+            }, "SshUdpFlow-$port").apply {
+                isDaemon = true
+                start()
+            }
+            emitAuthLog("UDP relay channel ready: $host:$port")
+        }
+
+        fun send(payload: ByteArray) {
+            if (payload.size > 65507) throw IOException("UDP payload is too large")
+            if (channel.isClosed) throw IOException("Remote UDP relay channel is closed")
+            val header = byteArrayOf(
+                ((payload.size shr 8) and 0xFF).toByte(),
+                (payload.size and 0xFF).toByte()
+            )
+            synchronized(writeLock) {
+                channelOutput.write(header)
+                channelOutput.write(payload)
+                channelOutput.flush()
+            }
+            lastActivityMs = System.currentTimeMillis()
+        }
+
+        private fun readLoop() {
+            try {
+                while (!channel.isClosed) {
+                    val header = readExact(channelInput, 2) ?: break
+                    val size = ((header[0].toInt() and 0xFF) shl 8) or
+                        (header[1].toInt() and 0xFF)
+                    if (size > 65507) throw IOException("Invalid remote UDP response length: $size")
+                    val payload = readExact(channelInput, size)
+                        ?: throw IOException("Incomplete remote UDP response")
+                    lastActivityMs = System.currentTimeMillis()
+                    onDatagram(payload)
+                }
+                if (isRunning.get()) {
+                    emitAuthLog("UDP relay channel closed; check remote Python 3/SSH exec support")
+                }
+            } catch (e: Exception) {
+                if (isRunning.get()) emitAuthLog("UDP relay read failed: " + e.message)
+            }
+        }
+
+        fun close() {
+            try { channel.disconnect() } catch (_: Exception) {}
         }
     }
 
