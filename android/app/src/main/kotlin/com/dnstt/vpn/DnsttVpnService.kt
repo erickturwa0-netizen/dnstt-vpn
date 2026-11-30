@@ -96,6 +96,8 @@ class DnsttVpnService : VpnService() {
 
     // Thread pool for async SYN processing (slipstream SOCKS5 handshake goes through tunnel)
     private var synExecutor = Executors.newFixedThreadPool(2)
+    // Keep UDP association setup off the TCP SYN/CONNECT worker pool.
+    private var udpExecutor = Executors.newFixedThreadPool(4)
 
     // Semaphore to limit concurrent SOCKS5 handshakes through the tunnel
     // DNS tunnels have very limited bandwidth - too many concurrent handshakes will stall the tunnel
@@ -420,6 +422,8 @@ class DnsttVpnService : VpnService() {
         udpConnections.clear()
         pendingUdpConnections.clear()
         pendingUdpPackets.clear()
+        udpExecutor.shutdownNow()
+        udpExecutor = Executors.newFixedThreadPool(4)
 
         val previousInterface = vpnInterface
         vpnInterface = null
@@ -842,7 +846,7 @@ class DnsttVpnService : VpnService() {
         if (!pendingUdpConnections.add(connectionId)) return
 
         try {
-            synExecutor.submit {
+            udpExecutor.submit {
                 var connection: UdpConnection? = null
                 try {
                     val createdConnection = UdpConnection(
@@ -916,6 +920,8 @@ class DnsttVpnService : VpnService() {
         pendingConnections.clear()
         synExecutor.shutdownNow()
         synExecutor = Executors.newFixedThreadPool(2)
+        udpExecutor.shutdownNow()
+        udpExecutor = Executors.newFixedThreadPool(4)
 
         tcpConnections.values.forEach { it.close() }
         tcpConnections.clear()
