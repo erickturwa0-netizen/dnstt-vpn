@@ -23,6 +23,8 @@ import (
 	"www.bamsoftware.com/git/dnstt.git/turbotunnel"
 )
 
+var dnsQuerySlots = make(chan struct{}, 16)
+
 const (
 	// smux streams will be closed after this much time without receiving data.
 	idleTimeout = 2 * time.Minute
@@ -63,6 +65,9 @@ type DnsttClient struct {
 	tunFd         int
 	protectSocket ProtectSocketFunc
 	shareProxy    bool // If true, bind to 0.0.0.0 instead of 127.0.0.1
+	authoritativeMode bool
+	autoTune bool
+	querySize int // 0 means Full; otherwise percentage of the calculated DNS capacity
 }
 
 // NewClient creates a new dnstt client
@@ -79,6 +84,31 @@ func NewClient(dnsServer, tunnelDomain, pubKeyHex, listenAddr string) (*DnsttCli
 		listenAddr: listenAddr,
 		tunFd:      -1,
 	}, nil
+}
+
+// SetAuthoritativeMode enables concurrent DNS tunnel queries.
+func (c *DnsttClient) SetAuthoritativeMode(enabled bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.authoritativeMode = enabled
+}
+
+// SetAutoTune enables resolver query-size probing during Start.
+func (c *DnsttClient) SetAutoTune(enabled bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.autoTune = enabled
+}
+
+// SetQuerySize sets a percentage cap (50, 60, 80, 100); zero means Full.
+func (c *DnsttClient) SetQuerySize(percent int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if percent == 50 || percent == 60 || percent == 80 || percent == 100 {
+		c.querySize = percent
+	} else {
+		c.querySize = 0
+	}
 }
 
 // SetTunFd sets the TUN file descriptor for routing traffic
@@ -176,7 +206,20 @@ func (c *DnsttClient) Start() error {
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 
 	// Calculate MTU
-	mtu := dnsNameCapacity(domain) - 8 - 1 - numPadding - 1
+	capacity := dnsNameCapacity(domain)
+	if c.autoTune {
+		probed := probeResolverQueryCapacity(remoteAddr, domain, pconn)
+		if probed > 0 && probed < capacity {
+			capacity = probed
+			log.Printf("Auto-tune selected DNS query capacity: %d bytes", capacity)
+		} else {
+			log.Printf("Auto-tune kept calculated DNS query capacity: %d bytes", capacity)
+		}
+	}
+	if c.querySize > 0 {
+		capacity = capacity * c.querySize / 100
+	}
+	mtu := capacity - 8 - 1 - numPadding - 1
 	if mtu < 80 {
 		pconn.Close()
 		return fmt.Errorf("domain %s leaves only %d bytes for payload", domain, mtu)
@@ -184,7 +227,7 @@ func (c *DnsttClient) Start() error {
 	log.Printf("effective MTU %d", mtu)
 
 	// Wrap in DNSPacketConn
-	dnsConn := newDNSPacketConn(pconn, remoteAddr, domain)
+	dnsConn := newDNSPacketConn(pconn, remoteAddr, domain, c.authoritativeMode)
 
 	// Open KCP connection
 	kcpConn, err := kcp.NewConn2(remoteAddr, nil, 0, 0, dnsConn)
@@ -386,16 +429,18 @@ type dnsPacketConn struct {
 	clientID turbotunnel.ClientID
 	domain   dns.Name
 	pollChan chan struct{}
+	authoritative bool
 	*turbotunnel.QueuePacketConn
 }
 
-func newDNSPacketConn(transport net.PacketConn, addr net.Addr, domain dns.Name) *dnsPacketConn {
+func newDNSPacketConn(transport net.PacketConn, addr net.Addr, domain dns.Name, authoritative bool) *dnsPacketConn {
 	clientID := turbotunnel.NewClientID()
 	c := &dnsPacketConn{
 		clientID:        clientID,
 		domain:          domain,
 		pollChan:        make(chan struct{}, pollLimit),
 		QueuePacketConn: turbotunnel.NewQueuePacketConn(clientID, 0),
+		authoritative: authoritative,
 	}
 	go c.recvLoop(transport)
 	go c.sendLoop(transport, addr)
@@ -521,9 +566,35 @@ func (c *dnsPacketConn) sendLoop(transport net.PacketConn, addr net.Addr) {
 		}
 		pollTimer.Reset(pollDelay)
 
-		err := c.send(transport, p, addr)
-		if err != nil {
-			log.Printf("send: %v", err)
+		if c.authoritative {
+			// Bound parallelism to avoid flooding a resolver while allowing
+			// independent DNS queries to be in flight concurrently.
+			select {
+			case dnsQuerySlots <- struct{}{}:
+				go func(packet []byte) {
+					defer func() { <-dnsQuerySlots }()
+					if err := c.send(transport, packet, addr); err != nil {
+						log.Printf("parallel DNS send: %v", err)
+					}
+				}(append([]byte(nil), p...))
+			default:
+				log.Printf("authoritative DNS query queue saturated; packet deferred")
+				go func(packet []byte) {
+					select {
+					case dnsQuerySlots <- struct{}{}:
+						defer func() { <-dnsQuerySlots }()
+						if err := c.send(transport, packet, addr); err != nil {
+							log.Printf("parallel DNS send: %v", err)
+						}
+					case <-time.After(2 * time.Second):
+						log.Printf("authoritative DNS query dropped after backpressure")
+					}
+				}(append([]byte(nil), p...))
+			}
+		} else {
+			if err := c.send(transport, p, addr); err != nil {
+				log.Printf("send: %v", err)
+			}
 		}
 	}
 }
