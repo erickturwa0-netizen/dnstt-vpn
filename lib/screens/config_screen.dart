@@ -66,9 +66,23 @@ class ConfigScreen extends StatelessWidget {
                     if (!vpn.isConnected) servers.selectServer(s);
                   },
                   trailing: s.isCustom
-                      ? IconButton(
-                          icon: const Icon(Icons.delete, color: Colors.redAccent),
-                          onPressed: () => servers.deleteCustom(s.id!),
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: 'Edit server settings',
+                              icon: const Icon(Icons.edit, color: Colors.lightBlueAccent),
+                              onPressed: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(builder: (_) => AddConfigScreen(edit: s)),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Delete server',
+                              icon: const Icon(Icons.delete, color: Colors.redAccent),
+                              onPressed: () => servers.deleteCustom(s.id!),
+                            ),
+                          ],
                         )
                       : null,
                 );
