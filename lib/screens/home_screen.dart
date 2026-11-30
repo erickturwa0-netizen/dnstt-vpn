@@ -40,7 +40,7 @@ class _HomeScreenState extends State<HomeScreen> {
               final ok = await servers.updateServers();
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                  content: Text(ok ? 'Servers Updated - ${servers.lastUpdatedCount} server(s) found' : 'Failed to update servers, check internet'),
+                  content: Text(ok ? 'Servers Updated - ' + servers.lastUpdatedCount.toString() + ' server(s) found' : 'Failed to update servers, check internet'),
                   backgroundColor: ok ? Colors.green : Colors.red,
                 ));
               }
@@ -66,7 +66,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 padding: const EdgeInsets.all(12),
                 child: Text(vpn.lastError!, style: const TextStyle(color: Colors.redAccent)),
               ),
-
             if (vpn.logs.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -138,38 +137,90 @@ class _HomeScreenState extends State<HomeScreen> {
                     if (vpn.isConnected || vpn.isConnecting) {
                       await vpn.disconnect();
                     } else {
-                      final s = servers.selected;
-                      if (s == null) {
+                      final server = servers.selected;
+                      if (server == null) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(content: Text('Select a server first')),
                         );
                         return;
                       }
-                      await vpn.connect(s);
+                      if (server.isExpired) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Selected config has expired')),
+                        );
+                        return;
+                      }
+                      await vpn.connect(server);
                     }
                   },
                 ),
               ),
             ),
-            if (vpn.stage.isNotEmpty && vpn.isConnecting)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(vpn.stage, style: const TextStyle(color: Colors.orangeAccent)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text('AVAILABLE SERVERS',
+                      style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.5)),
+                  ),
+                  Text(servers.servers.length.toString() + ' profiles',
+                    style: const TextStyle(fontSize: 12, color: Colors.white54)),
+                ],
               ),
+            ),
             Expanded(
-              child: ListView.builder(
-                padding: const EdgeInsets.all(12),
-                itemCount: servers.servers.length,
-                itemBuilder: (_, i) {
-                  final s = servers.servers[i];
-                  return ServerCard(
-                    server: s,
-                    selected: servers.selected?.name == s.name,
-                    onTap: () {
-                      if (!vpn.isConnected && !vpn.isConnecting) servers.selectServer(s);
-                    },
-                  );
-                },
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: Theme.of(context).dividerColor),
+                ),
+                child: servers.servers.isEmpty
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.dns_outlined, size: 34, color: Colors.white38),
+                            const SizedBox(height: 8),
+                            const Text('Your server profiles will appear here',
+                              style: TextStyle(color: Colors.white60)),
+                            const SizedBox(height: 4),
+                            TextButton.icon(
+                              onPressed: servers.loading ? null : () async {
+                                final ok = await servers.updateServers();
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                                  content: Text(ok ? 'Servers updated' : 'Server update failed'),
+                                ));
+                              },
+                              icon: const Icon(Icons.cloud_download),
+                              label: const Text('UPDATE SERVERS'),
+                            ),
+                          ],
+                        ),
+                      )
+                    : ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        itemCount: servers.servers.length,
+                        itemBuilder: (_, i) {
+                          final server = servers.servers[i];
+                          return ServerCard(
+                            server: server,
+                            selected: servers.selected?.name == server.name,
+                            onTap: () {
+                              if (server.isExpired) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('This config has expired')),
+                                );
+                              } else if (!vpn.isConnected && !vpn.isConnecting) {
+                                servers.selectServer(server);
+                              }
+                            },
+                          );
+                        },
+                      ),
               ),
             ),
           ],
