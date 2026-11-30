@@ -168,6 +168,10 @@ class ServerProvider extends ChangeNotifier {
       added.add(Server(
         name: name, domain: domain, pubkey: pubkey, nameserver: ns,
         transport: item['transport'] as String? ?? 'udp',
+        dnsTransport: item['dnsTransport'] as String? ?? 'udp',
+        authoritativeMode: item['authoritativeMode'] as bool? ?? true,
+        autoTune: item['autoTune'] as bool? ?? true,
+        dnsQuerySize: item['dnsQuerySize'] as String? ?? 'Full',
         country: item['country'] as String? ?? 'XX',
         sshUser: sshUser, sshPass: sshPass, isCustom: true,
         id: '${DateTime.now().millisecondsSinceEpoch}_${added.length}',
