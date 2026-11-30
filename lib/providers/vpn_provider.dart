@@ -57,6 +57,16 @@ class VpnProvider extends ChangeNotifier {
         _addLog(event.substring(4));
         return;
       }
+      if (event.startsWith('tunnel_failed:')) {
+        _lastError = event.substring('tunnel_failed:'.length).trim();
+        if (_lastError!.isEmpty) _lastError = 'Tunnel startup failed';
+        _addLog('TUNNEL FAILED: $_lastError');
+        _status = VpnStatus.disconnected;
+        _stage = '';
+        _stopStats();
+        notifyListeners();
+        return;
+      }
       switch (event) {
         case 'dnstt_started':
           _stage = 'Connecting DNSTT...';
