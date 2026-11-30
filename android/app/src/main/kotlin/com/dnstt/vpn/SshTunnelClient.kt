@@ -524,7 +524,8 @@ class SshTunnelClient(
 
                     val target = parseSocksUdpRequest(packet.data, packet.offset, packet.length)
                         ?: continue
-                    clientUdpEndpoint.set(InetSocketAddress(packet.address, packet.port))
+                    val endpoint = InetSocketAddress(packet.address, packet.port)
+                    clientUdpEndpoint.set(endpoint)
 
                     // Keep the IPv4-only TUN from selecting AAAA results that
                     // this packet engine cannot route through an IPv6 interface.
