@@ -651,8 +651,8 @@ class DnsttVpnService : VpnService() {
             }
             val nativeStarted = try {
                 Mobile.startTun2Socks(
-                    tunFd,
-                    vpnMtu,
+                    tunFd.toLong(),
+                    vpnMtu.toLong(),
                     socksAddress,
                     socksUsername ?: "",
                     socksPassword ?: ""
