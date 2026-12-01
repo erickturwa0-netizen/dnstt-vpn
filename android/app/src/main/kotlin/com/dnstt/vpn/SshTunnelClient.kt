@@ -20,9 +20,17 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.Properties
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * SSH Tunnel Client that creates a local SOCKS5 proxy through SSH dynamic port forwarding.
@@ -45,6 +53,11 @@ class SshTunnelClient(
         private const val TAG = "SshTunnelClient"
         private const val TUNNEL_CONNECT_TIMEOUT_MS = 60_000
         private const val UDP_RELAY_IDLE_TIMEOUT_MS = 90_000L
+        private const val MAX_DATA_CHANNELS = 24
+        private const val DNS_WORKER_COUNT = 8
+        private const val DNS_QUEUE_CAPACITY = 128
+        private const val DNS_CHANNEL_CONNECT_TIMEOUT_MS = 15_000
+        private const val CHANNEL_ACQUIRE_TIMEOUT_SECONDS = 30L
         private const val KEX_ORDER =
             "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256"
 
@@ -104,6 +117,23 @@ class SshTunnelClient(
     private var socksJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var shareProxyEnabled = false
+
+    // Reserve capacity independently: browsing/data connections cannot consume
+    // the persistent DNS channel pool.
+    private val dataChannelPermits = Semaphore(MAX_DATA_CHANNELS, true)
+    private val dnsWorkerPool = SshDnsWorkerPool()
+    @Volatile
+    private var dnsRequestExecutor: ThreadPoolExecutor = newDnsRequestExecutor()
+
+    private fun newDnsRequestExecutor(): ThreadPoolExecutor = ThreadPoolExecutor(
+        DNS_WORKER_COUNT,
+        DNS_WORKER_COUNT,
+        0L,
+        TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(DNS_QUEUE_CAPACITY),
+        { task -> Thread(task, "ETUZA-DNS-Dispatch").apply { isDaemon = true } },
+        ThreadPoolExecutor.CallerRunsPolicy()
+    )
 
     private fun emitAuthLog(message: String) {
         Log.i(TAG, message)
@@ -253,7 +283,11 @@ class SshTunnelClient(
             }
 
             session = connectedSession
+            dnsWorkerPool.close()
+            dnsRequestExecutor.shutdownNow()
+            dnsRequestExecutor = newDnsRequestExecutor()
             isRunning.set(true)
+            emitAuthLog("SSH pool ready: $MAX_DATA_CHANNELS data channels + $DNS_WORKER_COUNT persistent DNS workers")
             startSocksProxy(socksPort)
             Log.i(TAG, "SSH tunnel connected; SOCKS5 proxy listening on $socksHost:$socksPort")
             true
@@ -1070,11 +1104,14 @@ sock.close()
         }
         socksServerSocket = null
 
+        // Closing the SSH transport unblocks any DNS workers waiting on a reply.
+        dnsRequestExecutor.shutdownNow()
         try {
             session?.disconnect()
         } catch (e: Exception) {
             Log.e(TAG, "Error disconnecting SSH: ${e.message}")
         }
+        dnsWorkerPool.close()
         session = null
 
         Log.i(TAG, "SSH tunnel disconnected")
