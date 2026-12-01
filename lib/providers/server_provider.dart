@@ -17,7 +17,10 @@ class ServerProvider extends ChangeNotifier {
   int _lastUpdatedCount = 0;
   int get lastUpdatedCount => _lastUpdatedCount;
 
-  List<Server> get servers => _remoteServers.where((s) => s.isActive).toList();
+  List<Server> get servers => [
+    ..._remoteServers.where((s) => s.isActive),
+    ..._customServers.where((s) => s.isActive),
+  ];
   List<Server> get customServers => List.unmodifiable(_customServers);
   Server? get selected => _selected;
   bool get loading => _loading;
@@ -158,7 +161,7 @@ class ServerProvider extends ChangeNotifier {
   }
 
   void selectServer(Server server) {
-    if (server.isCustom || server.isExpired || !_remoteServers.any((item) => item.id == server.id)) return;
+    if (server.isExpired || !servers.any((item) => item.id == server.id && item.name == server.name)) return;
     _selected = server;
     notifyListeners();
   }
