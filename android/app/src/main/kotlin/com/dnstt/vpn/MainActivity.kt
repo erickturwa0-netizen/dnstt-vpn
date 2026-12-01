@@ -40,7 +40,7 @@ class MainActivity : FlutterActivity() {
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     eventSink = events
-                    val state = if (DnsttVpnService.isRunning.get() && sshClient?.isConnected() == true) {
+                    val state = if (DnsttVpnService.isRunning.get()) {
                         "tunnel_started"
                     } else {
                         "disconnected"
