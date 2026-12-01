@@ -85,8 +85,8 @@ class MainActivity : FlutterActivity() {
                             val publicKey = android.util.Base64.decode(args["publicKey"] as? String ?: "", android.util.Base64.DEFAULT)
                             val rawKey = android.util.Base64.decode(args["key"] as? String ?: "", android.util.Base64.DEFAULT)
                             val key = java.security.KeyFactory.getInstance("RSA").generatePublic(java.security.spec.X509EncodedKeySpec(publicKey))
-                            val cipher = java.security.Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
-                            cipher.init(java.security.Cipher.ENCRYPT_MODE, key, java.security.spec.OAEPParameterSpec("SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA1, java.security.spec.PSource.PSpecified.DEFAULT))
+                            val cipher = javax.crypto.Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+                            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, key, javax.crypto.spec.OAEPParameterSpec("SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA1, javax.crypto.spec.PSource.PSpecified.DEFAULT))
                             result.success(android.util.Base64.encodeToString(cipher.doFinal(rawKey), android.util.Base64.NO_WRAP))
                         } catch (t: Throwable) { result.error("DEVICE_KEY_WRAP_FAILED", t.message, null) }
                     }
@@ -96,8 +96,8 @@ class MainActivity : FlutterActivity() {
                             val wrapped = android.util.Base64.decode(args["wrappedKey"] as? String ?: "", android.util.Base64.DEFAULT)
                             val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
                             val privateKey = keyStore.getKey(DEVICE_KEY_ALIAS, null) as java.security.PrivateKey
-                            val cipher = java.security.Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
-                            cipher.init(java.security.Cipher.DECRYPT_MODE, privateKey, java.security.spec.OAEPParameterSpec("SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA256, java.security.spec.PSource.PSpecified.DEFAULT))
+                            val cipher = javax.crypto.Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+                            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, privateKey, javax.crypto.spec.OAEPParameterSpec("SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA1, javax.crypto.spec.PSource.PSpecified.DEFAULT))
                             result.success(android.util.Base64.encodeToString(cipher.doFinal(wrapped), android.util.Base64.NO_WRAP))
                         } catch (t: Throwable) { result.error("DEVICE_KEY_UNWRAP_FAILED", t.message, null) }
                     }
