@@ -220,7 +220,7 @@ jobs:
           APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
           test -s "$APK_PATH" || { echo "::error::Release APK was not generated"; exit 1; }
 
-          echo "APK generated successfully with the Kotlin/Java TUN packet forwarder"
+          echo "APK generated successfully with the native gVisor TUN/TCP-IP forwarder"
       - name: Verify APK contains no legacy native tunnel code
         shell: bash
         run: |
@@ -257,7 +257,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
       - name: Publish permanent public GitHub Release
-        if: success()
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.0
