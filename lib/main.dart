@@ -11,33 +11,31 @@ import 'services/notification_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.light,
+    systemNavigationBarColor: Color(0xFF080D0B),
+    systemNavigationBarIconBrightness: Brightness.light,
   ));
-
   await NotificationService.initialize();
-
-  runApp(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider(create: (_) => ServerProvider()..loadServers()),
-        ChangeNotifierProvider(create: (_) => SettingsProvider()..load()),
-        ChangeNotifierProvider(create: (_) => StatsProvider()..load()),
-        ChangeNotifierProvider(create: (_) => VpnProvider()),
-      ],
-      child: const DnsttVpnApp(),
-    ),
-  );
+  runApp(MultiProvider(
+    providers: [
+      ChangeNotifierProvider(create: (_) => ServerProvider()..loadServers()),
+      ChangeNotifierProvider(create: (_) => SettingsProvider()..load()),
+      ChangeNotifierProvider(create: (_) => StatsProvider()..load()),
+      ChangeNotifierProvider(create: (_) => VpnProvider()),
+    ],
+    child: const DnsttVpnApp(),
+  ));
 }
 
 class DnsttVpnApp extends StatelessWidget {
   const DnsttVpnApp({super.key});
-
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsProvider>();
+    const green = Color(0xFF25D366);
+    const background = Color(0xFF080D0B);
     return MaterialApp(
       title: 'ETUZA TUNNEL PLUS',
       debugShowCheckedModeBanner: false,
@@ -45,24 +43,21 @@ class DnsttVpnApp extends StatelessWidget {
       theme: ThemeData(
         useMaterial3: true,
         brightness: Brightness.light,
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF00A84F), brightness: Brightness.light),
-        scaffoldBackgroundColor: const Color(0xFFF5F7FA),
-        appBarTheme: const AppBarTheme(backgroundColor: Colors.white, foregroundColor: Color(0xFF17202A), elevation: 0, centerTitle: true),
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF138A48), brightness: Brightness.light),
+        scaffoldBackgroundColor: const Color(0xFFF3F7F4),
       ),
       darkTheme: ThemeData(
         useMaterial3: true,
         brightness: Brightness.dark,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF00C853),
-          brightness: Brightness.dark,
-          primary: const Color(0xFF00C853),
-          surface: const Color(0xFF0D1117),
-        ),
-        scaffoldBackgroundColor: const Color(0xFF0D1117),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFF0D1117),
-          elevation: 0,
-          centerTitle: true,
+        colorScheme: ColorScheme.fromSeed(seedColor: green, brightness: Brightness.dark, primary: green, surface: const Color(0xFF111B16)),
+        scaffoldBackgroundColor: background,
+        cardColor: const Color(0xFF111B16),
+        dividerColor: const Color(0xFF26372D),
+        appBarTheme: const AppBarTheme(backgroundColor: background, foregroundColor: Colors.white, elevation: 0, centerTitle: false),
+        navigationBarTheme: const NavigationBarThemeData(
+          backgroundColor: Color(0xFF0D1510),
+          indicatorColor: Color(0xFF1B3B27),
+          labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
         ),
       ),
       home: const MainShell(),
