@@ -5,7 +5,7 @@ permissions:
 
 on:
   push:
-    branches: [ main, master, integrate/dnstt-xyz-engine, feature/lan-vpn-sharing ]
+    branches: [ main, master, integrate/dnstt-xyz-engine, feature/lan-vpn-sharing, perf/native-gvisor-ssh-pools ]
   pull_request:
     branches: [ main, master, integrate/dnstt-xyz-engine ]
   workflow_dispatch:
