@@ -23,7 +23,9 @@ class ServerCard extends StatelessWidget {
             : server.expiresAt == null
                 ? 'Locked config'
                 : 'Locked config • Expires ' + server.expiresAt!.toLocal().toString().substring(0, 16))
-        : server.domain + ' • ' + server.nameserver;
+        : server.isVless
+            ? server.vlessHost + ':' + server.vlessPort.toString() + ' • VLESS WS + TLS'
+            : server.domain + ' • ' + server.nameserver;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
