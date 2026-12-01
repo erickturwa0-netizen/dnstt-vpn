@@ -656,18 +656,26 @@ class SshTunnelClient(
                     val key = "${target.host}:${target.port}"
                     val flow = try {
                         udpFlows.computeIfAbsent(key) {
-                            SshUdpFlow(target.host, target.port) { response ->
-                                val clientEndpoint = clientUdpEndpoint.get()
-                                if (clientEndpoint != null && associationRunning.get()) {
-                                    val frame = buildSocksUdpResponse(target.host, target.port, response)
-                                    try {
-                                        relaySocket.send(DatagramPacket(frame, frame.size, clientEndpoint))
-                                    } catch (e: Exception) {
-                                        if (associationRunning.get()) {
-                                            Log.w(TAG, "Could not return UDP response to SOCKS client: ${e.message}")
+                            if (!dataChannelPermits.tryAcquire(10, TimeUnit.SECONDS)) {
+                                throw IOException("SSH data-channel pool is full; UDP flow could not start")
+                            }
+                            try {
+                                SshUdpFlow(target.host, target.port) { response ->
+                                    val clientEndpoint = clientUdpEndpoint.get()
+                                    if (clientEndpoint != null && associationRunning.get()) {
+                                        val frame = buildSocksUdpResponse(target.host, target.port, response)
+                                        try {
+                                            relaySocket.send(DatagramPacket(frame, frame.size, clientEndpoint))
+                                        } catch (e: Exception) {
+                                            if (associationRunning.get()) {
+                                                Log.w(TAG, "Could not return UDP response to SOCKS client: ${e.message}")
+                                            }
                                         }
                                     }
                                 }
+                            } catch (e: Throwable) {
+                                dataChannelPermits.release()
+                                throw e
                             }
                         }
                     } catch (e: Exception) {
@@ -976,8 +984,15 @@ sock.close()
             }
         }
 
+        private val permitReleased = AtomicBoolean(false)
+
         fun close() {
-            try { channel.disconnect() } catch (_: Exception) {}
+            try {
+                channel.disconnect()
+            } catch (_: Exception) {
+            } finally {
+                if (permitReleased.compareAndSet(false, true)) dataChannelPermits.release()
+            }
         }
     }
 
