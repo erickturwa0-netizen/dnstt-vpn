@@ -10,6 +10,7 @@ import '../models/server.dart';
 import '../providers/server_provider.dart';
 import '../providers/vpn_provider.dart';
 import '../utils/config_crypto.dart';
+import '../utils/hardware_id.dart';
 import '../widgets/server_card.dart';
 import 'add_config_screen.dart';
 
@@ -21,7 +22,9 @@ class ConfigScreen extends StatelessWidget {
     var expiry = now.add(const Duration(days: 7));
     var expiryTime = TimeOfDay.fromDateTime(expiry);
     var locked = true;
+    var hardwareIdLock = false;
     var error = '';
+    final hardwareIdController = TextEditingController();
     final passwordController = TextEditingController();
     final confirmController = TextEditingController();
 
@@ -101,6 +104,63 @@ class ConfigScreen extends StatelessWidget {
                     decoration: const InputDecoration(labelText: 'Confirm password'),
                   ),
                 ],
+                const Divider(height: 24),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: hardwareIdLock,
+                  title: const Text('HWID'),
+                  subtitle: const Text('Lock this exported config to one authorized phone.'),
+                  onChanged: (value) => setState(() {
+                    hardwareIdLock = value ?? false;
+                    error = '';
+                  }),
+                ),
+                if (hardwareIdLock) ...[
+                  TextField(
+                    controller: hardwareIdController,
+                    minLines: 2,
+                    maxLines: 4,
+                    decoration: InputDecoration(
+                      labelText: 'HWID',
+                      hintText: 'Paste recipient ETUZA Device Key',
+                      helperText: 'Copy the device key from the recipient phone, then paste it here.',
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        tooltip: 'Paste HWID',
+                        icon: const Icon(Icons.content_paste),
+                        onPressed: () async {
+                          final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                          if (clip?.text != null) {
+                            hardwareIdController.text = clip!.text!.trim();
+                            setState(() {});
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: () async {
+                        try {
+                          final info = await HardwareId.getCurrentInfo();
+                          await Clipboard.setData(ClipboardData(text: info.toShareText()));
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('This phone HWID copied.')),
+                          );
+                        } catch (e) {
+                          if (!context.mounted) return;
+                          setState(() => error = 'Could not read this phone HWID: $e');
+                        }
+                      },
+                      icon: const Icon(Icons.copy),
+                      label: const Text('COPY THIS PHONE HWID'),
+                    ),
+                  ),
+                ],
                 if (error.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
@@ -122,6 +182,10 @@ class ConfigScreen extends StatelessWidget {
                   setState(() => error = 'Expiry date and time must be in the future.');
                   return;
                 }
+                if (hardwareIdLock && !HardwareId.isValidShareText(hardwareIdController.text)) {
+                  setState(() => error = 'Paste the complete HWID copied from the recipient phone.');
+                  return;
+                }
                 if (locked) {
                   if (passwordController.text.trim().length < 8) {
                     setState(() => error = 'Password must contain at least 8 characters.');
@@ -136,6 +200,8 @@ class ConfigScreen extends StatelessWidget {
                   'expiresAt': expiry,
                   'locked': locked,
                   'password': locked ? passwordController.text : null,
+                  'hardwareIdLock': hardwareIdLock,
+                  'hardwareId': hardwareIdLock ? hardwareIdController.text.trim() : null,
                 });
               },
             ),
@@ -146,6 +212,7 @@ class ConfigScreen extends StatelessWidget {
 
     passwordController.dispose();
     confirmController.dispose();
+    hardwareIdController.dispose();
     return result;
   }
 
@@ -158,8 +225,8 @@ class ConfigScreen extends StatelessWidget {
         expiresAt: options['expiresAt'] as DateTime,
         locked: options['locked'] as bool,
         password: options['password'] as String?,
-        hardwareIdLock: server.hardwareIdLock,
-        hardwareId: server.hardwareId,
+        hardwareIdLock: options['hardwareIdLock'] as bool? ?? false,
+        hardwareId: options['hardwareId'] as String?,
       );
       final link = ConfigCrypto.toEtvLink(contents);
       if (!context.mounted) return;
