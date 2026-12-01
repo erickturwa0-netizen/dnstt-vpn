@@ -19,6 +19,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   late final _user = TextEditingController(text: widget.edit?.sshUser);
   late final _pass = TextEditingController(text: widget.edit?.sshPass);
   late final _dns = TextEditingController(text: widget.edit?.nameserver ?? '8.8.8.8:53');
+  final _cloudConfigUrl = TextEditingController();
+  bool _cloudImporting = false;
   bool _obscure = true;
   String _dnsTransport = 'udp';
   bool _authoritativeMode = true;
@@ -48,6 +50,47 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   }
   String? _dnsError;
 
+  @override
+  void dispose() {
+    _cloudConfigUrl.dispose();
+    _name.dispose();
+    _domain.dispose();
+    _pubkey.dispose();
+    _user.dispose();
+    _pass.dispose();
+    _dns.dispose();
+    _vlessHost.dispose();
+    _vlessPort.dispose();
+    _vlessUuid.dispose();
+    _vlessSni.dispose();
+    _vlessHostHeader.dispose();
+    _vlessPath.dispose();
+    _vlessNetwork.dispose();
+    _vlessSecurity.dispose();
+    _vlessFingerprint.dispose();
+    super.dispose();
+  }
+
+  Future<void> _importCloudConfig() async {
+    if (_cloudImporting) return;
+    setState(() => _cloudImporting = true);
+    try {
+      final count = await context.read<ServerProvider>().importCloudConfig(_cloudConfigUrl.text);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Imported $count profile(s) from Cloud Config')),
+      );
+      Navigator.pop(context);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Cloud Config import failed: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _cloudImporting = false);
+    }
+  }
+
   bool get _canSave =>
       _name.text.trim().isNotEmpty && (_tunnelType == 'vless'
           ? _vlessHost.text.trim().isNotEmpty && _vlessUuid.text.trim().isNotEmpty &&
@@ -67,6 +110,53 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.cloud_download_outlined, color: Color(0xFF00C853)),
+                      SizedBox(width: 8),
+                      Text('IMPORT FROM CLOUD CONFIG', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Paste the published ETUZA Server Manager Cloud Config URL. DNSTT and VLESS profiles are supported.',
+                    style: TextStyle(fontSize: 12, color: Colors.white70),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _cloudConfigUrl,
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                      labelText: 'Cloud Config URL',
+                      hintText: 'https://your-server-manager/configs.json',
+                      prefixIcon: Icon(Icons.link),
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _cloudImporting || _cloudConfigUrl.text.trim().isEmpty
+                          ? null
+                          : _importCloudConfig,
+                      icon: _cloudImporting
+                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.cloud_download),
+                      label: Text(_cloudImporting ? 'IMPORTING...' : 'IMPORT CLOUD CONFIG'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
           TextField(controller: _name, decoration: const InputDecoration(labelText: 'Config Name'), onChanged: (_) => setState(() {})),
           const SizedBox(height: 12),
           DropdownButtonFormField<String>(
