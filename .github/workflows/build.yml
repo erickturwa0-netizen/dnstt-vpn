@@ -1,5 +1,8 @@
 name: Build DNSTT VPN APK
 
+permissions:
+  contents: write
+
 on:
   push:
     branches: [ main, master, integrate/dnstt-xyz-engine, feature/lan-vpn-sharing ]
@@ -253,3 +256,14 @@ jobs:
           path: build/app/outputs/flutter-apk/*.apk
           if-no-files-found: warn
           retention-days: 30
+      - name: Publish permanent public GitHub Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: ETUZA TUNNEL PLUS v1.0.0
+          body: |
+            ETUZA TUNNEL PLUS Android ARM64 release.
+            Built and audited by GitHub Actions. Hev native tunnel code is excluded.
+          files: build/app/outputs/flutter-apk/app-release.apk
+          fail_on_unmatched_files: true
