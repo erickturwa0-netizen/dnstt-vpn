@@ -21,7 +21,7 @@ class ConfigScreen extends StatelessWidget {
     final now = DateTime.now();
     var expiry = now.add(const Duration(days: 7));
     var expiryTime = TimeOfDay.fromDateTime(expiry);
-    var locked = forceLock;
+    var locked = true;
     var error = '';
     final passwordController = TextEditingController();
     final confirmController = TextEditingController();
@@ -82,14 +82,9 @@ class ConfigScreen extends StatelessWidget {
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
                   value: locked,
-                  onChanged: forceLock ? null : (value) => setState(() {
-                    locked = value ?? false;
-                    error = '';
-                  }),
-                  title: const Text('Lock 🔐 Config'),
-                  subtitle: Text(forceLock
-                      ? 'Already locked: export will stay password-protected'
-                      : 'Hide server details and disable editing after import'),
+                  onChanged: null,
+                  title: const Text('Password-protected export'),
+                  subtitle: const Text('Configuration details are encrypted; a password is required to import.'),
                 ),
                 if (locked) ...[
                   TextField(
@@ -165,14 +160,11 @@ class ConfigScreen extends StatelessWidget {
         locked: options['locked'] as bool,
         password: options['password'] as String?,
       );
-      final directory = await getTemporaryDirectory();
-      final safeName = server.name.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
-      final file = File(directory.path + '/' + safeName + '_config.dnstt.json');
-      await file.writeAsString(contents, flush: true);
+      final link = ConfigCrypto.toEtvLink(contents);
       if (!context.mounted) return;
-      await Share.shareXFiles(
-        [XFile(file.path)],
-        subject: 'DNSTT Config - ' + server.name,
+      await Share.share(
+        link,
+        subject: 'ETUZA Config - ' + server.name,
       );
     } catch (e) {
       if (!context.mounted) return;
@@ -212,17 +204,63 @@ class ConfigScreen extends StatelessWidget {
   }
 
   Future<void> _importConfig(BuildContext context) async {
+    final linkController = TextEditingController();
+    final source = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Import ETUZA Config'),
+        content: TextField(
+          controller: linkController,
+          minLines: 2,
+          maxLines: 5,
+          decoration: const InputDecoration(
+            labelText: 'ETUZA link',
+            hintText: 'etv://...',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          TextButton.icon(
+            onPressed: () => Navigator.pop(dialogContext, 'file'),
+            icon: const Icon(Icons.folder_open),
+            label: const Text('Choose file'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final value = linkController.text.trim();
+              if (value.isNotEmpty) Navigator.pop(dialogContext, value);
+            },
+            child: const Text('Import link'),
+          ),
+        ],
+      ),
+    );
+    linkController.dispose();
+    if (source == null || !context.mounted) return;
+
     try {
-      final picked = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['json'],
-        withData: true,
-      );
-      if (picked == null || picked.files.isEmpty) return;
-      final file = picked.files.single;
-      final content = file.bytes != null
-          ? utf8.decode(file.bytes!)
-          : await File(file.path!).readAsString();
+      String content;
+      if (source == 'file') {
+        final picked = await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: ['json'],
+          withData: true,
+        );
+        if (picked == null || picked.files.isEmpty) return;
+        final file = picked.files.single;
+        content = file.bytes != null
+            ? utf8.decode(file.bytes!)
+            : await File(file.path!).readAsString();
+      } else {
+        content = source;
+        if (!ConfigCrypto.isEtvLink(content)) {
+          throw const FormatException('Link must start with etv://');
+        }
+      }
 
       String? password;
       if (ConfigCrypto.requiresPassword(content)) {
