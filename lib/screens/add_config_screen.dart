@@ -138,6 +138,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
                       prefixIcon: Icon(Icons.link),
                       border: OutlineInputBorder(),
                     ),
+                    onChanged: (_) => setState(() {}),
                   ),
                   const SizedBox(height: 10),
                   SizedBox(
