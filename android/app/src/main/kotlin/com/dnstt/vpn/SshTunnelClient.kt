@@ -903,6 +903,146 @@ sock.close()
      * DNS datagrams are transported as length-prefixed DNS-over-TCP messages through
      * SSH direct-tcpip to resolver:53. Other UDP is not relayed by this DNS-only bridge.
      */
+    /**
+     * Persistent DNS-over-TCP SSH channel. One worker serializes its own
+     * request/response pair; other workers serve DNS queries concurrently.
+     */
+    private inner class SshDnsWorker {
+        private val lock = ReentrantLock()
+        private var channel: ChannelDirectTCPIP? = null
+        private var targetHost: String? = null
+        private var channelInput: InputStream? = null
+        private var channelOutput: java.io.OutputStream? = null
+
+        fun query(host: String, payload: ByteArray): ByteArray = lock.withLock {
+            if (host.isBlank()) throw IOException("DNS resolver host is empty")
+            if (payload.isEmpty() || payload.size > 65535) {
+                throw IOException("Invalid DNS query size: ${payload.size}")
+            }
+            ensureChannel(host)
+            try {
+                val output = channelOutput ?: throw IOException("DNS worker output is unavailable")
+                val input = channelInput ?: throw IOException("DNS worker input is unavailable")
+                output.write(byteArrayOf(
+                    ((payload.size shr 8) and 0xFF).toByte(),
+                    (payload.size and 0xFF).toByte()
+                ))
+                output.write(payload)
+                output.flush()
+
+                val lengthBytes = readExact(input, 2)
+                    ?: throw IOException("DNS worker response length missing")
+                val responseLength = ((lengthBytes[0].toInt() and 0xFF) shl 8) or
+                    (lengthBytes[1].toInt() and 0xFF)
+                if (responseLength <= 0 || responseLength > 65535) {
+                    throw IOException("Invalid DNS worker response length: $responseLength")
+                }
+                readExact(input, responseLength)
+                    ?: throw IOException("Incomplete DNS worker response")
+            } catch (e: Exception) {
+                reset()
+                throw e
+            }
+        }
+
+        private fun ensureChannel(host: String) {
+            val current = channel
+            if (current != null && current.isConnected && !current.isClosed && targetHost == host) return
+            reset()
+
+            val activeSession = session
+                ?: throw IOException("SSH session is unavailable for DNS workers")
+            if (!activeSession.isConnected) throw IOException("SSH session is not connected")
+
+            val opened = activeSession.openChannel("direct-tcpip") as? ChannelDirectTCPIP
+                ?: throw IOException("Could not open persistent SSH DNS channel")
+            try {
+                opened.setHost(host)
+                opened.setPort(53)
+                opened.connect(DNS_CHANNEL_CONNECT_TIMEOUT_MS)
+                if (!opened.isConnected || opened.isClosed) {
+                    throw IOException("SSH DNS channel did not become active")
+                }
+                channel = opened
+                targetHost = host
+                channelInput = opened.inputStream
+                channelOutput = opened.outputStream
+            } catch (e: Exception) {
+                try { opened.disconnect() } catch (_: Exception) {}
+                throw e
+            }
+        }
+
+        private fun reset() {
+            val old = channel
+            channel = null
+            targetHost = null
+            channelInput = null
+            channelOutput = null
+            try { old?.disconnect() } catch (_: Exception) {}
+        }
+
+        fun close() = lock.withLock { reset() }
+    }
+
+    /**
+     * Eight persistent resolver channels, selected round-robin. A failed
+     * worker is reopened lazily and the query gets one retry on another worker.
+     */
+    private inner class SshDnsWorkerPool {
+        private val workers = Array(DNS_WORKER_COUNT) { SshDnsWorker() }
+        private val nextWorker = AtomicInteger(0)
+        private val consecutiveFailures = AtomicInteger(0)
+
+        fun query(host: String, payload: ByteArray): ByteArray {
+            val start = Math.floorMod(nextWorker.getAndIncrement(), workers.size)
+            var lastError: Exception? = null
+            for (attempt in 0 until 2) {
+                val worker = workers[(start + attempt) % workers.size]
+                try {
+                    val response = worker.query(host, payload)
+                    consecutiveFailures.set(0)
+                    return response
+                } catch (e: Exception) {
+                    lastError = e
+                    if (consecutiveFailures.incrementAndGet() == 5) {
+                        emitAuthLog("DNS workers: five consecutive failures; retrying with fresh channels")
+                    }
+                }
+            }
+            throw lastError ?: IOException("All DNS workers failed")
+        }
+
+        fun close() {
+            workers.forEach { worker ->
+                try { worker.close() } catch (_: Exception) {}
+            }
+            consecutiveFailures.set(0)
+        }
+    }
+
+    private fun dispatchDnsQuery(
+        host: String,
+        payload: ByteArray,
+        onResponse: (ByteArray) -> Unit
+    ) {
+        val query = payload.copyOf()
+        try {
+            dnsRequestExecutor.execute {
+                try {
+                    val response = dnsWorkerPool.query(host, query)
+                    if (response.isNotEmpty() && response.size <= 65507) onResponse(response)
+                } catch (e: Exception) {
+                    if (isRunning.get()) {
+                        emitAuthLog("DNS worker request failed for $host:53: ${e.message}")
+                    }
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            emitAuthLog("DNS worker pool is shutting down; query rejected")
+        }
+    }
+
     private fun handleFwdUdp(input: java.io.InputStream, output: java.io.OutputStream) {
         output.write(byteArrayOf(
             0x05, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
