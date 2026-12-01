@@ -450,6 +450,7 @@ class SshTunnelClient(
                 ) {
                     Log.w(TAG, "SSH data-channel pool full; timed out opening $host:$port")
                     sendSocksError(output, 0x01)
+                    clientSocket.close()
                     return@withContext
                 }
                 dataPermitHeld = true
@@ -458,6 +459,7 @@ class SshTunnelClient(
                 if (openedChannel == null) {
                     Log.e(TAG, "Failed to open SSH direct-tcpip channel")
                     sendSocksError(output, 0x01)
+                    clientSocket.close()
                     return@withContext
                 }
                 dataChannel = openedChannel
@@ -996,11 +998,6 @@ sock.close()
         }
     }
 
-    /**
-     * Handles the private SOCKS5 FWD_UDP command used by the Android packet forwarder.
-     * DNS datagrams are transported as length-prefixed DNS-over-TCP messages through
-     * SSH direct-tcpip to resolver:53. Other UDP is not relayed by this DNS-only bridge.
-     */
     /**
      * Persistent DNS-over-TCP SSH channel. One worker serializes its own
      * request/response pair; other workers serve DNS queries concurrently.
