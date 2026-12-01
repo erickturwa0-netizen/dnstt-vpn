@@ -94,7 +94,7 @@ class VpnProvider extends ChangeNotifier {
       }
       switch (event) {
         case 'dnstt_started':
-          _stage = 'Connecting DNSTT...';
+          _stage = server.isVless ? 'Starting Xray VLESS...' : 'Connecting DNSTT...';
           _status = VpnStatus.connecting;
           _addLog('DNSTT: inaanzisha muunganisho');
           break;
@@ -169,13 +169,17 @@ class VpnProvider extends ChangeNotifier {
       _addLog('DNS resolver: ' + server.udpTarget);
       _addLog('SSH user: ' + server.sshUser);
     }
-    _addLog('DNS transport: ' + server.dnsTransport.toUpperCase());
-    _addLog('Authoritative mode: ' + (server.authoritativeMode ? 'ON' : 'OFF'));
-    _addLog('Auto-tune: ' + (server.autoTune ? 'ON' : 'OFF'));
-    _addLog('DNS query size: ' + server.dnsQuerySize);
-    _addLog('DNSTT local endpoint: 127.0.0.1:2222 (DNS/UDP)');
-    _addLog('Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 127.0.0.1:1080 -> TUN');
-    _addLog('SSH password na public key vimefichwa kwa usalama');
+    if (!server.isVless) {
+      _addLog('DNS transport: ' + server.dnsTransport.toUpperCase());
+      _addLog('Authoritative mode: ' + (server.authoritativeMode ? 'ON' : 'OFF'));
+      _addLog('Auto-tune: ' + (server.autoTune ? 'ON' : 'OFF'));
+      _addLog('DNS query size: ' + server.dnsQuerySize);
+      _addLog('DNSTT local endpoint: 127.0.0.1:2222 (DNS/UDP)');
+      _addLog('Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 127.0.0.1:1080 -> TUN');
+      _addLog('SSH password na public key vimefichwa kwa usalama');
+    } else {
+      _addLog('Tunnel path: Xray VLESS -> SOCKS5 127.0.0.1:1080 -> Android TUN');
+    }
     notifyListeners();
     try {
       final prepared = await _vpnService.prepare();
@@ -189,17 +193,32 @@ class VpnProvider extends ChangeNotifier {
       }
       _addLog('Ruhusa ya VPN imekubaliwa');
       await NotificationService.showConnecting(server.name);
-      await _vpnService.start(
-        pubkey: server.pubkey,
-        domain: server.domain,
-        nameserver: server.udpTarget,
-        sshUser: server.sshUser,
-        sshPass: server.sshPass,
-        dnsTransport: server.dnsTransport,
-        authoritativeMode: server.authoritativeMode,
-        autoTune: server.autoTune,
-        dnsQuerySize: server.dnsQuerySize,
-      );
+      if (server.isVless) {
+        await _vpnService.startVless(
+          host: server.vlessHost,
+          port: server.vlessPort,
+          uuid: server.vlessUuid,
+          sni: server.vlessSni,
+          hostHeader: server.vlessHostHeader,
+          path: server.vlessPath,
+          network: server.vlessNetwork,
+          security: server.vlessSecurity,
+          fingerprint: server.vlessFingerprint,
+          allowInsecure: server.vlessAllowInsecure,
+        );
+      } else {
+        await _vpnService.start(
+          pubkey: server.pubkey,
+          domain: server.domain,
+          nameserver: server.udpTarget,
+          sshUser: server.sshUser,
+          sshPass: server.sshPass,
+          dnsTransport: server.dnsTransport,
+          authoritativeMode: server.authoritativeMode,
+          autoTune: server.autoTune,
+          dnsQuerySize: server.dnsQuerySize,
+        );
+      }
     } catch (e) {
       _lastError = _redactPrivateDetails(
         e is PlatformException
