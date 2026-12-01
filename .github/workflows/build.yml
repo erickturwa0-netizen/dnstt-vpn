@@ -2,9 +2,9 @@ name: Build DNSTT VPN APK
 
 on:
   push:
-    branches: [ main, master, integrate/dnstt-xyz-engine ]
+    branches: [ main, master, integrate/dnstt-xyz-engine, feature/lan-vpn-sharing ]
   pull_request:
-    branches: [ main, master ]
+    branches: [ main, master, integrate/dnstt-xyz-engine ]
   workflow_dispatch:
 
 jobs:
