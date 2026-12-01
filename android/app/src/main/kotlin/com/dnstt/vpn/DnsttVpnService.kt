@@ -906,6 +906,7 @@ class DnsttVpnService : VpnService() {
 
     private fun disconnect() {
         Log.d(TAG, "Disconnecting VPN")
+        LanHttpProxy.stop()
 
         shouldRun.set(false)
 
