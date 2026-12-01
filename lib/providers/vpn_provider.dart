@@ -193,8 +193,9 @@ class VpnProvider extends ChangeNotifier {
     }
     if (server.hardwareIdLock) {
       try {
+        final targetDevice = HardwareId.parseShareText(server.hardwareId);
         final currentId = await HardwareId.getCurrent();
-        if (currentId.toLowerCase() != server.hardwareId.trim().toLowerCase()) {
+        if (currentId.toLowerCase() != targetDevice.hardwareId.toLowerCase()) {
           _lastError = 'This config is locked to another device Hardware ID.';
           _addLog('CONNECT BLOCKED: Hardware ID haijaidhinishwa kwa config hii');
           notifyListeners();
