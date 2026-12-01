@@ -56,6 +56,10 @@ class VpnProvider extends ChangeNotifier {
   int _uploadTotalBytes = 0;
   bool _hasPreviousStats = false;
   bool _statsBusy = false;
+  Timer? _retryTimer;
+  int _retryAttempt = 0;
+  bool _manualDisconnect = false;
+  Server? _retryServer;
 
   VpnStatus get status => _status;
   Server? get connectedServer => _connectedServer;
@@ -90,6 +94,7 @@ class VpnProvider extends ChangeNotifier {
         _stage = '';
         _stopStats();
         notifyListeners();
+        _scheduleAutoRetry();
         return;
       }
       switch (event) {
@@ -110,6 +115,9 @@ class VpnProvider extends ChangeNotifier {
           _addLog('VPN CONNECTED: tunnel imeunganishwa');
           _connectedAt = DateTime.now();
           _lastError = null;
+          _retryAttempt = 0;
+          _retryTimer?.cancel();
+          _retryTimer = null;
           _startStats();
           _refreshPublicIp();
           final name = _connectedServer?.name ?? 'VPN';
@@ -123,6 +131,7 @@ class VpnProvider extends ChangeNotifier {
           _stage = '';
           _stopStats();
           NotificationService.showError('SSH Failed');
+          _scheduleAutoRetry();
           break;
         case 'dnstt_failed':
           _lastError ??= 'DNSTT Failed: angalia log ya native';
@@ -130,6 +139,7 @@ class VpnProvider extends ChangeNotifier {
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
+          _scheduleAutoRetry();
           break;
         case 'tunnel_failed':
           _lastError ??= 'Tunnel Failed: angalia log ya native';
@@ -137,19 +147,43 @@ class VpnProvider extends ChangeNotifier {
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
+          _scheduleAutoRetry();
           break;
         case 'disconnected':
+          final wasConnected = _status == VpnStatus.connected;
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
+          if (wasConnected) _scheduleAutoRetry();
           break;
       }
       notifyListeners();
     });
   }
 
-  Future<void> connect(Server server) async {
+  void _scheduleAutoRetry() {
+    final server = _retryServer ?? _connectedServer;
+    if (_manualDisconnect || server == null || server.isExpired || _retryTimer != null) return;
+    _retryAttempt++;
+    final attempt = _retryAttempt;
+    _addLog('AUTO RETRY $attempt: kujaribu tena baada ya sekunde 3');
+    _retryTimer = Timer(const Duration(seconds: 3), () {
+      _retryTimer = null;
+      if (!_manualDisconnect && _status == VpnStatus.disconnected) {
+        connect(server, isAutoRetry: true);
+      }
+    });
+  }
+
+  Future<void> connect(Server server, {bool isAutoRetry = false}) async {
     if (_status == VpnStatus.connecting || _status == VpnStatus.connected) return;
+    if (!isAutoRetry) {
+      _retryTimer?.cancel();
+      _retryTimer = null;
+      _retryAttempt = 0;
+      _retryServer = server;
+      _manualDisconnect = false;
+    }
     if (server.isExpired) {
       _lastError = 'Config expired';
       _addLog('CONNECT BLOCKED: profile ' + server.name + ' ime-expire');
@@ -158,24 +192,35 @@ class VpnProvider extends ChangeNotifier {
     }
     _status = VpnStatus.connecting;
     _connectedServer = server;
+    _retryServer = server;
+    if (isAutoRetry) _addLog('AUTO RETRY: attempt $_retryAttempt');
     _lastError = null;
-    _stage = 'Connecting DNSTT...';
+    _stage = server.isVless ? 'Starting Xray VLESS...' : 'Connecting DNSTT...';
     _logs.clear();
     _addLog('Profile: ' + server.name);
     if (server.isLocked) {
       _addLog('Locked config: server endpoint details are hidden');
+    } else if (server.isVless) {
+      _addLog('Tunnel: VLESS WS + TLS (Xray-core)');
+      _addLog('VLESS endpoint: ' + server.vlessHost + ':' + server.vlessPort.toString());
+      _addLog('VLESS SNI: ' + server.vlessSni);
+      _addLog('VLESS WebSocket path: ' + server.vlessPath);
     } else {
       _addLog('DNSTT domain: ' + server.domain);
       _addLog('DNS resolver: ' + server.udpTarget);
       _addLog('SSH user: ' + server.sshUser);
     }
-    _addLog('DNS transport: ' + server.dnsTransport.toUpperCase());
-    _addLog('Authoritative mode: ' + (server.authoritativeMode ? 'ON' : 'OFF'));
-    _addLog('Auto-tune: ' + (server.autoTune ? 'ON' : 'OFF'));
-    _addLog('DNS query size: ' + server.dnsQuerySize);
-    _addLog('DNSTT local endpoint: 127.0.0.1:2222 (DNS/UDP)');
-    _addLog('Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 127.0.0.1:1080 -> TUN');
-    _addLog('SSH password na public key vimefichwa kwa usalama');
+    if (!server.isVless) {
+      _addLog('DNS transport: ' + server.dnsTransport.toUpperCase());
+      _addLog('Authoritative mode: ' + (server.authoritativeMode ? 'ON' : 'OFF'));
+      _addLog('Auto-tune: ' + (server.autoTune ? 'ON' : 'OFF'));
+      _addLog('DNS query size: ' + server.dnsQuerySize);
+      _addLog('DNSTT local endpoint: 127.0.0.1:2222 (DNS/UDP)');
+      _addLog('Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 127.0.0.1:1080 -> TUN');
+      _addLog('SSH password na public key vimefichwa kwa usalama');
+    } else {
+      _addLog('Tunnel path: Xray VLESS -> SOCKS5 127.0.0.1:1080 -> Android TUN');
+    }
     notifyListeners();
     try {
       final prepared = await _vpnService.prepare();
@@ -189,17 +234,32 @@ class VpnProvider extends ChangeNotifier {
       }
       _addLog('Ruhusa ya VPN imekubaliwa');
       await NotificationService.showConnecting(server.name);
-      await _vpnService.start(
-        pubkey: server.pubkey,
-        domain: server.domain,
-        nameserver: server.udpTarget,
-        sshUser: server.sshUser,
-        sshPass: server.sshPass,
-        dnsTransport: server.dnsTransport,
-        authoritativeMode: server.authoritativeMode,
-        autoTune: server.autoTune,
-        dnsQuerySize: server.dnsQuerySize,
-      );
+      if (server.isVless) {
+        await _vpnService.startVless(
+          host: server.vlessHost,
+          port: server.vlessPort,
+          uuid: server.vlessUuid,
+          sni: server.vlessSni,
+          hostHeader: server.vlessHostHeader,
+          path: server.vlessPath,
+          network: server.vlessNetwork,
+          security: server.vlessSecurity,
+          fingerprint: server.vlessFingerprint,
+          allowInsecure: server.vlessAllowInsecure,
+        );
+      } else {
+        await _vpnService.start(
+          pubkey: server.pubkey,
+          domain: server.domain,
+          nameserver: server.udpTarget,
+          sshUser: server.sshUser,
+          sshPass: server.sshPass,
+          dnsTransport: server.dnsTransport,
+          authoritativeMode: server.authoritativeMode,
+          autoTune: server.autoTune,
+          dnsQuerySize: server.dnsQuerySize,
+        );
+      }
     } catch (e) {
       _lastError = _redactPrivateDetails(
         e is PlatformException
@@ -210,10 +270,15 @@ class VpnProvider extends ChangeNotifier {
       _stage = '';
       _addLog('CONNECT FAILED: ' + _lastError!);
       notifyListeners();
+      _scheduleAutoRetry();
     }
   }
 
   Future<void> disconnect() async {
+    _manualDisconnect = true;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _retryAttempt = 0;
     _status = VpnStatus.disconnecting;
     _addLog('VPN: ina disconnect');
     notifyListeners();
@@ -221,6 +286,7 @@ class VpnProvider extends ChangeNotifier {
     _statsTimer?.cancel();
     _status = VpnStatus.disconnected;
     _connectedServer = null;
+    _retryServer = null;
     _currentIp = '—';
     _stage = '';
     _stopStats();
@@ -305,6 +371,7 @@ class VpnProvider extends ChangeNotifier {
   void dispose() {
     _statusSub?.cancel();
     _statsTimer?.cancel();
+    _retryTimer?.cancel();
     super.dispose();
   }
 }

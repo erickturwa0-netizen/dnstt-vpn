@@ -35,11 +35,12 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        flutterEngine.plugins.add(LanSharePlugin())
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     eventSink = events
-                    val state = if (DnsttVpnService.isRunning.get() && sshClient?.isConnected() == true) {
+                    val state = if (DnsttVpnService.isRunning.get()) {
                         "tunnel_started"
                     } else {
                         "disconnected"
@@ -300,6 +301,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun startSshVpn(args: Map<String, Any?>, result: MethodChannel.Result) {
+        if ((args["tunnel_type"] as? String)?.lowercase() == "vless") {
+            startVlessVpn(args, result)
+            return
+        }
         val publicKey = args["pubkey"] as? String ?: ""
         val domain = args["domain"] as? String ?: ""
         val dnsEndpoint = args["nameserver"] as? String ?: "8.8.8.8:53"
@@ -367,6 +372,48 @@ class MainActivity : FlutterActivity() {
                 postEvent("tunnel_failed:$failureMessage")
                 withContext(Dispatchers.Main) {
                     result.error("TUNNEL_START_FAILED", failureMessage, null)
+                }
+            } finally {
+                startInProgress.set(false)
+            }
+        }
+    }
+
+
+    private fun startVlessVpn(args: Map<String, Any?>, result: MethodChannel.Result) {
+        val config = args["vless_config"] as? String ?: ""
+        if (config.isBlank()) {
+            result.error("INVALID_VLESS_CONFIG", "Xray VLESS configuration is empty", null)
+            return
+        }
+        if (DnsttVpnService.isRunning.get()) {
+            result.error("VPN_ALREADY_RUNNING", "Disconnect the current tunnel before switching profiles", null)
+            return
+        }
+        if (!startInProgress.compareAndSet(false, true)) {
+            result.error("CONNECTION_IN_PROGRESS", "Connection is already starting", null)
+            return
+        }
+        continueStarting = true
+        engineScope.launch {
+            try {
+                postEvent("log:Selected VLESS WS + TLS; DNSTT and SSH engines will not be started")
+                val serviceIntent = Intent(this@MainActivity, DnsttVpnService::class.java).apply {
+                    action = DnsttVpnService.ACTION_CONNECT
+                    putExtra(DnsttVpnService.EXTRA_PROXY_HOST, "127.0.0.1")
+                    putExtra(DnsttVpnService.EXTRA_PROXY_PORT, 1080)
+                    putExtra(DnsttVpnService.EXTRA_VLESS_MODE, true)
+                    putExtra(DnsttVpnService.EXTRA_VLESS_CONFIG, config)
+                    putExtra(DnsttVpnService.EXTRA_MTU, (args["mtu"] as? Number)?.toInt() ?: 1500)
+                }
+                withContext(Dispatchers.Main) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent) else startService(serviceIntent)
+                    result.success(true)
+                }
+            } catch (t: Throwable) {
+                postEvent("tunnel_failed:${t.message ?: "Xray start request failed"}")
+                withContext(Dispatchers.Main) {
+                    result.error("VLESS_START_FAILED", t.message ?: "Xray start request failed", null)
                 }
             } finally {
                 startInProgress.set(false)

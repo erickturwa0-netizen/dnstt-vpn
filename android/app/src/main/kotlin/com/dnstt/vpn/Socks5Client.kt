@@ -69,11 +69,17 @@ class Socks5Client(
             
             Log.d(TAG, "SOCKS5 connection established")
 
-            // Increase timeout for data phase (handshake is done)
-            socket?.soTimeout = 30000 // 30 sec read timeout for data
+            // Established TCP streams can legitimately remain idle (messaging,
+            // push notifications, and long-poll requests). A finite SO_TIMEOUT
+            // would close a healthy stream after 30 seconds with no incoming data.
+            socket?.soTimeout = 0
 
-            // Start reading from the socket in a background thread
-            Thread { readLoop() }.start()
+            // Keep the reader lightweight and prevent an abandoned socket from
+            // keeping the Android process alive after the VPN is stopped.
+            Thread({ readLoop() }, "ETUZA-SOCKS5-$targetPort").apply {
+                isDaemon = true
+                start()
+            }
 
             return true
 

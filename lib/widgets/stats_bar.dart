@@ -11,15 +11,9 @@ class StatsBar extends StatelessWidget {
   final int uploadTotalBytes;
 
   const StatsBar({
-    super.key,
-    required this.ip,
-    required this.download,
-    required this.upload,
-    required this.ping,
-    required this.duration,
-    required this.connected,
-    required this.downloadTotalBytes,
-    required this.uploadTotalBytes,
+    super.key, required this.ip, required this.download, required this.upload,
+    required this.ping, required this.duration, required this.connected,
+    required this.downloadTotalBytes, required this.uploadTotalBytes,
   });
 
   ({String number, String unit}) _speedParts(double mbps) {
@@ -27,96 +21,50 @@ class StatsBar extends StatelessWidget {
     if (mbps < 1) return (number: (mbps * 1024).toStringAsFixed(0), unit: 'KB/s');
     return (number: mbps.toStringAsFixed(1), unit: 'MB/s');
   }
-
   String _fmtBytes(int bytes) {
     if (bytes < 1024) return '${bytes} B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
     if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
-
   String _fmtDuration(Duration d) {
-    final h = d.inHours.toString().padLeft(2, '0');
-    final m = (d.inMinutes % 60).toString().padLeft(2, '0');
-    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
+    final h=d.inHours.toString().padLeft(2,'0');
+    final m=(d.inMinutes%60).toString().padLeft(2,'0');
+    final s=(d.inSeconds%60).toString().padLeft(2,'0');
     return '$h:$m:$s';
   }
-
   @override
   Widget build(BuildContext context) {
-    final down = _speedParts(download);
-    final up = _speedParts(upload);
+    final down=_speedParts(download), up=_speedParts(upload);
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+      padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 5),
       decoration: BoxDecoration(
-        color: const Color(0xFF161B22),
-        borderRadius: BorderRadius.circular(16),
+        color: const Color(0xFF0B130E),
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: const Color(0xFF26372D)),
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
-        children: [
-          _item(Icons.public, 'IP', connected ? ip : '—'),
-          _speedItem(Icons.download_rounded, '↓ ${_fmtBytes(downloadTotalBytes)}', down.number, down.unit),
-          _speedItem(Icons.upload_rounded, '↑ ${_fmtBytes(uploadTotalBytes)}', up.number, up.unit),
-          _item(Icons.timer_outlined, 'Time', connected ? _fmtDuration(duration) : '00:00:00'),
-        ],
-      ),
+      child: Row(children: [
+        _item(Icons.public_rounded,'IP',connected?ip:'—'),
+        _speedItem(Icons.south_rounded,'DOWN',_fmtBytes(downloadTotalBytes),down.number,down.unit),
+        _speedItem(Icons.north_rounded,'UP',_fmtBytes(uploadTotalBytes),up.number,up.unit),
+        _item(Icons.timer_outlined,'TIME',connected?_fmtDuration(duration):'00:00:00'),
+      ]),
     );
   }
-
-  Widget _speedItem(IconData icon, String label, String number, String unit) {
-    return Expanded(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 18, color: Colors.white70),
-          const SizedBox(height: 6),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Text(number, style: const TextStyle(
-                  color: Colors.white, fontWeight: FontWeight.w800,
-                  fontSize: 19, height: 1,
-                )),
-                const SizedBox(width: 3),
-                Text(unit, style: const TextStyle(
-                  color: Colors.white, fontWeight: FontWeight.w600, fontSize: 10,
-                )),
-              ],
-            ),
-          ),
-          const SizedBox(height: 5),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(label, style: const TextStyle(fontSize: 9, color: Colors.white60)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _item(IconData icon, String label, String value) {
-    return Expanded(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 18, color: Colors.white70),
-          const SizedBox(height: 6),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(value, style: const TextStyle(
-              color: Colors.white, fontWeight: FontWeight.w700, fontSize: 14,
-            )),
-          ),
-          const SizedBox(height: 5),
-          Text(label, style: const TextStyle(fontSize: 9, color: Colors.white60)),
-        ],
-      ),
-    );
-  }
+  Widget _speedItem(IconData icon,String label,String total,String number,String unit)=>Expanded(child:Column(mainAxisSize:MainAxisSize.min,children:[
+    Icon(icon,size:16,color:const Color(0xFF25D366)),
+    const SizedBox(height:5),
+    FittedBox(fit:BoxFit.scaleDown,child:Text('$number $unit',style:const TextStyle(color:Colors.white,fontSize:12,fontWeight:FontWeight.w800))),
+    const SizedBox(height:3),
+    FittedBox(fit:BoxFit.scaleDown,child:Text(total,style:const TextStyle(color:Color(0xFF91A69A),fontSize:9))),
+    const SizedBox(height:2),
+    Text(label,style:const TextStyle(color:Color(0xFF91A69A),fontSize:8,letterSpacing:.7)),
+  ]));
+  Widget _item(IconData icon,String label,String value)=>Expanded(child:Column(mainAxisSize:MainAxisSize.min,children:[
+    Icon(icon,size:16,color:const Color(0xFF25D366)),
+    const SizedBox(height:5),
+    FittedBox(fit:BoxFit.scaleDown,child:Text(value,style:const TextStyle(color:Colors.white,fontSize:11,fontWeight:FontWeight.w800))),
+    const SizedBox(height:8),
+    Text(label,style:const TextStyle(color:Color(0xFF91A69A),fontSize:8,letterSpacing:.7)),
+  ]));
 }

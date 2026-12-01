@@ -6,130 +6,65 @@ class ConnectButton extends StatefulWidget {
   final VpnStatus status;
   final String stage;
   final VoidCallback onTap;
-
-  const ConnectButton({
-    super.key,
-    required this.status,
-    this.stage = '',
-    required this.onTap,
-  });
-
+  const ConnectButton({super.key, required this.status, this.stage = '', required this.onTap});
   @override
   State<ConnectButton> createState() => _ConnectButtonState();
 }
-
-class _ConnectButtonState extends State<ConnectButton>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _lights;
-
+class _ConnectButtonState extends State<ConnectButton> with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse;
   @override
   void initState() {
     super.initState();
-    _lights = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 115),
-    );
-    _syncLights();
+    _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400), lowerBound: .94, upperBound: 1)..value = 1;
+    _sync();
   }
-
   @override
   void didUpdateWidget(covariant ConnectButton oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.status != widget.status) _syncLights();
+    if (oldWidget.status != widget.status) _sync();
   }
-
-  void _syncLights() {
-    if (widget.status == VpnStatus.connected) {
-      _lights.repeat(reverse: true);
+  void _sync() {
+    if (widget.status == VpnStatus.connected || widget.status == VpnStatus.connecting) {
+      _pulse.repeat(reverse: true);
     } else {
-      _lights.stop();
-      _lights.value = 0;
+      _pulse.stop();
+      _pulse.value = 1;
     }
   }
-
   @override
-  void dispose() {
-    _lights.dispose();
-    super.dispose();
-  }
-
+  void dispose() { _pulse.dispose(); super.dispose(); }
   @override
   Widget build(BuildContext context) {
-    final isConnected = widget.status == VpnStatus.connected;
-    final isConnecting = widget.status == VpnStatus.connecting ||
-        widget.status == VpnStatus.disconnecting;
-    final label = isConnected
-        ? 'CONNECTED'
-        : isConnecting
-            ? (widget.stage.isNotEmpty ? widget.stage : 'CONNECTING...')
-            : 'CONNECT';
-
+    final connected = widget.status == VpnStatus.connected;
+    final connecting = widget.status == VpnStatus.connecting || widget.status == VpnStatus.disconnecting;
+    final label = connected ? 'CONNECTED' : connecting ? (widget.stage.isNotEmpty ? widget.stage : 'CONNECTING…') : 'CONNECT';
+    final accent = connected ? const Color(0xFF25D366) : connecting ? const Color(0xFFFFC66D) : const Color(0xFF6F9A7D);
     return GestureDetector(
-      onTap: isConnecting && widget.status != VpnStatus.disconnecting
-          ? null
-          : widget.onTap,
-      child: AnimatedBuilder(
-        animation: _lights,
-        builder: (context, child) {
-          final blue = _lights.value < 0.5;
-          final light = blue ? const Color(0xFF168BFF) : const Color(0xFFFF2638);
-          final border = isConnected
-              ? light
-              : isConnecting
-                  ? Colors.orangeAccent
-                  : const Color(0xFF64748B);
-          return AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            width: 232,
-            height: 232,
-            padding: const EdgeInsets.all(9),
+      onTap: connecting && widget.status != VpnStatus.disconnecting ? null : widget.onTap,
+      child: ScaleTransition(
+        scale: _pulse,
+        child: Container(
+          width: 190, height: 190,
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: accent.withOpacity(.07),
+            border: Border.all(color: accent.withOpacity(.85), width: 2),
+            boxShadow: [BoxShadow(color: accent.withOpacity(connected ? .32 : .12), blurRadius: 28, spreadRadius: 3)],
+          ),
+          child: Container(
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: border.withOpacity(0.09),
-              border: Border.all(color: border, width: isConnected ? 5 : 3),
-              boxShadow: isConnected
-                  ? [
-                      BoxShadow(color: light.withOpacity(0.85), blurRadius: 25, spreadRadius: 3),
-                      BoxShadow(color: (blue ? Colors.redAccent : Colors.blueAccent).withOpacity(0.55), blurRadius: 34, spreadRadius: 1),
-                    ]
-                  : null,
+              gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFF1B3324), Color(0xFF0B120D)]),
+              border: Border.all(color: accent.withOpacity(.25)),
             ),
-            child: child,
-          );
-        },
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            SizedBox(
-              width: 164,
-              height: 164,
-              child: SvgPicture.asset(
-                'assets/etuza_tunnel_plus.svg',
-                fit: BoxFit.contain,
-              ),
-            ),
-            const SizedBox(height: 3),
-            if (isConnecting)
-              const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.orangeAccent),
-              ),
-            Text(
-              label,
-              maxLines: 1,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: isConnected ? const Color(0xFF48E6FF) : isConnecting ? Colors.orangeAccent : Colors.white,
-                fontWeight: FontWeight.w900,
-                fontSize: widget.stage.isNotEmpty && isConnecting ? 10 : 13,
-                letterSpacing: 1.2,
-                shadows: isConnected
-                    ? [Shadow(color: const Color(0xFF168BFF).withOpacity(0.9), blurRadius: 10)]
-                    : null,
-              ),
-            ),
-          ],
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              SizedBox(width: 112, height: 112, child: SvgPicture.asset('assets/etuza_tunnel_plus.svg', fit: BoxFit.contain)),
+              const SizedBox(height: 2),
+              if (connecting) const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFFFC66D))),
+              Text(label, maxLines: 1, textAlign: TextAlign.center, style: TextStyle(color: accent, fontWeight: FontWeight.w900, fontSize: widget.stage.isNotEmpty && connecting ? 9 : 12, letterSpacing: 1.2)),
+            ]),
+          ),
         ),
       ),
     );

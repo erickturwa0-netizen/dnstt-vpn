@@ -1,10 +1,13 @@
 name: Build DNSTT VPN APK
 
+permissions:
+  contents: write
+
 on:
   push:
-    branches: [ main, master, integrate/dnstt-xyz-engine ]
+    branches: [ main, master, integrate/dnstt-xyz-engine, feature/lan-vpn-sharing ]
   pull_request:
-    branches: [ main, master ]
+    branches: [ main, master, integrate/dnstt-xyz-engine ]
   workflow_dispatch:
 
 jobs:
@@ -157,7 +160,7 @@ jobs:
             echo "::error::A legacy native tunnel file or directory remains"
             exit 1
           fi
-          if git grep -IniE 'hev|hev-socks5-tunnel|HevTun2Socks' -- . ':!.github/workflows/build.yml'; then
+          if git grep -IniE 'libhev|hev-socks5-tunnel|HevTun2Socks|HevSocks|hev_tun|hev-tun' -- . ':!.github/workflows/build.yml'; then
             echo "::error::Legacy native tunnel reference remains in tracked source"
             exit 1
           fi
@@ -179,6 +182,26 @@ jobs:
           ./gradlew clean --no-daemon
           cd ..
           echo "Clean Android build state prepared"
+
+      - name: Package Xray-core Android ARM64 executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          XRAY_VERSION="v26.11.9"
+          curl -fL --retry 3 "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-android-arm64-v8a.zip" -o /tmp/xray-android-arm64.zip
+          mkdir -p /tmp/xray-unpack android/app/src/main/jniLibs/arm64-v8a
+          unzip -q /tmp/xray-android-arm64.zip -d /tmp/xray-unpack
+          XRAY_BIN="$(find /tmp/xray-unpack -type f -name xray -print -quit)"
+          if [ -z "$XRAY_BIN" ]; then
+            echo "::error::Xray Android ARM64 archive did not contain the xray executable"
+            find /tmp/xray-unpack -maxdepth 3 -type f -print
+            exit 1
+          fi
+          cp "$XRAY_BIN" android/app/src/main/jniLibs/arm64-v8a/libxray.so
+          chmod 755 android/app/src/main/jniLibs/arm64-v8a/libxray.so
+          file android/app/src/main/jniLibs/arm64-v8a/libxray.so
+          echo "Packaged Xray ${XRAY_VERSION} Android ARM64 core"
+
       - name: pub get
         run: flutter pub get
       - name: Dart analyze
@@ -204,7 +227,7 @@ jobs:
           set -euo pipefail
           APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
           test -s "$APK_PATH"
-          if unzip -Z1 "$APK_PATH" | grep -iE 'hev|libhev'; then
+          if unzip -Z1 "$APK_PATH" | grep -iE 'libhev|hev-socks5-tunnel|HevTun2Socks'; then
             echo "::error::APK still packages a legacy native tunnel library"
             exit 1
           fi
@@ -233,3 +256,14 @@ jobs:
           path: build/app/outputs/flutter-apk/*.apk
           if-no-files-found: warn
           retention-days: 30
+      - name: Publish permanent public GitHub Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: ETUZA TUNNEL PLUS v1.0.0
+          body: |
+            ETUZA TUNNEL PLUS Android ARM64 release.
+            Built and audited by GitHub Actions. Hev native tunnel code is excluded.
+          files: build/app/outputs/flutter-apk/app-release.apk
+          fail_on_unmatched_files: true

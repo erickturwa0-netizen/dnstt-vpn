@@ -51,6 +51,8 @@ class DnsttVpnService : VpnService() {
         const val EXTRA_KEEP_ALIVE_INTERVAL = "keep_alive_interval"
         const val EXTRA_GSO = "gso"
         const val EXTRA_MTU = "mtu"
+        const val EXTRA_VLESS_MODE = "vless_mode"
+        const val EXTRA_VLESS_CONFIG = "vless_config"
 
         var isRunning = AtomicBoolean(false)
         var stateCallback: ((String) -> Unit)? = null
@@ -64,6 +66,9 @@ class DnsttVpnService : VpnService() {
     private var tunnelDomain: String = ""
     private var publicKey: String = ""
     private var isSshMode: Boolean = false
+    private var isVlessMode: Boolean = false
+    private var vlessConfigJson: String = ""
+    @Volatile private var xrayProcess: Process? = null
     private var socksUsername: String? = null
     private var socksPassword: String? = null
     private var transportType: String = "dnstt"
@@ -115,6 +120,8 @@ class DnsttVpnService : VpnService() {
                 tunnelDomain = intent.getStringExtra(EXTRA_TUNNEL_DOMAIN) ?: ""
                 publicKey = intent.getStringExtra(EXTRA_PUBLIC_KEY) ?: ""
                 isSshMode = intent.getBooleanExtra(EXTRA_SSH_MODE, false)
+                isVlessMode = intent.getBooleanExtra(EXTRA_VLESS_MODE, false)
+                vlessConfigJson = intent.getStringExtra(EXTRA_VLESS_CONFIG) ?: ""
                 socksUsername = intent.getStringExtra(EXTRA_SOCKS_USERNAME)
                 socksPassword = intent.getStringExtra(EXTRA_SOCKS_PASSWORD)
                 transportType = intent.getStringExtra(EXTRA_TRANSPORT_TYPE) ?: "dnstt"
@@ -437,6 +444,64 @@ class DnsttVpnService : VpnService() {
         }
     }
 
+
+    private fun startXrayCore(): Boolean {
+        stopXrayCore()
+        if (vlessConfigJson.isBlank()) throw IllegalStateException("Xray VLESS config is empty")
+        val binary = java.io.File(applicationInfo.nativeLibraryDir, "libxray.so")
+        if (!binary.exists()) {
+            throw IllegalStateException("Xray ARM64 core is missing from the APK (libxray.so)")
+        }
+        if (!binary.canExecute()) binary.setExecutable(true, true)
+        if (!binary.canExecute()) throw IllegalStateException("Xray core binary is not executable")
+        val configFile = java.io.File(filesDir, "xray-vless-config.json")
+        configFile.writeText(vlessConfigJson, Charsets.UTF_8)
+        Log.i(TAG, "Starting Xray-core VLESS WS + TLS on local SOCKS5 127.0.0.1:1080")
+        val process = ProcessBuilder(binary.absolutePath, "run", "-c", configFile.absolutePath)
+            .redirectErrorStream(true)
+            .start()
+        xrayProcess = process
+        Thread({
+            try {
+                process.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    lines.forEach { line -> Log.i(TAG, "Xray: $line") }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Xray log reader ended: ${t.message}")
+            }
+        }, "Xray-Log").apply { isDaemon = true; start() }
+
+        val deadline = System.currentTimeMillis() + 15000
+        while (System.currentTimeMillis() < deadline) {
+            if (!process.isAlive) {
+                throw IllegalStateException("Xray core exited during startup (code=${process.exitValue()})")
+            }
+            if (verifySocks5Listening()) {
+                Log.i(TAG, "Xray SOCKS5 inbound is ready at 127.0.0.1:1080")
+                stateCallback?.invoke("log:Xray core started; local SOCKS5 inbound ready")
+                return true
+            }
+            Thread.sleep(250)
+        }
+        throw IllegalStateException("Xray core did not open SOCKS5 port 1080 within 15 seconds")
+    }
+
+    private fun stopXrayCore() {
+        val process = xrayProcess
+        xrayProcess = null
+        if (process != null) {
+            try { process.destroy() } catch (_: Throwable) {}
+            try {
+                if (!process.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    process.destroyForcibly()
+                }
+            } catch (_: Throwable) {
+                try { process.destroyForcibly() } catch (_: Throwable) {}
+            }
+            Log.i(TAG, "Xray core process stopped")
+        }
+    }
+
     private fun connect() {
         if (isRunning.get()) {
             Log.d(TAG, "VPN already running")
@@ -462,7 +527,7 @@ class DnsttVpnService : VpnService() {
             Log.i(TAG, "TUN address inayotumika: 10.8.0.2/24")
             Log.i(TAG, "TUN default route: 0.0.0.0/0; MTU=$vpnMtu")
             val builder = Builder()
-                .setSession("DNSTT VPN")
+                .setSession(if (isVlessMode) "ETUZA VLESS VPN" else "ETUZA DNSTT VPN")
                 .addAddress("10.8.0.2", 24)
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer("8.8.8.8")
@@ -508,9 +573,11 @@ class DnsttVpnService : VpnService() {
             Thread.sleep(500)
             Log.d(TAG, "VPN routing settled")
 
-            // In SSH mode, the SOCKS5 proxy is already running (started by MainActivity)
-            // In normal mode, start the appropriate tunnel client
-            if (!isSshMode) {
+            // Each profile type owns a separate upstream engine. VLESS starts Xray only;
+            // DNSTT starts the existing DNSTT client; SSH profiles reuse their SSH SOCKS proxy.
+            if (isVlessMode) {
+                if (!startXrayCore()) throw IllegalStateException("Xray VLESS engine failed to start")
+            } else if (!isSshMode) {
                 if (transportType == "slipstream") {
                     Log.d(TAG, "Starting slipstream client")
                     if (!startSlipstreamClient()) {
@@ -595,6 +662,7 @@ class DnsttVpnService : VpnService() {
             Log.e(TAG, "TUN failed: $errorDetail", t)
             shouldRun.set(false)
             isRunning.set(false)
+            if (isVlessMode) stopXrayCore()
             trafficStatsProvider = null
             try { vpnInterface?.close() } catch (cleanup: Throwable) {
                 recordCrash("TUN descriptor close failed", cleanup)
@@ -906,6 +974,7 @@ class DnsttVpnService : VpnService() {
 
     private fun disconnect() {
         Log.d(TAG, "Disconnecting VPN")
+        LanHttpProxy.stop()
 
         shouldRun.set(false)
 
@@ -938,8 +1007,10 @@ class DnsttVpnService : VpnService() {
         }
         vpnInterface = null
 
-        // Stop tunnel client (only if not in SSH mode, since SSH mode manages its own)
-        if (!isSshMode) {
+        // Stop exactly the selected upstream engine.
+        if (isVlessMode) {
+            stopXrayCore()
+        } else if (!isSshMode) {
             if (transportType == "slipstream") {
                 stopSlipstreamClient()
             } else {
@@ -952,6 +1023,8 @@ class DnsttVpnService : VpnService() {
 
         isRunning.set(false)
         isSshMode = false
+        isVlessMode = false
+        vlessConfigJson = ""
         stateCallback?.invoke("disconnected")
 
         // Remove notification and stop service
@@ -1011,17 +1084,17 @@ class DnsttVpnService : VpnService() {
         )
 
         // Use correct protocol name based on transport type
-        val protocolName = if (transportType == "slipstream") "Slipstream" else "DNSTT"
+        val protocolName = when { isVlessMode -> "VLESS / Xray"; transportType == "slipstream" -> "Slipstream"; else -> "DNSTT" }
 
         val (title, text, icon) = when (state) {
             "connecting" -> Triple(
                 "$protocolName VPN Connecting...",
-                "Establishing tunnel via $dnsServer",
+                "Preparing secure tunnel",
                 android.R.drawable.ic_popup_sync
             )
             "connected" -> Triple(
                 "$protocolName VPN Connected",
-                "Tunneling via $dnsServer",
+                "Secure tunnel is active",
                 android.R.drawable.ic_lock_lock
             )
             "disconnecting" -> Triple(
