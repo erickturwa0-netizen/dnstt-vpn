@@ -439,7 +439,7 @@ class SshTunnelClient(
 
             Log.d(TAG, "SOCKS5 CONNECT request to $host:$port")
 
-            // Limit active application channels separately from the reserved DNS pool.
+            // Keep application channels bounded; DNS workers retain separate reserved capacity.
             var dataChannel: ChannelDirectTCPIP? = null
             var dataPermitHeld = false
             try {
@@ -450,7 +450,66 @@ class SshTunnelClient(
                 ) {
                     Log.w(TAG, "SSH data-channel pool full; timed out opening $host:$port")
                     sendSocksError(output, 0x01)
-                    clientSocket.close()
+                    return@withContext
+                }
+                dataPermitHeld = true
+
+                val openedChannel = session?.openChannel("direct-tcpip") as? ChannelDirectTCPIP
+                    ?: throw IOException("Could not open SSH direct-tcpip channel")
+                dataChannel = openedChannel
+                openedChannel.setHost(host)
+                openedChannel.setPort(port)
+                openedChannel.connect(10_000)
+
+                output.write(byteArrayOf(
+                    0x05, 0x00, 0x00, 0x01,
+                    0x00, 0x00, 0x00, 0x00,
+                    0x00, 0x00
+                ))
+                output.flush()
+
+                val sshInput = openedChannel.inputStream
+                val sshOutput = openedChannel.outputStream
+
+                val uploadJob = scope.launch {
+                    try {
+                        val buffer = ByteArray(32768)
+                        while (isActive) {
+                            val count = input.read(buffer)
+                            if (count <= 0) break
+                            sshOutput.write(buffer, 0, count)
+                            sshOutput.flush()
+                        }
+                    } catch (_: Exception) {
+                        // Client socket or SSH channel closed.
+                    }
+                }
+
+                val downloadJob = scope.launch {
+                    try {
+                        val buffer = ByteArray(32768)
+                        while (isActive) {
+                            val count = sshInput.read(buffer)
+                            if (count <= 0) break
+                            output.write(buffer, 0, count)
+                            output.flush()
+                        }
+                    } catch (_: Exception) {
+                        // Client socket or SSH channel closed.
+                    }
+                }
+
+                uploadJob.join()
+                downloadJob.cancel()
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to forward to $host:$port: ${e.message}")
+                sendSocksError(output, 0x01)
+            } finally {
+                try { dataChannel?.disconnect() } catch (_: Exception) {}
+                if (dataPermitHeld) dataChannelPermits.release()
+                try { clientSocket.close() } catch (_: Exception) {}
+            }
+
         } catch (e: Exception) {
             Log.e(TAG, "SOCKS client error: ${e.message}")
             try { clientSocket.close() } catch (_: Exception) {}
