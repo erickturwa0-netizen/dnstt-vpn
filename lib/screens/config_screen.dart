@@ -140,27 +140,6 @@ class ConfigScreen extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton.icon(
-                      onPressed: () async {
-                        try {
-                          final info = await HardwareId.getCurrentInfo();
-                          await Clipboard.setData(ClipboardData(text: info.toShareText()));
-                          if (!context.mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('This phone HWID copied.')),
-                          );
-                        } catch (e) {
-                          if (!context.mounted) return;
-                          setState(() => error = 'Could not read this phone HWID: $e');
-                        }
-                      },
-                      icon: const Icon(Icons.copy),
-                      label: const Text('COPY THIS PHONE HWID'),
-                    ),
-                  ),
                 ],
                 if (error.isNotEmpty)
                   Padding(
