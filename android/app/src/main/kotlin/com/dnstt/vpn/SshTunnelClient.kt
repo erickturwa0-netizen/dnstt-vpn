@@ -561,12 +561,28 @@ class SshTunnelClient(
                     val endpoint = InetSocketAddress(packet.address, packet.port)
                     clientUdpEndpoint.set(endpoint)
 
-                    // Keep the IPv4-only TUN from selecting AAAA results that
-                    // this packet engine cannot route through an IPv6 interface.
-                    if (target.port == 53 && isAaaaDnsQuery(target.payload)) {
-                        val answer = buildAaaaNoDataResponse(target.payload)
-                        val frame = buildSocksUdpResponse(target.host, target.port, answer)
-                        relaySocket.send(DatagramPacket(frame, frame.size, endpoint))
+                    // DNS packets use the dedicated persistent resolver pool.
+                    // This avoids creating a new SSH exec channel/Python relay for DNS.
+                    if (target.port == 53) {
+                        if (isAaaaDnsQuery(target.payload)) {
+                            val answer = buildAaaaNoDataResponse(target.payload)
+                            val frame = buildSocksUdpResponse(target.host, 53, answer)
+                            relaySocket.send(DatagramPacket(frame, frame.size, endpoint))
+                        } else {
+                            val resolverHost = target.host
+                            dispatchDnsQuery(resolverHost, target.payload) { answer ->
+                                if (associationRunning.get() && !relaySocket.isClosed) {
+                                    val frame = buildSocksUdpResponse(resolverHost, 53, answer)
+                                    try {
+                                        relaySocket.send(DatagramPacket(frame, frame.size, endpoint))
+                                    } catch (sendError: Exception) {
+                                        if (associationRunning.get()) {
+                                            Log.w(TAG, "DNS response relay failed: ${sendError.message}")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         continue
                     }
 
@@ -1179,42 +1195,9 @@ sock.close()
         }
     }
 
-    /** Send one DNS query using the SSH server's direct-tcpip channel to resolver:53. */
-    private fun forwardDnsOverSsh(host: String, payload: ByteArray): ByteArray? {
-        val activeSession = session
-        if (activeSession == null || !activeSession.isConnected) {
-            throw IOException("SSH session is not connected")
-        }
-
-        val channel = activeSession.openChannel("direct-tcpip") as? ChannelDirectTCPIP
-            ?: throw IOException("Could not create SSH DNS channel")
-        try {
-            channel.setHost(host)
-            channel.setPort(53)
-            channel.connect(15000)
-            val channelInput = channel.inputStream
-            val channelOutput = channel.outputStream
-
-            channelOutput.write(byteArrayOf(
-                ((payload.size shr 8) and 0xFF).toByte(),
-                (payload.size and 0xFF).toByte()
-            ))
-            channelOutput.write(payload)
-            channelOutput.flush()
-
-            val responseLengthBytes = readExact(channelInput, 2)
-                ?: throw IOException("DNS TCP response length missing")
-            val responseLength = ((responseLengthBytes[0].toInt() and 0xFF) shl 8) or
-                (responseLengthBytes[1].toInt() and 0xFF)
-            if (responseLength <= 0 || responseLength > 65535) {
-                throw IOException("Invalid DNS TCP response length: $responseLength")
-            }
-            return readExact(channelInput, responseLength)
-                ?: throw IOException("Incomplete DNS TCP response")
-        } finally {
-            channel.disconnect()
-        }
-    }
+    /** Reuse one of the eight persistent SSH DNS channels. */
+    private fun forwardDnsOverSsh(host: String, payload: ByteArray): ByteArray =
+        dnsWorkerPool.query(host, payload)
 
     private fun sendSocksError(output: java.io.OutputStream, errorCode: Int) {
         try {
