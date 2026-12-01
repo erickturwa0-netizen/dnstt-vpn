@@ -7,7 +7,7 @@ on:
   push:
     branches: [ main, master, integrate/dnstt-xyz-engine, feature/lan-vpn-sharing, perf/native-gvisor-ssh-pools ]
   pull_request:
-    branches: [ main, master, integrate/dnstt-xyz-engine ]
+    branches: [ main, master, integrate/dnstt-xyz-engine, feature/lan-vpn-sharing ]
   workflow_dispatch:
 
 jobs:
