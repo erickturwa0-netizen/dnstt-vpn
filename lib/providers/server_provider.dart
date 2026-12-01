@@ -163,13 +163,56 @@ class ServerProvider extends ChangeNotifier {
       expiresAt = DateTime.parse(payload['expiresAt'] as String).toLocal();
     } else {
       final decoded = jsonDecode(trimmed);
-      if (decoded is! List) throw const FormatException('Invalid Config File');
-      serverItems = decoded;
+      if (decoded is Map<String, dynamic>) {
+        serverItems = [decoded];
+      } else if (decoded is List) {
+        serverItems = decoded;
+      } else {
+        throw const FormatException('Invalid Config File');
+      }
     }
 
     final added = <Server>[];
     for (final item in serverItems) {
       if (item is! Map<String, dynamic>) continue;
+      final isVless = (item['v2rProtocol'] as String? ?? '').toLowerCase() == 'vless' ||
+          (item['type'] as String? ?? '').toLowerCase() == 'vless' ||
+          (item['tunnelType'] as String? ?? '').toLowerCase() == 'direct_v2r';
+      if (isVless) {
+        final host = (item['v2rHost'] as String? ?? item['vlessHost'] as String? ?? '').trim();
+        final uuid = (item['v2rUserId'] as String? ?? item['vlessUuid'] as String? ?? '').trim();
+        final port = int.tryParse((item['v2rPort'] ?? item['vlessPort'] ?? '443').toString()) ?? 443;
+        final sni = (item['v2rTlsSni'] as String? ?? item['vlessSni'] as String? ?? host).trim();
+        final hostHeader = (item['v2rHttpHost'] as String? ?? item['vlessHostHeader'] as String? ?? sni).trim();
+        final path = (item['v2rHttpPath'] as String? ?? item['vlessPath'] as String? ?? '/').trim();
+        if (host.isEmpty || uuid.isEmpty || port < 1 || port > 65535) continue;
+        added.add(Server(
+          name: (item['name'] as String?)?.trim().isNotEmpty == true
+              ? item['name'] as String
+              : 'VLESS - $host',
+          type: 'vless',
+          domain: host,
+          pubkey: '',
+          nameserver: '8.8.8.8:53',
+          sshUser: '',
+          sshPass: '',
+          isCustom: true,
+          isLocked: locked || item['isConfigLock'] == true,
+          expiresAt: expiresAt,
+          id: DateTime.now().millisecondsSinceEpoch.toString() + '_' + added.length.toString(),
+          vlessHost: host,
+          vlessPort: port,
+          vlessUuid: uuid,
+          vlessSni: sni,
+          vlessHostHeader: hostHeader,
+          vlessPath: path.startsWith('/') ? path : '/$path',
+          vlessNetwork: (item['v2rNetwork'] as String? ?? item['vlessNetwork'] as String? ?? 'ws').toLowerCase(),
+          vlessSecurity: (item['v2rTleSecurityType'] as String? ?? item['vlessSecurity'] as String? ?? 'tls').toLowerCase(),
+          vlessFingerprint: (item['v2rTleFingerprintType'] as String? ?? item['vlessFingerprint'] as String? ?? 'chrome').toLowerCase(),
+          vlessAllowInsecure: item['v2rTlsAllowInsecure'] as bool? ?? item['vlessAllowInsecure'] as bool? ?? false,
+        ));
+        continue;
+      }
       final name = item['name'] as String? ?? '';
       final domain = item['domain'] as String? ?? '';
       final pubkey = item['pubkey'] as String? ?? '';
