@@ -20,13 +20,18 @@ class TcpConnection(
     companion object {
         private const val TAG = "TcpConnection"
         private const val INITIAL_SEQ = 1000L
+        private const val TCP_SEQUENCE_MASK = 0xFFFF_FFFFL
+
+        // Keep generated IPv4 packets comfortably below the app's 1500-byte TUN MTU.
+        // 20-byte IPv4 + 20-byte TCP + 1360-byte payload = 1400 bytes.
+        private const val MAX_TCP_PAYLOAD_BYTES = 1360
     }
 
     // Our sequence number (what we've sent to the client)
     private val ourSeq = AtomicLong(INITIAL_SEQ)
 
     // Client's sequence number (what we've received from the client)
-    private var clientSeq: Long = 0
+    @Volatile private var clientSeq: Long = 0
 
     // Initial client sequence from SYN
     private var clientInitialSeq: Long = 0
@@ -40,7 +45,7 @@ class TcpConnection(
 
     fun handleSyn(clientSeqNum: Long): Boolean {
         clientInitialSeq = clientSeqNum
-        clientSeq = clientSeqNum + 1  // After SYN, next expected is seq+1
+        clientSeq = (clientSeqNum + 1) and TCP_SEQUENCE_MASK // SYN consumes one sequence number
 
         // Set up data receive callback
         socks5Client.onDataReceived = { data ->
@@ -61,28 +66,52 @@ class TcpConnection(
     fun handleAck(seqNum: Long, ackNum: Long, payload: ByteArray) {
         when (state) {
             State.SYN_RECEIVED -> {
-                // This is the ACK of our SYN-ACK, connection established
-                if (ackNum == ourSeq.get() + 1) {
-                    ourSeq.incrementAndGet()  // SYN consumed 1 seq
+                // This is the ACK of our SYN-ACK, connection established.
+                if ((ackNum and TCP_SEQUENCE_MASK) == ((ourSeq.get() + 1) and TCP_SEQUENCE_MASK)) {
+                    ourSeq.set((ourSeq.get() + 1) and TCP_SEQUENCE_MASK)
                     state = State.ESTABLISHED
                     Log.d(TAG, "Connection established")
                 }
             }
             State.ESTABLISHED -> {
-                // Data packet
                 if (payload.isNotEmpty()) {
-                    // Forward data to SOCKS5 proxy
-                    socks5Client.send(payload)
-
-                    // Update expected client sequence
-                    clientSeq = seqNum + payload.size
-
-                    // Send ACK for received data
+                    // Ignore retransmitted bytes and do not forward duplicate application
+                    // data twice. Out-of-order data is left unacknowledged so the sender
+                    // retransmits it after receiving our cumulative ACK.
+                    val accepted = acceptClientPayload(seqNum, payload)
+                    if (accepted.isNotEmpty()) {
+                        socks5Client.send(accepted)
+                    }
                     sendAck()
                 }
             }
             else -> {}
         }
+    }
+
+    private fun acceptClientPayload(sequence: Long, payload: ByteArray): ByteArray {
+        val incoming = sequence and TCP_SEQUENCE_MASK
+        val expected = clientSeq and TCP_SEQUENCE_MASK
+        val forwardDistance = (incoming - expected) and TCP_SEQUENCE_MASK
+
+        if (forwardDistance == 0L) {
+            clientSeq = (expected + payload.size.toLong()) and TCP_SEQUENCE_MASK
+            return payload
+        }
+
+        // TCP sequence numbers wrap at 2^32. A distance in the upper half of the
+        // sequence space means the segment starts behind the next expected byte.
+        if (forwardDistance > 0x7FFF_FFFFL) {
+            val duplicatePrefix = (expected - incoming) and TCP_SEQUENCE_MASK
+            if (duplicatePrefix < payload.size.toLong()) {
+                val newBytes = payload.copyOfRange(duplicatePrefix.toInt(), payload.size)
+                clientSeq = (expected + newBytes.size.toLong()) and TCP_SEQUENCE_MASK
+                return newBytes
+            }
+        }
+
+        // Fully duplicated or out-of-order segment: do not pass it upstream.
+        return ByteArray(0)
     }
 
     fun handleFin(seqNum: Long) {
@@ -98,77 +127,93 @@ class TcpConnection(
     }
 
     private fun sendSynAck() {
-        val tcpHeader = TCPHeader(
-            sourcePort = destPort,
-            destinationPort = sourcePort,
-            sequenceNumber = ourSeq.get(),
-            acknowledgmentNumber = clientSeq,
-            dataOffset = 5,
-            flags = TCPHeader.FLAG_SYN or TCPHeader.FLAG_ACK,
-            windowSize = 65535,
-            checksum = 0,
-            urgentPointer = 0,
-            payload = ByteArray(0)
-        )
+        synchronized(outputLock) {
+            val tcpHeader = TCPHeader(
+                sourcePort = destPort,
+                destinationPort = sourcePort,
+                sequenceNumber = ourSeq.get() and TCP_SEQUENCE_MASK,
+                acknowledgmentNumber = clientSeq and TCP_SEQUENCE_MASK,
+                dataOffset = 5,
+                flags = TCPHeader.FLAG_SYN or TCPHeader.FLAG_ACK,
+                windowSize = 65535,
+                checksum = 0,
+                urgentPointer = 0,
+                payload = ByteArray(0)
+            )
 
-        sendTcpPacket(tcpHeader, ByteArray(0))
+            sendTcpPacket(tcpHeader, ByteArray(0))
+        }
     }
 
     private fun sendAck() {
-        val tcpHeader = TCPHeader(
-            sourcePort = destPort,
-            destinationPort = sourcePort,
-            sequenceNumber = ourSeq.get(),
-            acknowledgmentNumber = clientSeq,
-            dataOffset = 5,
-            flags = TCPHeader.FLAG_ACK,
-            windowSize = 65535,
-            checksum = 0,
-            urgentPointer = 0,
-            payload = ByteArray(0)
-        )
+        synchronized(outputLock) {
+            val tcpHeader = TCPHeader(
+                sourcePort = destPort,
+                destinationPort = sourcePort,
+                sequenceNumber = ourSeq.get() and TCP_SEQUENCE_MASK,
+                acknowledgmentNumber = clientSeq and TCP_SEQUENCE_MASK,
+                dataOffset = 5,
+                flags = TCPHeader.FLAG_ACK,
+                windowSize = 65535,
+                checksum = 0,
+                urgentPointer = 0,
+                payload = ByteArray(0)
+            )
 
-        sendTcpPacket(tcpHeader, ByteArray(0))
+            sendTcpPacket(tcpHeader, ByteArray(0))
+        }
     }
 
     private fun sendDataToClient(data: ByteArray) {
-        if (state != State.ESTABLISHED) return
+        if (data.isEmpty() || state != State.ESTABLISHED) return
 
-        val tcpHeader = TCPHeader(
-            sourcePort = destPort,
-            destinationPort = sourcePort,
-            sequenceNumber = ourSeq.get(),
-            acknowledgmentNumber = clientSeq,
-            dataOffset = 5,
-            flags = TCPHeader.FLAG_ACK or TCPHeader.FLAG_PSH,
-            windowSize = 65535,
-            checksum = 0,
-            urgentPointer = 0,
-            payload = data
-        )
+        // SOCKS reads may return up to 32 KiB at once. Do not write that whole
+        // buffer as one raw IP packet: it would exceed the TUN MTU and be dropped.
+        // Split the stream into MTU-safe TCP segments and serialize sequence updates.
+        synchronized(outputLock) {
+            if (state != State.ESTABLISHED) return
+            var offset = 0
+            while (offset < data.size && state == State.ESTABLISHED) {
+                val end = minOf(offset + MAX_TCP_PAYLOAD_BYTES, data.size)
+                val segment = data.copyOfRange(offset, end)
+                val tcpHeader = TCPHeader(
+                    sourcePort = destPort,
+                    destinationPort = sourcePort,
+                    sequenceNumber = ourSeq.get() and TCP_SEQUENCE_MASK,
+                    acknowledgmentNumber = clientSeq and TCP_SEQUENCE_MASK,
+                    dataOffset = 5,
+                    flags = TCPHeader.FLAG_ACK or TCPHeader.FLAG_PSH,
+                    windowSize = 65535,
+                    checksum = 0,
+                    urgentPointer = 0,
+                    payload = segment
+                )
 
-        sendTcpPacket(tcpHeader, data)
-
-        // Update our sequence number
-        ourSeq.addAndGet(data.size.toLong())
+                sendTcpPacket(tcpHeader, segment)
+                ourSeq.set((ourSeq.get() + segment.size.toLong()) and TCP_SEQUENCE_MASK)
+                offset = end
+            }
+        }
     }
 
     private fun sendFinAck() {
-        val tcpHeader = TCPHeader(
-            sourcePort = destPort,
-            destinationPort = sourcePort,
-            sequenceNumber = ourSeq.get(),
-            acknowledgmentNumber = clientSeq,
-            dataOffset = 5,
-            flags = TCPHeader.FLAG_FIN or TCPHeader.FLAG_ACK,
-            windowSize = 65535,
-            checksum = 0,
-            urgentPointer = 0,
-            payload = ByteArray(0)
-        )
+        synchronized(outputLock) {
+            val tcpHeader = TCPHeader(
+                sourcePort = destPort,
+                destinationPort = sourcePort,
+                sequenceNumber = ourSeq.get() and TCP_SEQUENCE_MASK,
+                acknowledgmentNumber = clientSeq and TCP_SEQUENCE_MASK,
+                dataOffset = 5,
+                flags = TCPHeader.FLAG_FIN or TCPHeader.FLAG_ACK,
+                windowSize = 65535,
+                checksum = 0,
+                urgentPointer = 0,
+                payload = ByteArray(0)
+            )
 
-        sendTcpPacket(tcpHeader, ByteArray(0))
-        ourSeq.incrementAndGet()  // FIN consumes 1 seq
+            sendTcpPacket(tcpHeader, ByteArray(0))
+            ourSeq.set((ourSeq.get() + 1) and TCP_SEQUENCE_MASK) // FIN consumes one sequence number
+        }
     }
 
     private fun sendTcpPacket(tcpHeader: TCPHeader, payload: ByteArray) {
