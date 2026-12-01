@@ -153,20 +153,20 @@ class _HomeScreenState extends State<HomeScreen> {
                   Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(servers.selected!.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
                     const SizedBox(height: 3),
-                    Text(servers.selected!.isVless ? 'VLESS WS + TLS' : 'DNSTT + SSH', style: const TextStyle(color: _muted, fontSize: 11)),
+                    
                   ])),
                   const Icon(Icons.check_circle, color: _green),
                 ]),
               )
             else
-              const _InfoPanel(icon: Icons.dns_outlined, color: _muted, title: 'No server selected', message: 'Choose a profile below or update your server list.'),
+              const _InfoPanel(icon: Icons.dns_outlined, color: _muted, title: 'No server selected', message: 'Tap UPDATE SERVERS to load available servers.'),
             const SizedBox(height: 18),
             Row(children: [
               const Expanded(child: Text('AVAILABLE SERVERS', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1))),
               TextButton.icon(onPressed: servers.loading ? null : () => _updateServers(servers), icon: const Icon(Icons.refresh, size: 16), label: const Text('UPDATE')),
             ]),
             if (servers.servers.isEmpty)
-              const _InfoPanel(icon: Icons.cloud_download_outlined, color: _muted, title: 'No profiles yet', message: 'Your server profiles will appear here after importing or updating.'),
+              const _InfoPanel(icon: Icons.cloud_download_outlined, color: _muted, title: 'No profiles yet', message: 'Tap UPDATE SERVERS to get the available servers.'),
             ...servers.servers.map((server) => ServerCard(
               server: server,
               selected: servers.selected?.name == server.name,
