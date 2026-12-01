@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import '../providers/vpn_provider.dart';
 import '../providers/server_provider.dart';
 import '../services/notification_service.dart';
@@ -60,7 +61,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: _green.withOpacity(.35)),
                   ),
-                  child: const Icon(Icons.shield_moon_outlined, color: _green, size: 25),
+                  child: Padding(padding: const EdgeInsets.all(5), child: SvgPicture.asset('assets/etuza_logo.svg', fit: BoxFit.contain)),
                 ),
                 const SizedBox(width: 12),
                 const Expanded(child: Column(
