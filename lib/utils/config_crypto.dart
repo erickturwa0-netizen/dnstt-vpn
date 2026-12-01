@@ -13,9 +13,43 @@ class ConfigCrypto {
     bits: 256,
   );
 
+  static const String linkPrefix = 'etv://';
+
+  /// Wrap an encrypted ETUZA config bundle in the app's shareable URI format.
+  static String toEtvLink(String bundle) {
+    final encoded = base64Url.encode(utf8.encode(bundle)).replaceAll('=', '');
+    return '$linkPrefix$encoded';
+  }
+
+  /// Accept both an ETUZA URI and the legacy JSON bundle format.
+  static String decodeEtvLink(String input) {
+    final value = input.trim();
+    if (!value.toLowerCase().startsWith(linkPrefix)) return value;
+    final encoded = value.substring(linkPrefix.length).trim();
+    if (encoded.isEmpty || encoded.length > 2 * 1024 * 1024) {
+      throw const FormatException('Invalid ETUZA config link');
+    }
+    final normalized = encoded.replaceAll('-', '+').replaceAll('_', '/');
+    final padded = normalized.padRight((normalized.length + 3) ~/ 4 * 4, '=');
+    try {
+      final decoded = utf8.decode(base64Decode(padded));
+      if (!decoded.trimLeft().startsWith('{')) {
+        throw const FormatException('Invalid ETUZA config payload');
+      }
+      return decoded;
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      throw const FormatException('Invalid ETUZA config link');
+    }
+  }
+
+  static bool isEtvLink(String content) =>
+      content.trimLeft().toLowerCase().startsWith(linkPrefix);
+
   static bool isBundle(String content) {
     try {
-      final decoded = jsonDecode(content.trim());
+      final decoded = jsonDecode(decodeEtvLink(content));
       return decoded is Map && decoded['format'] == format;
     } catch (_) {
       return false;
@@ -24,7 +58,7 @@ class ConfigCrypto {
 
   static bool requiresPassword(String content) {
     try {
-      final decoded = jsonDecode(content.trim());
+      final decoded = jsonDecode(decodeEtvLink(content));
       return decoded is Map &&
           decoded['format'] == format &&
           decoded['passwordProtected'] == true;
@@ -92,7 +126,7 @@ class ConfigCrypto {
     String content, {
     String? password,
   }) async {
-    final decoded = jsonDecode(content.trim());
+    final decoded = jsonDecode(decodeEtvLink(content));
     if (decoded is! Map<String, dynamic> || decoded['format'] != format) {
       throw const FormatException('Unsupported config file');
     }
