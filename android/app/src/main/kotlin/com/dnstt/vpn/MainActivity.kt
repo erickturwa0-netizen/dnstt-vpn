@@ -86,7 +86,7 @@ class MainActivity : FlutterActivity() {
                             val rawKey = android.util.Base64.decode(args["key"] as? String ?: "", android.util.Base64.DEFAULT)
                             val key = java.security.KeyFactory.getInstance("RSA").generatePublic(java.security.spec.X509EncodedKeySpec(publicKey))
                             val cipher = java.security.Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
-                            cipher.init(java.security.Cipher.ENCRYPT_MODE, key, java.security.spec.OAEPParameterSpec("SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA256, java.security.spec.PSource.PSpecified.DEFAULT))
+                            cipher.init(java.security.Cipher.ENCRYPT_MODE, key, java.security.spec.OAEPParameterSpec("SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA1, java.security.spec.PSource.PSpecified.DEFAULT))
                             result.success(android.util.Base64.encodeToString(cipher.doFinal(rawKey), android.util.Base64.NO_WRAP))
                         } catch (t: Throwable) { result.error("DEVICE_KEY_WRAP_FAILED", t.message, null) }
                     }
@@ -158,7 +158,7 @@ class MainActivity : FlutterActivity() {
                 android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT
             )
                 .setKeySize(2048)
-                .setDigests(android.security.keystore.KeyProperties.DIGEST_SHA256)
+                .setDigests(android.security.keystore.KeyProperties.DIGEST_SHA256, android.security.keystore.KeyProperties.DIGEST_SHA1)
                 .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
                 .setRandomizedEncryptionRequired(true)
                 .build()
