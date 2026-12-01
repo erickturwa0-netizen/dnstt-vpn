@@ -94,7 +94,7 @@ class VpnProvider extends ChangeNotifier {
       }
       switch (event) {
         case 'dnstt_started':
-          _stage = server.isVless ? 'Starting Xray VLESS...' : 'Connecting DNSTT...';
+          _stage = 'Connecting DNSTT...';
           _status = VpnStatus.connecting;
           _addLog('DNSTT: inaanzisha muunganisho');
           break;
@@ -159,11 +159,16 @@ class VpnProvider extends ChangeNotifier {
     _status = VpnStatus.connecting;
     _connectedServer = server;
     _lastError = null;
-    _stage = 'Connecting DNSTT...';
+    _stage = server.isVless ? 'Starting Xray VLESS...' : 'Connecting DNSTT...';
     _logs.clear();
     _addLog('Profile: ' + server.name);
     if (server.isLocked) {
       _addLog('Locked config: server endpoint details are hidden');
+    } else if (server.isVless) {
+      _addLog('Tunnel: VLESS WS + TLS (Xray-core)');
+      _addLog('VLESS endpoint: ' + server.vlessHost + ':' + server.vlessPort.toString());
+      _addLog('VLESS SNI: ' + server.vlessSni);
+      _addLog('VLESS WebSocket path: ' + server.vlessPath);
     } else {
       _addLog('DNSTT domain: ' + server.domain);
       _addLog('DNS resolver: ' + server.udpTarget);
