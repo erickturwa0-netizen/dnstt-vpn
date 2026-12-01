@@ -101,9 +101,9 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   Future<void> _loadCurrentHardwareId() async {
     setState(() => _loadingHardwareId = true);
     try {
-      final id = await HardwareId.getCurrent();
+      final info = await HardwareId.getCurrentInfo();
       if (!mounted) return;
-      setState(() => _hardwareId.text = id);
+      setState(() => _hardwareId.text = info.toShareText());
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -123,7 +123,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               _user.text.trim().isNotEmpty &&
               _pass.text.trim().isNotEmpty &&
               DnsValidator.isValid(_dns.text)) &&
-      (!_hardwareIdLock || _hardwareId.text.trim().isNotEmpty);
+      (!_hardwareIdLock || HardwareId.isValidShareText(_hardwareId.text));
 
 
 
@@ -206,19 +206,60 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
                   if (_hardwareIdLock) ...[
                     TextField(
                       controller: _hardwareId,
-                      readOnly: _loadingHardwareId,
+                      minLines: 2,
+                      maxLines: 4,
                       decoration: InputDecoration(
-                        labelText: 'Authorized Hardware ID',
-                        helperText: 'Auto-filled from this phone; paste another device ID if needed.',
+                        labelText: 'Authorized Hardware ID / Device Key',
+                        helperText: 'Paste the complete ID copied from the target phone. It includes its public encryption key.',
                         suffixIcon: IconButton(
-                          tooltip: 'Use this phone ID',
-                          icon: _loadingHardwareId
-                              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                              : const Icon(Icons.phone_android),
-                          onPressed: _loadingHardwareId ? null : _loadCurrentHardwareId,
+                          tooltip: 'Paste target device ID',
+                          icon: const Icon(Icons.content_paste),
+                          onPressed: () async {
+                            final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                            if (clip?.text != null) {
+                              _hardwareId.text = clip!.text!.trim();
+                              setState(() {});
+                            }
+                          },
                         ),
                       ),
                       onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _loadingHardwareId ? null : _loadCurrentHardwareId,
+                            icon: _loadingHardwareId
+                                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                                : const Icon(Icons.phone_android),
+                            label: const Text('USE THIS PHONE'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: _loadingHardwareId ? null : () async {
+                              try {
+                                final info = await HardwareId.getCurrentInfo();
+                                await Clipboard.setData(ClipboardData(text: info.toShareText()));
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Hardware ID copied. Send it to the config creator.')),
+                                );
+                              } catch (e) {
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('Copy failed: $e')),
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.copy),
+                            label: const Text('COPY ID'),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ],
