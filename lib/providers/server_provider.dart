@@ -247,8 +247,9 @@ class ServerProvider extends ChangeNotifier {
     if (allowedId.isEmpty) {
       throw const FormatException('This config has an invalid Hardware ID lock.');
     }
+    final targetDevice = HardwareId.parseShareText(allowedId);
     final currentId = await HardwareId.getCurrent();
-    if (currentId.toLowerCase() != allowedId.toLowerCase()) {
+    if (currentId.toLowerCase() != targetDevice.hardwareId.toLowerCase()) {
       throw const FormatException('HARDWARE_ID_MISMATCH: This config is locked to another device.');
     }
   }
