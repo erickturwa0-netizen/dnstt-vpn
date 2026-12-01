@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../models/server.dart';
 import '../services/notification_service.dart';
 import '../services/vpn_service.dart';
+import '../utils/hardware_id.dart';
 
 enum VpnStatus { disconnected, connecting, connected, disconnecting }
 
@@ -189,6 +190,22 @@ class VpnProvider extends ChangeNotifier {
       _addLog('CONNECT BLOCKED: profile ' + server.name + ' ime-expire');
       notifyListeners();
       return;
+    }
+    if (server.hardwareIdLock) {
+      try {
+        final currentId = await HardwareId.getCurrent();
+        if (currentId.toLowerCase() != server.hardwareId.trim().toLowerCase()) {
+          _lastError = 'This config is locked to another device Hardware ID.';
+          _addLog('CONNECT BLOCKED: Hardware ID haijaidhinishwa kwa config hii');
+          notifyListeners();
+          return;
+        }
+      } catch (e) {
+        _lastError = 'Could not verify this device Hardware ID.';
+        _addLog('CONNECT BLOCKED: imeshindwa kuthibitisha Hardware ID');
+        notifyListeners();
+        return;
+      }
     }
     _status = VpnStatus.connecting;
     _connectedServer = server;
