@@ -146,6 +146,38 @@ class ServerProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<int> importCloudConfig(String url) async {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !uri.hasScheme || (uri.scheme != 'https' && uri.scheme != 'http') || uri.host.isEmpty) {
+      throw const FormatException('Enter a valid Cloud Config URL');
+    }
+    final response = await http.get(uri, headers: const {'Accept': 'application/json'})
+        .timeout(const Duration(seconds: 20));
+    if (response.statusCode != 200) {
+      throw FormatException('Cloud Config server returned HTTP ${response.statusCode}');
+    }
+    final decoded = jsonDecode(response.body);
+    dynamic payload = decoded;
+    if (decoded is Map<String, dynamic>) {
+      if (decoded.containsKey('configs')) {
+        payload = decoded['configs'];
+      } else if (decoded.containsKey('servers')) {
+        payload = decoded['servers'];
+      }
+    }
+    if (payload is! List && payload is! Map<String, dynamic>) {
+      throw const FormatException('Cloud Config must return a JSON object or list');
+    }
+    // Cloud Config accepts ETUZA server profiles only, not Tunnel Tweak exports.
+    final items = payload is List ? payload : [payload];
+    for (final item in items) {
+      if (item is Map && (item.containsKey('v2rProtocol') || item.containsKey('v2rHost') || item['tunnelType'] == 'direct_v2r')) {
+        throw const FormatException('Tunnel Tweak format is not supported. Publish ETUZA Cloud Config JSON instead.');
+      }
+    }
+    return importFromContent(jsonEncode(payload));
+  }
+
   Future<int> importFromContent(String content, {String? password}) async {
     final trimmed = content.trim();
     List<dynamic> serverItems;
@@ -163,12 +195,16 @@ class ServerProvider extends ChangeNotifier {
       expiresAt = DateTime.parse(payload['expiresAt'] as String).toLocal();
     } else {
       final decoded = jsonDecode(trimmed);
-      if (decoded is Map<String, dynamic>) {
+      if (decoded is Map<String, dynamic> && decoded['configs'] is List) {
+        serverItems = decoded['configs'] as List;
+      } else if (decoded is Map<String, dynamic> && decoded['servers'] is List) {
+        serverItems = decoded['servers'] as List;
+      } else if (decoded is Map<String, dynamic>) {
         serverItems = [decoded];
       } else if (decoded is List) {
         serverItems = decoded;
       } else {
-        throw const FormatException('Invalid Config File');
+        throw const FormatException('Invalid Cloud Config File');
       }
     }
 
