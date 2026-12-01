@@ -140,7 +140,6 @@ class VpnProvider extends ChangeNotifier {
           _stopStats();
             break;
         case 'disconnected':
-          final wasConnected = _status == VpnStatus.connected;
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
