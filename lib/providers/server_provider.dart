@@ -7,8 +7,7 @@ import '../utils/dns_validator.dart';
 import '../utils/config_crypto.dart';
 
 class ServerProvider extends ChangeNotifier {
-  static const String serversUrl =
-      'https://raw.githubusercontent.com/erickturwa0-netizen/vpn-configs/main/servers.json';
+  static const String serversUrl = 'https://etuza.floot.app/_api/public-servers';
 
   List<Server> _remoteServers = [];
   List<Server> _customServers = [];
@@ -59,45 +58,105 @@ class ServerProvider extends ChangeNotifier {
   Future<bool> updateServers({bool silent = false}) async {
     if (!silent) { _loading = true; _error = null; notifyListeners(); }
     try {
-      final res = await http.get(Uri.parse(serversUrl)).timeout(const Duration(seconds: 15));
-      if (res.statusCode == 200) {
-        final decoded = jsonDecode(res.body);
-        if (decoded is! List) throw const FormatException('Expected a JSON array');
-        final parsed = <Server>[];
-        for (final item in decoded) {
-          if (item is! Map<String, dynamic>) throw const FormatException('Invalid server entry');
-          final name = item['name'] as String? ?? '';
-          final domain = item['domain'] as String? ?? '';
-          final pubkey = item['pubkey'] as String? ?? '';
-          final sshUser = item['ssh_user'] as String? ?? '';
-          final sshPass = item['ssh_pass'] as String? ?? '';
-          var ns = item['nameserver'] as String? ?? '';
-          if (ns.isNotEmpty && !ns.contains(':')) ns = ns + ':53';
-          if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty ||
-              !ns.endsWith(':53') || (item['transport'] != null && item['transport'] != 'udp')) {
-            throw const FormatException('Invalid server configuration');
-          }
-          final normalized = Map<String, dynamic>.from(item)..['nameserver'] = ns;
-          final server = Server.fromJson(normalized);
-          if (server.isActive) parsed.add(server);
-        }
-        _remoteServers = parsed;
-        _lastUpdatedCount = parsed.length;
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('servers_json', jsonEncode(parsed.map((s) => s.toJson()).toList()));
-        if (_selected == null && servers.isNotEmpty) _selected = servers.first;
-        _error = null;
-        _loading = false;
-        notifyListeners();
-        return true;
+      final res = await http.get(
+        Uri.parse(serversUrl),
+        headers: const {'Accept': 'application/json', 'Cache-Control': 'no-cache'},
+      ).timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) {
+        throw FormatException('Server Manager HTTP ${res.statusCode}');
       }
-      _error = 'Failed (' + res.statusCode.toString() + ')';
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map<String, dynamic> || decoded['servers'] is! List) {
+        throw const FormatException('Invalid ETUZA Server Manager response');
+      }
+      final parsed = <Server>[];
+      var skippedWithoutCredentials = 0;
+      for (final raw in decoded['servers'] as List) {
+        if (raw is! Map) continue;
+        final item = Map<String, dynamic>.from(raw);
+        final protocol = (item['protocol'] ?? item['type'] ?? 'DNSTT').toString().toUpperCase();
+        final expiry = item['expiresAt']?.toString();
+        final common = <String, dynamic>{
+          'name': (item['name'] ?? 'ETUZA Server').toString(),
+          'country': (item['country'] ?? 'XX').toString(),
+          'isActive': true,
+          'id': (item['id'] ?? '').toString(),
+          if (expiry != null && expiry.isNotEmpty) 'expiresAt': expiry,
+        };
+        if (protocol.contains('VLESS')) {
+          final host = (item['host'] ?? '').toString().trim();
+          final uuid = (item['vlessUuid'] ?? '').toString().trim();
+          final port = int.tryParse((item['port'] ?? 443).toString()) ?? 443;
+          if (host.isEmpty || uuid.isEmpty || port < 1 || port > 65535) continue;
+          parsed.add(Server.fromJson({
+            ...common,
+            'type': 'vless',
+            'domain': host,
+            'pubkey': '',
+            'nameserver': '8.8.8.8:53',
+            'ssh_user': '',
+            'ssh_pass': '',
+            'vlessHost': host,
+            'vlessPort': port,
+            'vlessUuid': uuid,
+            'vlessSni': (item['vlessTlsSni'] ?? host).toString(),
+            'vlessHostHeader': (item['vlessWsHost'] ?? item['vlessTlsSni'] ?? host).toString(),
+            'vlessPath': (item['vlessWsPath'] ?? '/').toString(),
+            'vlessNetwork': 'ws',
+            'vlessSecurity': 'tls',
+            'vlessFingerprint': 'chrome',
+            'vlessAllowInsecure': false,
+          }));
+        } else {
+          // The public Server Manager endpoint intentionally never publishes SSH passwords.
+          // DNSTT+SSH profiles are imported only when the owner explicitly supplies a
+          // client credential through a secure, authenticated mechanism.
+          final sshPass = (item['sshPass'] ?? item['ssh_pass'] ?? '').toString();
+          final sshUser = (item['sshUsername'] ?? item['ssh_user'] ?? '').toString();
+          final host = (item['host'] ?? '').toString().trim();
+          final publicKey = (item['publicKey'] ?? item['pubkey'] ?? '').toString();
+          if (host.isEmpty || publicKey.isEmpty || sshUser.isEmpty || sshPass.isEmpty) {
+            skippedWithoutCredentials++;
+            continue;
+          }
+          var resolver = (item['resolver'] ?? '8.8.8.8:53').toString();
+          if (!resolver.contains(':')) resolver = '$resolver:53';
+          parsed.add(Server.fromJson({
+            ...common,
+            'type': 'dnstt',
+            'domain': host,
+            'pubkey': publicKey,
+            'nameserver': resolver,
+            'transport': 'udp',
+            'dnsTransport': (item['dnsTransport'] ?? 'UDP').toString().toLowerCase(),
+            'ssh_user': sshUser,
+            'ssh_pass': sshPass,
+          }));
+        }
+      }
+      if (parsed.isEmpty) {
+        if (skippedWithoutCredentials > 0) {
+          throw const FormatException('Website imetoa DNSTT profiles bila SSH password. Kwa usalama password haichapishwi public; ongeza VLESS profile au tumia credential delivery salama.');
+        }
+        throw const FormatException('Hakuna server profile inayoweza kutumika kwenye website.');
+      }
+      _remoteServers = parsed;
+      _lastUpdatedCount = parsed.length;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('servers_json', jsonEncode(parsed.map((s) => s.toJson()).toList()));
+      if (_selected == null || !_selected!.isCustom) {
+        _selected = servers.isNotEmpty ? servers.first : _selected;
+      }
+      _error = null;
+      _loading = false;
+      notifyListeners();
+      return true;
     } catch (e) {
-      _error = e.toString();
+      _error = e.toString().replaceFirst('FormatException: ', '');
+      _loading = false;
+      notifyListeners();
+      return false;
     }
-    _loading = false;
-    notifyListeners();
-    return false;
   }
 
   void selectServer(Server server) {
