@@ -57,10 +57,6 @@ class VpnProvider extends ChangeNotifier {
   int _uploadTotalBytes = 0;
   bool _hasPreviousStats = false;
   bool _statsBusy = false;
-  Timer? _retryTimer;
-  int _retryAttempt = 0;
-  bool _manualDisconnect = false;
-  Server? _retryServer;
 
   VpnStatus get status => _status;
   Server? get connectedServer => _connectedServer;
@@ -95,7 +91,6 @@ class VpnProvider extends ChangeNotifier {
         _stage = '';
         _stopStats();
         notifyListeners();
-        _scheduleAutoRetry();
         return;
       }
       switch (event) {
@@ -116,9 +111,6 @@ class VpnProvider extends ChangeNotifier {
           _addLog('VPN CONNECTED: tunnel imeunganishwa');
           _connectedAt = DateTime.now();
           _lastError = null;
-          _retryAttempt = 0;
-          _retryTimer?.cancel();
-          _retryTimer = null;
           _startStats();
           _refreshPublicIp();
           final name = _connectedServer?.name ?? 'VPN';
@@ -132,59 +124,34 @@ class VpnProvider extends ChangeNotifier {
           _stage = '';
           _stopStats();
           NotificationService.showError('SSH Failed');
-          _scheduleAutoRetry();
-          break;
+            break;
         case 'dnstt_failed':
           _lastError ??= 'DNSTT Failed: angalia log ya native';
           _addLog('DNSTT FAILED: ' + _lastError!);
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
-          _scheduleAutoRetry();
-          break;
+            break;
         case 'tunnel_failed':
           _lastError ??= 'Tunnel Failed: angalia log ya native';
           _addLog('TUNNEL FAILED: ' + _lastError!);
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
-          _scheduleAutoRetry();
-          break;
+            break;
         case 'disconnected':
           final wasConnected = _status == VpnStatus.connected;
           _status = VpnStatus.disconnected;
           _stage = '';
           _stopStats();
-          if (wasConnected) _scheduleAutoRetry();
           break;
       }
       notifyListeners();
     });
   }
 
-  void _scheduleAutoRetry() {
-    final server = _retryServer ?? _connectedServer;
-    if (_manualDisconnect || server == null || server.isExpired || _retryTimer != null) return;
-    _retryAttempt++;
-    final attempt = _retryAttempt;
-    _addLog('AUTO RETRY $attempt: kujaribu tena baada ya sekunde 3');
-    _retryTimer = Timer(const Duration(seconds: 3), () {
-      _retryTimer = null;
-      if (!_manualDisconnect && _status == VpnStatus.disconnected) {
-        connect(server, isAutoRetry: true);
-      }
-    });
-  }
-
-  Future<void> connect(Server server, {bool isAutoRetry = false}) async {
+  Future<void> connect(Server server) async {
     if (_status == VpnStatus.connecting || _status == VpnStatus.connected) return;
-    if (!isAutoRetry) {
-      _retryTimer?.cancel();
-      _retryTimer = null;
-      _retryAttempt = 0;
-      _retryServer = server;
-      _manualDisconnect = false;
-    }
     if (server.isExpired) {
       _lastError = 'Config expired';
       _addLog('CONNECT BLOCKED: profile ' + server.name + ' ime-expire');
@@ -210,8 +177,6 @@ class VpnProvider extends ChangeNotifier {
     }
     _status = VpnStatus.connecting;
     _connectedServer = server;
-    _retryServer = server;
-    if (isAutoRetry) _addLog('AUTO RETRY: attempt $_retryAttempt');
     _lastError = null;
     _stage = server.isVless ? 'Starting Xray VLESS...' : 'Connecting DNSTT...';
     _logs.clear();
@@ -288,15 +253,10 @@ class VpnProvider extends ChangeNotifier {
       _stage = '';
       _addLog('CONNECT FAILED: ' + _lastError!);
       notifyListeners();
-      _scheduleAutoRetry();
     }
   }
 
   Future<void> disconnect() async {
-    _manualDisconnect = true;
-    _retryTimer?.cancel();
-    _retryTimer = null;
-    _retryAttempt = 0;
     _status = VpnStatus.disconnecting;
     _addLog('VPN: ina disconnect');
     notifyListeners();
@@ -304,7 +264,6 @@ class VpnProvider extends ChangeNotifier {
     _statsTimer?.cancel();
     _status = VpnStatus.disconnected;
     _connectedServer = null;
-    _retryServer = null;
     _currentIp = '—';
     _stage = '';
     _stopStats();
@@ -389,7 +348,6 @@ class VpnProvider extends ChangeNotifier {
   void dispose() {
     _statusSub?.cancel();
     _statsTimer?.cancel();
-    _retryTimer?.cancel();
     super.dispose();
   }
 }
