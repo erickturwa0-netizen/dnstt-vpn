@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -60,62 +59,6 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               DnsValidator.isValid(_dns.text));
 
 
-  Future<void> _importHttpTweak() async {
-    final controller = TextEditingController();
-    final raw = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Import HTTP Tweak JSON'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: TextField(
-            controller: controller,
-            minLines: 8,
-            maxLines: 14,
-            decoration: const InputDecoration(
-              hintText: 'Paste HTTP Tweak JSON here',
-              border: OutlineInputBorder(),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () async {
-            final clip = await Clipboard.getData(Clipboard.kTextPlain);
-            if (clip?.text != null) controller.text = clip!.text!;
-          }, child: const Text('PASTE')),
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('CANCEL')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, controller.text), child: const Text('IMPORT')),
-        ],
-      ),
-    );
-    final content = raw;
-    controller.dispose();
-    if (content == null || content.trim().isEmpty) return;
-    try {
-      final decoded = jsonDecode(content.trim());
-      if (decoded is! Map<String, dynamic> ||
-          (decoded['v2rProtocol'] as String? ?? '').toLowerCase() != 'vless') {
-        throw const FormatException('This JSON is not a supported VLESS HTTP Tweak profile.');
-      }
-      setState(() {
-        _tunnelType = 'vless';
-        _name.text = 'VLESS - ' + (decoded['v2rHost'] ?? 'Imported').toString();
-        _vlessHost.text = (decoded['v2rHost'] ?? '').toString();
-        _vlessPort.text = (decoded['v2rPort'] ?? '443').toString();
-        _vlessUuid.text = (decoded['v2rUserId'] ?? '').toString();
-        _vlessSni.text = (decoded['v2rTlsSni'] ?? '').toString();
-        _vlessHostHeader.text = (decoded['v2rHttpHost'] ?? '').toString();
-        _vlessPath.text = (decoded['v2rHttpPath'] ?? '/').toString();
-        _vlessNetwork.text = (decoded['v2rNetwork'] ?? 'ws').toString();
-        _vlessSecurity.text = (decoded['v2rTleSecurityType'] ?? 'tls').toString();
-        _vlessFingerprint.text = (decoded['v2rTleFingerprintType'] ?? 'chrome').toString();
-        _vlessAllowInsecure = decoded['v2rTlsAllowInsecure'] == true;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('VLESS fields imported. Tap SAVE CONFIG.')));
-    } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Import failed: $e')));
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -137,12 +80,6 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           ),
           const SizedBox(height: 12),
           if (_tunnelType == 'vless') ...[
-            OutlinedButton.icon(
-              onPressed: _importHttpTweak,
-              icon: const Icon(Icons.content_paste),
-              label: const Text('IMPORT HTTP TWEAK JSON'),
-            ),
-            const SizedBox(height: 10),
             TextField(controller: _vlessHost, decoration: const InputDecoration(labelText: 'Server / Host'), onChanged: (_) => setState(() {})),
             const SizedBox(height: 10),
             TextField(controller: _vlessPort, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Port'), onChanged: (_) => setState(() {})),
