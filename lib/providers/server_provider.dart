@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/server.dart';
 import '../utils/dns_validator.dart';
 import '../utils/config_crypto.dart';
+import '../utils/hardware_id.dart';
 
 class ServerProvider extends ChangeNotifier {
   static const String serversUrl = 'https://etuza.floot.app/_api/public-servers';
@@ -240,6 +241,18 @@ class ServerProvider extends ChangeNotifier {
     return importFromContent(jsonEncode(payload));
   }
 
+  Future<void> _validateHardwareBinding(Map<String, dynamic> config) async {
+    if (config['hardwareIdLock'] != true) return;
+    final allowedId = (config['hardwareId'] ?? '').toString().trim();
+    if (allowedId.isEmpty) {
+      throw const FormatException('This config has an invalid Hardware ID lock.');
+    }
+    final currentId = await HardwareId.getCurrent();
+    if (currentId.toLowerCase() != allowedId.toLowerCase()) {
+      throw const FormatException('HARDWARE_ID_MISMATCH: This config is locked to another device.');
+    }
+  }
+
   Future<int> importFromContent(String content, {String? password}) async {
     final trimmed = content.trim();
     List<dynamic> serverItems;
@@ -252,6 +265,7 @@ class ServerProvider extends ChangeNotifier {
       if (server is! Map<String, dynamic>) {
         throw const FormatException('Invalid server configuration');
       }
+      await _validateHardwareBinding(server);
       serverItems = [server];
       locked = payload['locked'] == true;
       expiresAt = DateTime.parse(payload['expiresAt'] as String).toLocal();
@@ -273,6 +287,7 @@ class ServerProvider extends ChangeNotifier {
     final added = <Server>[];
     for (final item in serverItems) {
       if (item is! Map<String, dynamic>) continue;
+      await _validateHardwareBinding(item);
       final isVless = (item['v2rProtocol'] as String? ?? '').toLowerCase() == 'vless' ||
           (item['type'] as String? ?? '').toLowerCase() == 'vless' ||
           (item['tunnelType'] as String? ?? '').toLowerCase() == 'direct_v2r';
