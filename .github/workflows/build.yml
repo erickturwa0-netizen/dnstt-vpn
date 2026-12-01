@@ -179,6 +179,26 @@ jobs:
           ./gradlew clean --no-daemon
           cd ..
           echo "Clean Android build state prepared"
+
+      - name: Package Xray-core Android ARM64 executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          XRAY_VERSION="v26.11.9"
+          curl -fL --retry 3 "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-android-arm64-v8a.zip" -o /tmp/xray-android-arm64.zip
+          mkdir -p /tmp/xray-unpack android/app/src/main/jniLibs/arm64-v8a
+          unzip -q /tmp/xray-android-arm64.zip -d /tmp/xray-unpack
+          XRAY_BIN="$(find /tmp/xray-unpack -type f -name xray -print -quit)"
+          if [ -z "$XRAY_BIN" ]; then
+            echo "::error::Xray Android ARM64 archive did not contain the xray executable"
+            find /tmp/xray-unpack -maxdepth 3 -type f -print
+            exit 1
+          fi
+          cp "$XRAY_BIN" android/app/src/main/jniLibs/arm64-v8a/libxray.so
+          chmod 755 android/app/src/main/jniLibs/arm64-v8a/libxray.so
+          file android/app/src/main/jniLibs/arm64-v8a/libxray.so
+          echo "Packaged Xray ${XRAY_VERSION} Android ARM64 core"
+
       - name: pub get
         run: flutter pub get
       - name: Dart analyze
