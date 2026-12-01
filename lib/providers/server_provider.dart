@@ -17,7 +17,7 @@ class ServerProvider extends ChangeNotifier {
   int _lastUpdatedCount = 0;
   int get lastUpdatedCount => _lastUpdatedCount;
 
-  List<Server> get servers => [..._customServers, ..._remoteServers.where((s) => s.isActive)];
+  List<Server> get servers => _remoteServers.where((s) => s.isActive).toList();
   List<Server> get customServers => List.unmodifiable(_customServers);
   Server? get selected => _selected;
   bool get loading => _loading;
@@ -80,6 +80,7 @@ class ServerProvider extends ChangeNotifier {
           'name': (item['name'] ?? 'ETUZA Server').toString(),
           'country': (item['country'] ?? 'XX').toString(),
           'isActive': true,
+          'isLocked': true,
           'id': (item['id'] ?? '').toString(),
           if (expiry != null && expiry.isNotEmpty) 'expiresAt': expiry,
         };
@@ -108,11 +109,10 @@ class ServerProvider extends ChangeNotifier {
             'vlessAllowInsecure': false,
           }));
         } else {
-          // The public Server Manager endpoint intentionally never publishes SSH passwords.
-          // DNSTT+SSH profiles are imported only when the owner explicitly supplies a
-          // client credential through a secure, authenticated mechanism.
-          final sshPass = (item['sshPass'] ?? item['ssh_pass'] ?? '').toString();
-          final sshUser = (item['sshUsername'] ?? item['ssh_user'] ?? '').toString();
+          // Server credentials are delivered by the ETUZA Server Manager endpoint for runtime connection.
+          // The app UI must never render these private fields.
+          final sshPass = (item['sshPassword'] ?? item['sshPass'] ?? item['ssh_pass'] ?? item['ssh_password'] ?? '').toString();
+          final sshUser = (item['sshUsername'] ?? item['ssh_user'] ?? item['sshUser'] ?? '').toString();
           final host = (item['host'] ?? '').toString().trim();
           final publicKey = (item['publicKey'] ?? item['pubkey'] ?? '').toString();
           if (host.isEmpty || publicKey.isEmpty || sshUser.isEmpty || sshPass.isEmpty) {
