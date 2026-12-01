@@ -53,8 +53,8 @@ class SshTunnelClient(
         private const val TAG = "SshTunnelClient"
         private const val TUNNEL_CONNECT_TIMEOUT_MS = 60_000
         private const val UDP_RELAY_IDLE_TIMEOUT_MS = 90_000L
-        private const val MAX_DATA_CHANNELS = 24
-        private const val DNS_WORKER_COUNT = 8
+        private const val MAX_DATA_CHANNELS = 50
+        private const val DNS_WORKER_COUNT = 20
         private const val DNS_QUEUE_CAPACITY = 128
         private const val DNS_CHANNEL_CONNECT_TIMEOUT_MS = 15_000
         private const val CHANNEL_ACQUIRE_TIMEOUT_SECONDS = 30L
@@ -1018,7 +1018,7 @@ sock.close()
     }
 
     /**
-     * Eight persistent resolver channels, selected round-robin. A failed
+     * Twenty persistent resolver channels, selected round-robin. A failed
      * worker is reopened lazily and the query gets one retry on another worker.
      */
     private inner class SshDnsWorkerPool {
@@ -1211,7 +1211,7 @@ sock.close()
         }
     }
 
-    /** Reuse one of the eight persistent SSH DNS channels. */
+    /** Reuse one of the twenty persistent SSH DNS channels. */
     private fun forwardDnsOverSsh(host: String, payload: ByteArray): ByteArray =
         dnsWorkerPool.query(host, payload)
 
