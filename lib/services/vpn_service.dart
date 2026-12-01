@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -46,6 +47,65 @@ class VpnService {
       });
     } on PlatformException catch (e) {
       debugPrint('VPN start failed: ${e.message}');
+      rethrow;
+    }
+  }
+
+
+  Future<void> startVless({
+    required String host,
+    required int port,
+    required String uuid,
+    required String sni,
+    required String hostHeader,
+    required String path,
+    required String network,
+    required String security,
+    required String fingerprint,
+    required bool allowInsecure,
+  }) async {
+    final config = {
+      'log': {'loglevel': 'warning'},
+      'inbounds': [{
+        'listen': '127.0.0.1',
+        'port': 1080,
+        'protocol': 'socks',
+        'settings': {'auth': 'noauth', 'udp': true, 'ip': '127.0.0.1'}
+      }],
+      'outbounds': [{
+        'tag': 'proxy',
+        'protocol': 'vless',
+        'settings': {
+          'vnext': [{
+            'address': host,
+            'port': port,
+            'users': [{'id': uuid, 'encryption': 'none'}]
+          }]
+        },
+        'streamSettings': {
+          'network': network,
+          'security': security,
+          'tlsSettings': {
+            'serverName': sni,
+            'fingerprint': fingerprint,
+            'allowInsecure': allowInsecure
+          },
+          'wsSettings': {
+            'path': path,
+            'headers': {'Host': hostHeader}
+          }
+        }
+      }],
+      'routing': {'domainStrategy': 'AsIs', 'rules': []}
+    };
+    try {
+      await _method.invokeMethod('start', {
+        'tunnel_type': 'vless',
+        'vless_config': jsonEncode(config),
+        'mtu': 1500,
+      });
+    } on PlatformException catch (e) {
+      debugPrint('VLESS start failed: ${e.message}');
       rethrow;
     }
   }
