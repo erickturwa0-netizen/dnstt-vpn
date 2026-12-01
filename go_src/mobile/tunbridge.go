@@ -13,6 +13,7 @@ import (
 
 	"github.com/xjasonlyu/tun2socks/v2/core"
 	"github.com/xjasonlyu/tun2socks/v2/core/device/iobased"
+	"github.com/xjasonlyu/tun2socks/v2/core/option"
 	tunproxy "github.com/xjasonlyu/tun2socks/v2/proxy"
 	"github.com/xjasonlyu/tun2socks/v2/tunnel"
 	"github.com/xjasonlyu/tun2socks/v2/tunnel/statistic"
@@ -140,6 +141,10 @@ func StartTun2Socks(fd int, mtu int, socksAddress string, socksUsername string, 
 	netStack, err := core.CreateStack(&core.Config{
 		LinkEndpoint:     endpoint,
 		TransportHandler: router,
+		Options: []option.Option{
+			option.WithTCPCongestionControl("cubic"),
+			option.WithTCPModerateReceiveBuffer(true),
+		},
 	})
 	if err != nil {
 		router.Close()
