@@ -163,10 +163,10 @@ class VpnProvider extends ChangeNotifier {
 
   void _scheduleAutoRetry() {
     final server = _retryServer ?? _connectedServer;
-    if (_manualDisconnect || server == null || server.isExpired || _retryTimer != null || _retryAttempt >= 6) return;
+    if (_manualDisconnect || server == null || server.isExpired || _retryTimer != null) return;
     _retryAttempt++;
     final attempt = _retryAttempt;
-    _addLog('AUTO RETRY $attempt/6: kujaribu tena baada ya sekunde 3');
+    _addLog('AUTO RETRY $attempt: kujaribu tena baada ya sekunde 3');
     _retryTimer = Timer(const Duration(seconds: 3), () {
       _retryTimer = null;
       if (!_manualDisconnect && _status == VpnStatus.disconnected) {
@@ -193,7 +193,7 @@ class VpnProvider extends ChangeNotifier {
     _status = VpnStatus.connecting;
     _connectedServer = server;
     _retryServer = server;
-    if (isAutoRetry) _addLog('AUTO RETRY: attempt $_retryAttempt/6');
+    if (isAutoRetry) _addLog('AUTO RETRY: attempt $_retryAttempt');
     _lastError = null;
     _stage = server.isVless ? 'Starting Xray VLESS...' : 'Connecting DNSTT...';
     _logs.clear();
