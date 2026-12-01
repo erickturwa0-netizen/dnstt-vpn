@@ -144,9 +144,7 @@ class ServerProvider extends ChangeNotifier {
       _lastUpdatedCount = parsed.length;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('servers_json', jsonEncode(parsed.map((s) => s.toJson()).toList()));
-      if (_selected == null || !_selected!.isCustom) {
-        _selected = servers.isNotEmpty ? servers.first : _selected;
-      }
+      _selected = parsed.isNotEmpty ? parsed.first : null;
       _error = null;
       _loading = false;
       notifyListeners();
@@ -160,7 +158,7 @@ class ServerProvider extends ChangeNotifier {
   }
 
   void selectServer(Server server) {
-    if (server.isExpired) return;
+    if (server.isCustom || server.isExpired || !_remoteServers.any((item) => item.id == server.id)) return;
     _selected = server;
     notifyListeners();
   }
