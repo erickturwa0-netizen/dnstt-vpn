@@ -158,6 +158,8 @@ class ConfigScreen extends StatelessWidget {
         expiresAt: options['expiresAt'] as DateTime,
         locked: options['locked'] as bool,
         password: options['password'] as String?,
+        hardwareIdLock: server.hardwareIdLock,
+        hardwareId: server.hardwareId,
       );
       final link = ConfigCrypto.toEtvLink(contents);
       if (!context.mounted) return;
