@@ -193,8 +193,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
                     controlAffinity: ListTileControlAffinity.leading,
-                    title: const Text('Bind to Hardware ID'),
-                    subtitle: const Text('Only the ETUZA app on the authorized device can import this config.'),
+                    title: const Text('Lock Config with Hardware ID'),
+                    subtitle: const Text('Encrypt the exported etv:// config for one authorized phone only.'),
                     value: _hardwareIdLock,
                     onChanged: (value) async {
                       setState(() => _hardwareIdLock = value ?? false);
@@ -210,7 +210,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
                       maxLines: 4,
                       decoration: InputDecoration(
                         labelText: 'Authorized Hardware ID / Device Key',
-                        helperText: 'Paste the complete ID copied from the target phone. It includes its public encryption key.',
+                        helperText: 'Paste the full device key copied from the recipient phone. The private key never leaves that phone.',
                         suffixIcon: IconButton(
                           tooltip: 'Paste target device ID',
                           icon: const Icon(Icons.content_paste),
