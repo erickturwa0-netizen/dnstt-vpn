@@ -1089,12 +1089,12 @@ class DnsttVpnService : VpnService() {
         val (title, text, icon) = when (state) {
             "connecting" -> Triple(
                 "$protocolName VPN Connecting...",
-                "Establishing tunnel via $dnsServer",
+                "Preparing secure tunnel",
                 android.R.drawable.ic_popup_sync
             )
             "connected" -> Triple(
                 "$protocolName VPN Connected",
-                "Tunneling via $dnsServer",
+                "Secure tunnel is active",
                 android.R.drawable.ic_lock_lock
             )
             "disconnecting" -> Triple(
