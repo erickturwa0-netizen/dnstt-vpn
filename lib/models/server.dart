@@ -27,6 +27,8 @@ class Server {
   final String vlessSecurity;
   final String vlessFingerprint;
   final bool vlessAllowInsecure;
+  final bool hardwareIdLock;
+  final String hardwareId;
 
   bool get isVless => type.toLowerCase() == 'vless';
 
@@ -59,6 +61,8 @@ class Server {
     this.vlessSecurity = 'tls',
     this.vlessFingerprint = 'chrome',
     this.vlessAllowInsecure = true,
+    this.hardwareIdLock = false,
+    this.hardwareId = '',
   });
 
   bool get isExpired =>
@@ -98,6 +102,8 @@ class Server {
       vlessSecurity: json['vlessSecurity'] as String? ?? 'tls',
       vlessFingerprint: json['vlessFingerprint'] as String? ?? 'chrome',
       vlessAllowInsecure: json['vlessAllowInsecure'] as bool? ?? true,
+      hardwareIdLock: json['hardwareIdLock'] as bool? ?? false,
+      hardwareId: json['hardwareId'] as String? ?? '',
     );
   }
 
@@ -130,6 +136,8 @@ class Server {
         'vlessSecurity': vlessSecurity,
         'vlessFingerprint': vlessFingerprint,
         'vlessAllowInsecure': vlessAllowInsecure,
+        'hardwareIdLock': hardwareIdLock,
+        'hardwareId': hardwareId,
       };
 
   Server copyWith({
@@ -155,6 +163,8 @@ class Server {
     String? vlessSecurity,
     String? vlessFingerprint,
     bool? vlessAllowInsecure,
+    bool? hardwareIdLock,
+    String? hardwareId,
     bool? isCustom,
     String? id,
     bool? isLocked,
@@ -189,6 +199,8 @@ class Server {
       vlessSecurity: vlessSecurity ?? this.vlessSecurity,
       vlessFingerprint: vlessFingerprint ?? this.vlessFingerprint,
       vlessAllowInsecure: vlessAllowInsecure ?? this.vlessAllowInsecure,
+      hardwareIdLock: hardwareIdLock ?? this.hardwareIdLock,
+      hardwareId: hardwareId ?? this.hardwareId,
     );
   }
 
