@@ -956,32 +956,45 @@ sock.close()
             if (payload.isEmpty() || payload.size > 65535) {
                 throw IOException("Invalid DNS query size: ${payload.size}")
             }
-            ensureChannel(host)
-            try {
-                val output = channelOutput ?: throw IOException("DNS worker output is unavailable")
-                val input = channelInput ?: throw IOException("DNS worker input is unavailable")
-                output.write(byteArrayOf(
-                    ((payload.size shr 8) and 0xFF).toByte(),
-                    (payload.size and 0xFF).toByte()
-                ))
-                output.write(payload)
-                output.flush()
 
-                val lengthBytes = readExact(input, 2)
-                    ?: throw IOException("DNS worker response length missing")
-                val responseLength = ((lengthBytes[0].toInt() and 0xFF) shl 8) or
-                    (lengthBytes[1].toInt() and 0xFF)
-                if (responseLength <= 0 || responseLength > 65535) {
-                    throw IOException("Invalid DNS worker response length: $responseLength")
+            // A long-lived SSH direct-tcpip channel can be silently expired by
+            // NAT or the resolver path while JSch still reports it as connected.
+            // Re-open this worker and retry the same DNS transaction once before
+            // failing over to another worker. This avoids repeatedly selecting
+            // a stale worker and spreading channel churn across the whole pool.
+            var lastError: Exception? = null
+            repeat(2) { attempt ->
+                try {
+                    ensureChannel(host)
+                    val output = channelOutput ?: throw IOException("DNS worker output is unavailable")
+                    val input = channelInput ?: throw IOException("DNS worker input is unavailable")
+                    output.write(byteArrayOf(
+                        ((payload.size shr 8) and 0xFF).toByte(),
+                        (payload.size and 0xFF).toByte()
+                    ))
+                    output.write(payload)
+                    output.flush()
+
+                    val lengthBytes = readExact(input, 2)
+                        ?: throw IOException("DNS worker response length missing")
+                    val responseLength = ((lengthBytes[0].toInt() and 0xFF) shl 8) or
+                        (lengthBytes[1].toInt() and 0xFF)
+                    if (responseLength <= 0 || responseLength > 65535) {
+                        throw IOException("Invalid DNS worker response length: $responseLength")
+                    }
+                    val response = readExact(input, responseLength)
+                        ?: throw IOException("Incomplete DNS worker response")
+                    lastUsedAtMs = System.currentTimeMillis()
+                    return@withLock response
+                } catch (e: Exception) {
+                    lastError = e
+                    reset()
+                    if (attempt == 0) {
+                        Log.w(TAG, "DNS worker channel failed; reopening once: ${e.message}")
+                    }
                 }
-                val response = readExact(input, responseLength)
-                    ?: throw IOException("Incomplete DNS worker response")
-                lastUsedAtMs = System.currentTimeMillis()
-                response
-            } catch (e: Exception) {
-                reset()
-                throw e
             }
+            throw lastError ?: IOException("DNS worker failed without a response")
         }
 
         private fun ensureChannel(host: String) {
