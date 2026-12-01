@@ -147,7 +147,9 @@ class ServerProvider extends ChangeNotifier {
       _lastUpdatedCount = parsed.length;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('servers_json', jsonEncode(parsed.map((s) => s.toJson()).toList()));
-      _selected = parsed.isNotEmpty ? parsed.first : null;
+      if (_selected?.isCustom != true || !_customServers.any((item) => item.id == _selected?.id)) {
+        _selected = parsed.isNotEmpty ? parsed.first : null;
+      }
       _error = null;
       _loading = false;
       notifyListeners();
