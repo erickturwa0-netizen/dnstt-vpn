@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -17,7 +16,7 @@ import 'add_config_screen.dart';
 class ConfigScreen extends StatelessWidget {
   const ConfigScreen({super.key});
 
-  Future<Map<String, dynamic>?> _exportOptions(BuildContext context, {bool forceLock = false}) async {
+  Future<Map<String, dynamic>?> _exportOptions(BuildContext context) async {
     final now = DateTime.now();
     var expiry = now.add(const Duration(days: 7));
     var expiryTime = TimeOfDay.fromDateTime(expiry);
@@ -152,7 +151,7 @@ class ConfigScreen extends StatelessWidget {
 
   Future<void> _exportServer(BuildContext context, Server server) async {
     try {
-      final options = await _exportOptions(context, forceLock: server.isLocked);
+      final options = await _exportOptions(context);
       if (options == null || !context.mounted) return;
       final contents = await ConfigCrypto.exportBundle(
         config: server.toJson(),
