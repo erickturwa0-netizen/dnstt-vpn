@@ -57,6 +57,9 @@ class SshTunnelClient(
         private const val DNS_WORKER_COUNT = 20
         private const val DNS_QUEUE_CAPACITY = 128
         private const val DNS_CHANNEL_CONNECT_TIMEOUT_MS = 15_000
+        // Rotate long-lived DNS channels before NAT/SSH middleboxes silently expire them.
+        private const val DNS_CHANNEL_MAX_AGE_MS = 5 * 60 * 1000L
+        private const val DNS_CHANNEL_MAX_IDLE_MS = 60 * 1000L
         private const val CHANNEL_ACQUIRE_TIMEOUT_SECONDS = 30L
         private const val KEX_ORDER =
             "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256"
@@ -945,6 +948,8 @@ sock.close()
         private var targetHost: String? = null
         private var channelInput: InputStream? = null
         private var channelOutput: java.io.OutputStream? = null
+        private var channelCreatedAtMs: Long = 0L
+        private var lastUsedAtMs: Long = 0L
 
         fun query(host: String, payload: ByteArray): ByteArray = lock.withLock {
             if (host.isBlank()) throw IOException("DNS resolver host is empty")
@@ -969,8 +974,10 @@ sock.close()
                 if (responseLength <= 0 || responseLength > 65535) {
                     throw IOException("Invalid DNS worker response length: $responseLength")
                 }
-                readExact(input, responseLength)
+                val response = readExact(input, responseLength)
                     ?: throw IOException("Incomplete DNS worker response")
+                lastUsedAtMs = System.currentTimeMillis()
+                response
             } catch (e: Exception) {
                 reset()
                 throw e
@@ -979,7 +986,11 @@ sock.close()
 
         private fun ensureChannel(host: String) {
             val current = channel
-            if (current != null && current.isConnected && !current.isClosed && targetHost == host) return
+            val now = System.currentTimeMillis()
+            val channelAge = now - channelCreatedAtMs
+            val idleAge = now - lastUsedAtMs
+            if (current != null && current.isConnected && !current.isClosed && targetHost == host &&
+                channelAge < DNS_CHANNEL_MAX_AGE_MS && idleAge < DNS_CHANNEL_MAX_IDLE_MS) return
             reset()
 
             val activeSession = session
@@ -997,6 +1008,8 @@ sock.close()
                 }
                 channel = opened
                 targetHost = host
+                channelCreatedAtMs = System.currentTimeMillis()
+                lastUsedAtMs = channelCreatedAtMs
                 channelInput = opened.inputStream
                 channelOutput = opened.outputStream
             } catch (e: Exception) {
@@ -1011,6 +1024,8 @@ sock.close()
             targetHost = null
             channelInput = null
             channelOutput = null
+            channelCreatedAtMs = 0L
+            lastUsedAtMs = 0L
             try { old?.disconnect() } catch (_: Exception) {}
         }
 
