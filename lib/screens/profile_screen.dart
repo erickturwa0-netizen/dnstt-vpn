@@ -6,6 +6,7 @@ import '../providers/settings_provider.dart';
 import '../providers/server_provider.dart';
 import '../providers/stats_provider.dart';
 import '../providers/vpn_provider.dart';
+import '../utils/hardware_id.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -254,14 +255,38 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
           const SizedBox(height: 8),
           const Text('DEVICE', style: TextStyle(fontWeight: FontWeight.bold)),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.phonelink_lock),
-            title: const Text('Hardware ID'),
-            subtitle: FutureBuilder<String?>(
-              future: const MethodChannel('com.dnstt.vpn/engine').invokeMethod<String>('get_hardware_id'),
-              builder: (context, snapshot) => SelectableText(snapshot.data ?? (snapshot.hasError ? 'Unavailable' : 'Loading…')),
-            ),
+          FutureBuilder<DeviceKeyInfo>(
+            future: HardwareId.getCurrentInfo(),
+            builder: (context, snapshot) {
+              final info = snapshot.data;
+              final shortId = info == null
+                  ? (snapshot.hasError ? 'Unavailable' : 'Loading…')
+                  : info.hardwareId.substring(0, 12).toUpperCase();
+              return ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.phonelink_lock),
+                title: const Text('HARDWARE ID', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                subtitle: Text(shortId, style: const TextStyle(fontSize: 12, letterSpacing: 1.1)),
+                trailing: SizedBox(
+                  height: 34,
+                  child: OutlinedButton.icon(
+                    onPressed: info == null ? null : () async {
+                      await Clipboard.setData(ClipboardData(text: info.toShareText()));
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Hardware ID copied')),
+                      );
+                    },
+                    icon: const Icon(Icons.copy, size: 14),
+                    label: const Text('COPY', style: TextStyle(fontSize: 11)),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
           const Divider(),
           SwitchListTile(
