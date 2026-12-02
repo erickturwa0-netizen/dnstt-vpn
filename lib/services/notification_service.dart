@@ -8,6 +8,7 @@ class NotificationService {
   static const String channelId = 'vpn_service';
   static const String channelName = 'VPN Service';
   static const int _id = 1;
+  static const String updateChannelId = 'etuza_app_updates';
 
   static Future<void> initialize() async {
     const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
@@ -44,6 +45,23 @@ class NotificationService {
           priority: Priority.high,
           ongoing: ongoing,
           autoCancel: !ongoing,
+        ),
+      ),
+    );
+  }
+
+  static Future<void> showUpdateAvailable(String version) async {
+    await _plugin.show(
+      2001,
+      'ETUZA TUNNEL PLUS update available',
+      'Version $version is ready. Tap to open ETUZA and update.',
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          updateChannelId,
+          'ETUZA app updates',
+          importance: Importance.high,
+          priority: Priority.high,
+          autoCancel: true,
         ),
       ),
     );
