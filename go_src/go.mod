@@ -3,6 +3,7 @@ module www.bamsoftware.com/git/dnstt.git
 go 1.24.0
 
 require (
+	github.com/quic-go/quic-go v0.50.1
 	github.com/flynn/noise v1.0.0
 	github.com/refraction-networking/utls v1.6.6
 	github.com/xtaci/kcp-go/v5 v5.6.8
