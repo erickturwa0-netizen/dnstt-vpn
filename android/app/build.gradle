@@ -26,9 +26,25 @@ android {
         jvmTarget = "17"
     }
 
+    signingConfigs {
+        release {
+            def keystorePath = System.getenv("ETUZA_KEYSTORE_PATH")
+            if (keystorePath != null && !keystorePath.isEmpty()) {
+                storeFile file(keystorePath)
+                storePassword System.getenv("ETUZA_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ETUZA_KEY_ALIAS")
+                keyPassword System.getenv("ETUZA_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.debug
+            if (System.getenv("ETUZA_KEYSTORE_PATH") != null) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
             minifyEnabled false
             shrinkResources false
         }
