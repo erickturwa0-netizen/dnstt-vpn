@@ -35,13 +35,31 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   }
   String? _dnsError;
 
+  String? _validateDns(String value) => DnsValidator.validate(value, transport: _dnsTransport);
+
+  void _changeDnsTransport(String? value) {
+    final next = value ?? 'udp';
+    final current = _dns.text.trim();
+    setState(() {
+      _dnsTransport = next;
+      if (next == 'doh' && !current.startsWith('https://')) {
+        _dns.text = 'https://dns.google/dns-query';
+      } else if (next == 'dot' && !current.startsWith('https://')) {
+        _dns.text = current.split(':').first + ':853';
+      } else if ((next == 'udp' || next == 'tcp') && !current.startsWith('https://')) {
+        _dns.text = current.split(':').first + ':53';
+      }
+      _dnsError = _validateDns(_dns.text);
+    });
+  }
+
   bool get _canSave =>
       _name.text.trim().isNotEmpty &&
       _domain.text.trim().isNotEmpty &&
       _pubkey.text.trim().isNotEmpty &&
       _user.text.trim().isNotEmpty &&
       _pass.text.trim().isNotEmpty &&
-      DnsValidator.isValid(_dns.text);
+      DnsValidator.isValid(_dns.text, transport: _dnsTransport);
 
   @override
   Widget build(BuildContext context) {
@@ -90,7 +108,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               hintText: '8.8.8.8:53',
               errorText: _dnsError,
             ),
-            onChanged: (v) => setState(() => _dnsError = v.isEmpty ? null : DnsValidator.validate(v)),
+            onChanged: (v) => setState(() => _dnsError = v.isEmpty ? null : _validateDns(v)),
           ),
           const SizedBox(height: 18),
           const Divider(),
@@ -103,7 +121,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             value: _dnsTransport,
             decoration: const InputDecoration(
               labelText: 'DNS Transport',
-              helperText: 'DNSTT engine currently connects using UDP; TCP / DoT / DoH need transport support.',
+              helperText: 'Auto-failover: UDP → TCP → DoT → DoH if the selected mode fails.',
             ),
             items: const [
               DropdownMenuItem(value: 'udp', child: Text('UDP')),
@@ -111,7 +129,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               DropdownMenuItem(value: 'dot', child: Text('DoT')),
               DropdownMenuItem(value: 'doh', child: Text('DoH')),
             ],
-            onChanged: (v) => setState(() => _dnsTransport = v ?? 'udp'),
+            onChanged: _changeDnsTransport,
           ),
           const SizedBox(height: 12),
           SwitchListTile(
