@@ -27,6 +27,9 @@ class MainActivity : FlutterActivity() {
         @Volatile private var sshClient: SshTunnelClient? = null
         private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val startInProgress = AtomicBoolean(false)
+        private const val DNS_CACHE_TTL_MS = 10 * 60 * 1000L
+        private data class DnsTransportCacheEntry(val kind: String, val endpoint: String, val savedAt: Long)
+        private val dnsTransportCache = mutableMapOf<String, DnsTransportCacheEntry>()
     }
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingStartResult: MethodChannel.Result? = null
@@ -248,15 +251,27 @@ class MainActivity : FlutterActivity() {
         val selected = dnsTransport.lowercase().ifBlank { "udp" }
         val supported = listOf("udp", "tcp", "dot", "doh")
         require(selected in supported) { "Unsupported DNS transport: $selected" }
-        val order = listOf(selected) + supported.filter { it != selected }
         val fallbackEndpoints = mapOf(
             "udp" to "1.1.1.1:53", "tcp" to "1.1.1.1:53",
             "dot" to "1.1.1.1:853", "doh" to "https://cloudflare-dns.com/dns-query"
         )
+        // Remember the last successful transport briefly, so reconnects try a
+        // known-good path first instead of repeating a slow sequence of failures.
+        val cacheKey = "$primaryEndpoint|$domain"
+        val remembered = synchronized(dnsTransportCache) {
+            dnsTransportCache[cacheKey]?.takeIf { System.currentTimeMillis() - it.savedAt < DNS_CACHE_TTL_MS }
+        }
+        val order = (listOfNotNull(remembered?.kind, selected) + supported)
+            .distinct().filter { it in supported }
+        if (remembered != null) postEvent("log:DNS smart cache: trying recently successful " + remembered.kind.uppercase() + " first")
         var lastError: Throwable? = null
         for ((index, kind) in order.withIndex()) {
             if (!continueStarting || !startInProgress.get()) throw java.util.concurrent.CancellationException("Connection cancelled by user")
-            val endpoint = if (kind == selected) normalizeDnsEndpoint(primaryEndpoint, kind) else fallbackEndpoints.getValue(kind)
+            val endpoint = when {
+                kind == selected -> normalizeDnsEndpoint(primaryEndpoint, kind)
+                remembered?.kind == kind -> remembered.endpoint
+                else -> fallbackEndpoints.getValue(kind)
+            }
             var candidate: mobile.DnsttClient? = null
             try {
                 postEvent("log:DNS failover attempt " + (index + 1) + "/" + order.size + ": " + kind.uppercase() + " via " + endpoint)
@@ -270,6 +285,10 @@ class MainActivity : FlutterActivity() {
                 postEvent("log:DNS options: authoritative=" + authoritativeMode + ", autoTune=" + (autoTune && kind == "udp") + ", querySize=" + dnsQuerySize)
                 candidate.start()
                 if (candidate.isRunning != true) throw IllegalStateException("DNSTT client did not enter running state")
+                synchronized(dnsTransportCache) {
+                    dnsTransportCache[cacheKey] = DnsTransportCacheEntry(kind, endpoint, System.currentTimeMillis())
+                }
+                postEvent("log:DNS smart cache: saved " + kind.uppercase() + " as last known-good for 10 minutes")
                 postEvent("log:DNS failover selected " + kind.uppercase() + " via " + endpoint)
                 return Pair(candidate, endpoint)
             } catch (t: Throwable) {
