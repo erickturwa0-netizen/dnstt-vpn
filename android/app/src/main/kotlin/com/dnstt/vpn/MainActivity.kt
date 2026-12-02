@@ -243,7 +243,7 @@ class MainActivity : FlutterActivity() {
 
     private fun normalizeDnsEndpoint(endpoint: String, dnsTransport: String = "udp"): String {
         val value = endpoint.trim()
-        if (value.isEmpty()) return if (dnsTransport == "dot") "8.8.8.8:853" else if (dnsTransport == "doh") "https://dns.google/dns-query" else "8.8.8.8:53"
+        if (value.isEmpty()) return if (dnsTransport == "dot") "8.8.8.8:853" else if (dnsTransport == "doq") "dns.google:853" else if (dnsTransport == "doh") "https://dns.google/dns-query" else "8.8.8.8:53"
         if (dnsTransport == "doh" && value.contains("://")) return value
         if (value.startsWith("[")) {
             val close = value.indexOf(']')
@@ -251,7 +251,7 @@ class MainActivity : FlutterActivity() {
             return "$value:${if (dnsTransport == "dot" || dnsTransport == "doq") 853 else 53}"
         }
         return when (value.count { it == ':' }) {
-            0 -> "$value:${if (dnsTransport == "dot") 853 else 53}"
+            0 -> "$value:${if (dnsTransport == "dot" || dnsTransport == "doq") 853 else 53}"
             1 -> value
             else -> "[$value]:${if (dnsTransport == "doq" || dnsTransport == "dot") 853 else 53}"
         }
