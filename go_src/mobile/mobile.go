@@ -183,11 +183,20 @@ func (c *DnsttClient) Start() error {
 	capacity := dnsNameCapacity(domain)
 	if c.autoTune {
 		probed := probeResolverQueryCapacity(pconn, remoteAddr, domain)
-		if probed > 0 && probed < capacity {
-			capacity = probed
-			log.Printf("Auto-tune selected DNS query capacity: %d bytes", capacity)
+		if probed > 0 {
+			// Keep 10% headroom below the largest accepted question size to
+			// reduce fragmentation and resolver-edge timeouts on mobile links.
+			safeCapacity := probed * 90 / 100
+			if safeCapacity < capacity {
+				capacity = safeCapacity
+			}
+			log.Printf("Adaptive MTU selected safe DNS capacity: %d bytes (probe=%d)", capacity, probed)
 		} else {
-			log.Printf("Auto-tune kept calculated DNS query capacity: %d bytes", capacity)
+			// If probing is blocked or inconclusive, prefer a conservative
+			// starting size. The tunnel can still be started without guessing
+			// that the resolver accepts the maximum DNS name.
+			capacity = capacity * 50 / 100
+			log.Printf("Adaptive MTU probe inconclusive; using conservative DNS capacity: %d bytes", capacity)
 		}
 	}
 	if c.querySize > 0 {
@@ -198,7 +207,7 @@ func (c *DnsttClient) Start() error {
 		pconn.Close()
 		return fmt.Errorf("domain %s leaves only %d bytes for payload", domain, mtu)
 	}
-	log.Printf("effective MTU %d", mtu)
+	log.Printf("Packet optimizer: transport=%s DNS capacity=%d bytes KCP MTU=%d", c.dnsTransport, capacity, mtu)
 
 	// Wrap in DNSPacketConn
 	dnsConn := newDNSPacketConn(pconn, remoteAddr, domain, c.authoritativeMode)
