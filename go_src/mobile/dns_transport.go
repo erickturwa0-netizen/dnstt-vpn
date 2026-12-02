@@ -62,36 +62,59 @@ func (c *dnsStreamPacketConn) exchange(q []byte) ([]byte, error) {
 		return c.exchangeDoH(q, c.client)
 	case "doh3":
 		return c.exchangeDoH3(q)
-	default: return nil,fmt.Errorf("unsupported DNS transport %q",c.transport)
-	}
-}
-
-func (c *dnsStreamPacketConn) exchangeDoH(q []byte, client *http.Client) ([]byte, error) {
-		req, err := http.NewRequest(http.MethodPost, c.endpoint, bytes.NewReader(q)); if err != nil { return nil, err }
-		req.Header.Set("Content-Type", "application/dns-message")
-		req.Header.Set("Accept", "application/dns-message")
-		resp, err := client.Do(req); if err != nil { return nil, err }; defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK { return nil, fmt.Errorf("DoH HTTP status %s", resp.Status) }
-		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(strings.ToLower(ct), "application/dns-message") { return nil, fmt.Errorf("unexpected DoH content type %q", ct) }
-		return io.ReadAll(io.LimitReader(resp.Body, 65535))
 	case "doq":
 		return c.exchangeDoQ(q)
 	case "tcp", "dot":
 		host, port := splitResolverEndpoint(c.endpoint, map[string]string{"tcp":"53","dot":"853"}[c.transport])
 		d := net.Dialer{Timeout: 8*time.Second}
-		if c.protect != nil { d.Control = func(_, _ string, raw syscall.RawConn) error { var callErr error; err:=raw.Control(func(fd uintptr){ if !c.protect(int(fd)) { callErr=fmt.Errorf("failed to protect DNS socket") } }); if err!=nil{return err}; return callErr } }
-		var conn net.Conn; var err error
+		if c.protect != nil {
+			d.Control = func(_, _ string, raw syscall.RawConn) error {
+				var callErr error
+				err := raw.Control(func(fd uintptr) { if !c.protect(int(fd)) { callErr = fmt.Errorf("failed to protect DNS socket") } })
+				if err != nil { return err }
+				return callErr
+			}
+		}
+		var conn net.Conn
+		var err error
 		if c.transport == "dot" {
-			conn, err = tls.DialWithDialer(&d, "tcp", net.JoinHostPort(host,port), &tls.Config{ServerName:host, MinVersion:tls.VersionTLS12})
-		} else { conn, err = d.Dial("tcp", net.JoinHostPort(host,port)) }
-		if err != nil { return nil, err }; defer conn.Close()
+			conn, err = tls.DialWithDialer(&d, "tcp", net.JoinHostPort(host, port), &tls.Config{ServerName:host, MinVersion:tls.VersionTLS12})
+		} else {
+			conn, err = d.Dial("tcp", net.JoinHostPort(host, port))
+		}
+		if err != nil { return nil, err }
+		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(10*time.Second))
-		frame := make([]byte, 2+len(q)); binary.BigEndian.PutUint16(frame[:2], uint16(len(q))); copy(frame[2:],q)
-		if _,err=conn.Write(frame); err != nil { return nil,err }
-		var size [2]byte; if _,err=io.ReadFull(conn,size[:]); err != nil { return nil,err }
-		n:=int(binary.BigEndian.Uint16(size[:])); if n<12 { return nil,fmt.Errorf("invalid DNS stream response length %d",n) }
-		out:=make([]byte,n); if _,err=io.ReadFull(conn,out); err != nil { return nil,err }; return out,nil
+		frame := make([]byte, 2+len(q))
+		binary.BigEndian.PutUint16(frame[:2], uint16(len(q)))
+		copy(frame[2:], q)
+		if _, err = conn.Write(frame); err != nil { return nil, err }
+		var size [2]byte
+		if _, err = io.ReadFull(conn, size[:]); err != nil { return nil, err }
+		n := int(binary.BigEndian.Uint16(size[:]))
+		if n < 12 { return nil, fmt.Errorf("invalid DNS stream response length %d", n) }
+		out := make([]byte, n)
+		if _, err = io.ReadFull(conn, out); err != nil { return nil, err }
+		return out, nil
+	default:
+		return nil, fmt.Errorf("unsupported DNS transport %q", c.transport)
 	}
+}
+
+func (c *dnsStreamPacketConn) exchangeDoH(q []byte, client *http.Client) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodPost, c.endpoint, bytes.NewReader(q))
+	if err != nil { return nil, err }
+	req.Header.Set("Content-Type", "application/dns-message")
+	req.Header.Set("Accept", "application/dns-message")
+	resp, err := client.Do(req)
+	if err != nil { return nil, err }
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK { return nil, fmt.Errorf("DoH HTTP status %s", resp.Status) }
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(strings.ToLower(ct), "application/dns-message") {
+		return nil, fmt.Errorf("unexpected DoH content type %q", ct)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 65535))
+}
 
 // exchangeDoH3 sends a DNS message using DNS-over-HTTPS over HTTP/3.
 // A dedicated UDP socket is protected before QUIC starts, preventing the
