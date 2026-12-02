@@ -25,7 +25,7 @@ type dnsStreamPacketConn struct {
 	endpoint string
 	client *http.Client
 	quicMu sync.Mutex
-	quicConn *quic.Conn
+	quicConn quic.Connection
 	responses chan packetResponse
 	closed chan struct{}
 	protect ProtectSocketFunc
