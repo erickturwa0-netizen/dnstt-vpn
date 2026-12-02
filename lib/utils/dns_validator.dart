@@ -1,38 +1,29 @@
 class DnsValidator {
-  static String? validate(String value) {
+  static String? validate(String value, {String transport = 'udp'}) {
     final v = value.trim();
     if (v.isEmpty) return 'DNS Resolver is required';
-    if (!v.contains(':')) {
-      return 'DNS Resolver lazima iishie na :53 - Mfano: 8.8.8.8:53';
+    final mode = transport.toLowerCase();
+    if (mode == 'doh') {
+      final uri = Uri.tryParse(v);
+      if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+        return 'DoH hutumia URL ya HTTPS, mfano https://dns.google/dns-query';
+      }
+      return null;
     }
     final parts = v.split(':');
-    if (parts.length != 2) {
-      return 'Format sahihi: IP:53  Mfano: 8.8.8.8:53';
-    }
+    if (parts.length != 2) return 'Tumia host:port';
     final host = parts[0].trim();
     final port = parts[1].trim();
-    if (host.isEmpty) return 'IP address inahitajika';
-    final ipParts = host.split('.');
-    if (ipParts.length == 4) {
-      for (final p in ipParts) {
-        final n = int.tryParse(p);
-        if (n == null || n < 0 || n > 255) {
-          return 'IP address si sahihi';
-        }
-      }
-    }
-    if (port != '53') {
-      return 'Port lazima iwe 53';
-    }
+    if (host.isEmpty) return 'DNS host inahitajika';
+    final expectedPort = mode == 'dot' ? '853' : '53';
+    if (port != expectedPort) return 'Port ya ${mode.toUpperCase()} lazima iwe $expectedPort';
     return null;
   }
-
-  static bool isValid(String value) => validate(value) == null;
-
+  static bool isValid(String value, {String transport = 'udp'}) =>
+      validate(value, transport: transport) == null;
   static String normalize(String value) {
     final v = value.trim();
-    if (v.isEmpty) return v;
-    if (!v.contains(':')) return '$v:53';
-    return v;
+    if (v.isEmpty || v.contains('://') || v.contains(':')) return v;
+    return '$v:53';
   }
 }
