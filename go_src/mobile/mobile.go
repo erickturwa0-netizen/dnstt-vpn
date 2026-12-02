@@ -401,11 +401,32 @@ func dnsNameCapacity(domain dns.Name) int {
 
 var dnsQuerySlots = make(chan struct{}, 16)
 
+// This caches Auto-Tune probe metadata only. DNSTT TXT responses contain
+// changing encrypted tunnel data and must never be response-cached.
+var resolverProbeCache = struct {
+	sync.Mutex
+	entries map[string]resolverProbeCacheEntry
+}{entries: make(map[string]resolverProbeCacheEntry)}
+
+type resolverProbeCacheEntry struct {
+	capacity int
+	expires time.Time
+}
+
 // probeResolverQueryCapacity tests progressively larger DNS questions against
 // the selected resolver. A syntactically valid response indicates acceptance.
 func probeResolverQueryCapacity(remote net.Addr, domain dns.Name) int {
 	udpAddr, ok := remote.(*net.UDPAddr)
 	if !ok { return 0 }
+	cacheKey := remote.String() + "|" + fmt.Sprint(domain)
+	now := time.Now()
+	resolverProbeCache.Lock()
+	if cached, found := resolverProbeCache.entries[cacheKey]; found && now.Before(cached.expires) {
+		resolverProbeCache.Unlock()
+		log.Printf("Auto-tune cache hit: resolver capacity %d bytes", cached.capacity)
+		return cached.capacity
+	}
+	resolverProbeCache.Unlock()
 	maxName := dnsNameCapacity(domain)
 	best := 0
 	for _, percent := range []int{50, 60, 80, 100} {
@@ -432,6 +453,15 @@ func probeResolverQueryCapacity(remote net.Addr, domain dns.Name) int {
 		}
 		probe.Close()
 	}
+	resolverProbeCache.Lock()
+	resolverProbeCache.entries[cacheKey] = resolverProbeCacheEntry{capacity: best, expires: time.Now().Add(10 * time.Minute)}
+	if len(resolverProbeCache.entries) > 128 {
+		for key, entry := range resolverProbeCache.entries {
+			if time.Now().After(entry.expires) { delete(resolverProbeCache.entries, key) }
+		}
+	}
+	resolverProbeCache.Unlock()
+	log.Printf("Auto-tune cache: stored resolver capacity %d bytes for 10 minutes", best)
 	return best
 }
 
