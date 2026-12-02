@@ -155,7 +155,7 @@ func (c *dnsStreamPacketConn) exchangeDoQ(q []byte) ([]byte, error) {
 	return response, nil
 }
 
-func (c *dnsStreamPacketConn) resetQUIC(conn *quic.Conn) {
+func (c *dnsStreamPacketConn) resetQUIC(conn quic.Connection) {
 	c.quicMu.Lock()
 	if c.quicConn == conn {
 		c.quicConn = nil
