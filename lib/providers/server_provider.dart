@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/server.dart';
 import '../utils/dns_validator.dart';
 import '../utils/config_crypto.dart';
+import '../utils/hardware_id.dart';
 
 class ServerProvider extends ChangeNotifier {
   static const String serversUrl = 'https://etuza.floot.app/_api/public-servers';
@@ -66,7 +67,14 @@ class ServerProvider extends ChangeNotifier {
         headers: const {'Accept': 'application/json', 'Cache-Control': 'no-cache'},
       ).timeout(const Duration(seconds: 20));
       if (res.statusCode != 200) {
-        throw FormatException('Server Manager HTTP ${res.statusCode}');
+        var detail = '';
+        try {
+          final body = jsonDecode(res.body);
+          if (body is Map && body['error'] != null) detail = body['error'].toString();
+        } catch (_) {}
+        throw FormatException(detail.isNotEmpty
+            ? detail
+            : 'Server Manager HTTP ${res.statusCode}');
       }
       final decoded = jsonDecode(res.body);
       if (decoded is! Map<String, dynamic> || decoded['servers'] is! List) {
@@ -118,7 +126,11 @@ class ServerProvider extends ChangeNotifier {
           final sshUser = (item['sshUsername'] ?? item['ssh_user'] ?? item['sshUser'] ?? '').toString();
           final host = (item['host'] ?? '').toString().trim();
           final publicKey = (item['publicKey'] ?? item['pubkey'] ?? '').toString();
-          if (host.isEmpty || publicKey.isEmpty || sshUser.isEmpty || sshPass.isEmpty) {
+          if (sshPass.trim().isEmpty) {
+            final serverName = common['name'].toString();
+            throw FormatException('Password haipo kwa server "$serverName". Weka SSH password kwenye Website Server Manager kisha ujaribu tena.');
+          }
+          if (host.isEmpty || publicKey.isEmpty || sshUser.isEmpty) {
             skippedWithoutCredentials++;
             continue;
           }
@@ -139,7 +151,7 @@ class ServerProvider extends ChangeNotifier {
       }
       if (parsed.isEmpty) {
         if (skippedWithoutCredentials > 0) {
-          throw const FormatException('Website imetoa DNSTT profiles bila SSH password. Kwa usalama password haichapishwi public; ongeza VLESS profile au tumia credential delivery salama.');
+          throw const FormatException('Server profile haijakamilika: host, public key au SSH username haipo.');
         }
         throw const FormatException('Hakuna server profile inayoweza kutumika kwenye website.');
       }
@@ -240,6 +252,19 @@ class ServerProvider extends ChangeNotifier {
     return importFromContent(jsonEncode(payload));
   }
 
+  Future<void> _validateHardwareBinding(Map<String, dynamic> config) async {
+    if (config['hardwareIdLock'] != true) return;
+    final allowedId = (config['hardwareId'] ?? '').toString().trim();
+    if (allowedId.isEmpty) {
+      throw const FormatException('This config has an invalid Hardware ID lock.');
+    }
+    final targetDevice = HardwareId.parseShareText(allowedId);
+    final currentId = await HardwareId.getCurrent();
+    if (currentId.toLowerCase() != targetDevice.hardwareId.toLowerCase()) {
+      throw const FormatException('HARDWARE_ID_MISMATCH: This config is locked to another device.');
+    }
+  }
+
   Future<int> importFromContent(String content, {String? password}) async {
     final trimmed = content.trim();
     List<dynamic> serverItems;
@@ -252,6 +277,7 @@ class ServerProvider extends ChangeNotifier {
       if (server is! Map<String, dynamic>) {
         throw const FormatException('Invalid server configuration');
       }
+      await _validateHardwareBinding(server);
       serverItems = [server];
       locked = payload['locked'] == true;
       expiresAt = DateTime.parse(payload['expiresAt'] as String).toLocal();
@@ -273,6 +299,7 @@ class ServerProvider extends ChangeNotifier {
     final added = <Server>[];
     for (final item in serverItems) {
       if (item is! Map<String, dynamic>) continue;
+      await _validateHardwareBinding(item);
       final isVless = (item['v2rProtocol'] as String? ?? '').toLowerCase() == 'vless' ||
           (item['type'] as String? ?? '').toLowerCase() == 'vless' ||
           (item['tunnelType'] as String? ?? '').toLowerCase() == 'direct_v2r';

@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -11,18 +11,21 @@ import '../models/server.dart';
 import '../providers/server_provider.dart';
 import '../providers/vpn_provider.dart';
 import '../utils/config_crypto.dart';
+import '../utils/hardware_id.dart';
 import '../widgets/server_card.dart';
 import 'add_config_screen.dart';
 
 class ConfigScreen extends StatelessWidget {
   const ConfigScreen({super.key});
 
-  Future<Map<String, dynamic>?> _exportOptions(BuildContext context, {bool forceLock = false}) async {
+  Future<Map<String, dynamic>?> _exportOptions(BuildContext context) async {
     final now = DateTime.now();
     var expiry = now.add(const Duration(days: 7));
     var expiryTime = TimeOfDay.fromDateTime(expiry);
-    var locked = forceLock;
+    var locked = true;
+    var hardwareIdLock = false;
     var error = '';
+    final hardwareIdController = TextEditingController();
     final passwordController = TextEditingController();
     final confirmController = TextEditingController();
 
@@ -82,14 +85,9 @@ class ConfigScreen extends StatelessWidget {
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
                   value: locked,
-                  onChanged: forceLock ? null : (value) => setState(() {
-                    locked = value ?? false;
-                    error = '';
-                  }),
-                  title: const Text('Lock 🔐 Config'),
-                  subtitle: Text(forceLock
-                      ? 'Already locked: export will stay password-protected'
-                      : 'Hide server details and disable editing after import'),
+                  onChanged: null,
+                  title: const Text('Password-protected export'),
+                  subtitle: const Text('Configuration details are encrypted; a password is required to import.'),
                 ),
                 if (locked) ...[
                   TextField(
@@ -105,6 +103,42 @@ class ConfigScreen extends StatelessWidget {
                     controller: confirmController,
                     obscureText: true,
                     decoration: const InputDecoration(labelText: 'Confirm password'),
+                  ),
+                ],
+                const Divider(height: 24),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: hardwareIdLock,
+                  title: const Text('HWID'),
+                  subtitle: const Text('Lock this exported config to one authorized phone.'),
+                  onChanged: (value) => setState(() {
+                    hardwareIdLock = value ?? false;
+                    error = '';
+                  }),
+                ),
+                if (hardwareIdLock) ...[
+                  TextField(
+                    controller: hardwareIdController,
+                    minLines: 2,
+                    maxLines: 4,
+                    decoration: InputDecoration(
+                      labelText: 'HWID',
+                      hintText: 'Paste recipient ETUZA Device Key',
+                      helperText: 'Copy the device key from the recipient phone, then paste it here.',
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        tooltip: 'Paste HWID',
+                        icon: const Icon(Icons.content_paste),
+                        onPressed: () async {
+                          final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                          if (clip?.text != null) {
+                            hardwareIdController.text = clip!.text!.trim();
+                            setState(() {});
+                          }
+                        },
+                      ),
+                    ),
                   ),
                 ],
                 if (error.isNotEmpty)
@@ -128,6 +162,10 @@ class ConfigScreen extends StatelessWidget {
                   setState(() => error = 'Expiry date and time must be in the future.');
                   return;
                 }
+                if (hardwareIdLock && !HardwareId.isValidShareText(hardwareIdController.text)) {
+                  setState(() => error = 'Paste the complete HWID copied from the recipient phone.');
+                  return;
+                }
                 if (locked) {
                   if (passwordController.text.trim().length < 8) {
                     setState(() => error = 'Password must contain at least 8 characters.');
@@ -142,6 +180,8 @@ class ConfigScreen extends StatelessWidget {
                   'expiresAt': expiry,
                   'locked': locked,
                   'password': locked ? passwordController.text : null,
+                  'hardwareIdLock': hardwareIdLock,
+                  'hardwareId': hardwareIdLock ? hardwareIdController.text.trim() : null,
                 });
               },
             ),
@@ -152,27 +192,27 @@ class ConfigScreen extends StatelessWidget {
 
     passwordController.dispose();
     confirmController.dispose();
+    hardwareIdController.dispose();
     return result;
   }
 
   Future<void> _exportServer(BuildContext context, Server server) async {
     try {
-      final options = await _exportOptions(context, forceLock: server.isLocked);
+      final options = await _exportOptions(context);
       if (options == null || !context.mounted) return;
       final contents = await ConfigCrypto.exportBundle(
         config: server.toJson(),
         expiresAt: options['expiresAt'] as DateTime,
         locked: options['locked'] as bool,
         password: options['password'] as String?,
+        hardwareIdLock: options['hardwareIdLock'] as bool? ?? false,
+        hardwareId: options['hardwareId'] as String?,
       );
-      final directory = await getTemporaryDirectory();
-      final safeName = server.name.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
-      final file = File(directory.path + '/' + safeName + '_config.dnstt.json');
-      await file.writeAsString(contents, flush: true);
+      final link = ConfigCrypto.toEtvLink(contents);
       if (!context.mounted) return;
-      await Share.shareXFiles(
-        [XFile(file.path)],
-        subject: 'DNSTT Config - ' + server.name,
+      await Share.share(
+        link,
+        subject: 'ETUZA Config - ' + server.name,
       );
     } catch (e) {
       if (!context.mounted) return;
@@ -212,17 +252,63 @@ class ConfigScreen extends StatelessWidget {
   }
 
   Future<void> _importConfig(BuildContext context) async {
+    final linkController = TextEditingController();
+    final source = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Import ETUZA Config'),
+        content: TextField(
+          controller: linkController,
+          minLines: 2,
+          maxLines: 5,
+          decoration: const InputDecoration(
+            labelText: 'ETUZA link',
+            hintText: 'etv://...',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          TextButton.icon(
+            onPressed: () => Navigator.pop(dialogContext, 'file'),
+            icon: const Icon(Icons.folder_open),
+            label: const Text('Choose file'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final value = linkController.text.trim();
+              if (value.isNotEmpty) Navigator.pop(dialogContext, value);
+            },
+            child: const Text('Import link'),
+          ),
+        ],
+      ),
+    );
+    linkController.dispose();
+    if (source == null || !context.mounted) return;
+
     try {
-      final picked = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['json'],
-        withData: true,
-      );
-      if (picked == null || picked.files.isEmpty) return;
-      final file = picked.files.single;
-      final content = file.bytes != null
-          ? utf8.decode(file.bytes!)
-          : await File(file.path!).readAsString();
+      String content;
+      if (source == 'file') {
+        final picked = await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: ['json'],
+          withData: true,
+        );
+        if (picked == null || picked.files.isEmpty) return;
+        final file = picked.files.single;
+        content = file.bytes != null
+            ? utf8.decode(file.bytes!)
+            : await File(file.path!).readAsString();
+      } else {
+        content = source;
+        if (!ConfigCrypto.isEtvLink(content)) {
+          throw const FormatException('Link must start with etv://');
+        }
+      }
 
       String? password;
       if (ConfigCrypto.requiresPassword(content)) {
@@ -274,7 +360,7 @@ class ConfigScreen extends StatelessWidget {
                   messenger.showSnackBar(SnackBar(
                     content: Text(ok
                       ? 'Servers Updated - ' + servers.lastUpdatedCount.toString() + ' server(s) found'
-                      : 'Failed to update servers, check internet'),
+                      : (servers.error ?? 'Imeshindwa kusasisha server. Jaribu tena.')),
                     backgroundColor: ok ? Colors.green : Colors.red,
                   ));
                 },

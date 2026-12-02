@@ -22,6 +22,7 @@ class MainActivity : FlutterActivity() {
         private const val METHOD_CHANNEL = "com.dnstt.vpn/engine"
         private const val EVENT_CHANNEL = "vpn_status"
         private const val VPN_REQUEST_CODE = 1001
+        private const val DEVICE_KEY_ALIAS = "etuza_config_device_key_v1"
         @Volatile var eventSink: EventChannel.EventSink? = null
         @Volatile private var dnsttClient: mobile.DnsttClient? = null
         @Volatile private var sshClient: SshTunnelClient? = null
@@ -74,8 +75,31 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "get_hardware_id" -> {
-                        result.success(android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "unavailable")
+                    "get_device_key_info" -> {
+                        try { result.success(getDeviceKeyInfo()) }
+                        catch (t: Throwable) { result.error("DEVICE_KEY_ERROR", t.message, null) }
+                    }
+                    "wrap_config_key" -> {
+                        try {
+                            val args = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
+                            val publicKey = android.util.Base64.decode(args["publicKey"] as? String ?: "", android.util.Base64.DEFAULT)
+                            val rawKey = android.util.Base64.decode(args["key"] as? String ?: "", android.util.Base64.DEFAULT)
+                            val key = java.security.KeyFactory.getInstance("RSA").generatePublic(java.security.spec.X509EncodedKeySpec(publicKey))
+                            val cipher = javax.crypto.Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+                            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, key, javax.crypto.spec.OAEPParameterSpec("SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA1, javax.crypto.spec.PSource.PSpecified.DEFAULT))
+                            result.success(android.util.Base64.encodeToString(cipher.doFinal(rawKey), android.util.Base64.NO_WRAP))
+                        } catch (t: Throwable) { result.error("DEVICE_KEY_WRAP_FAILED", t.message, null) }
+                    }
+                    "unwrap_config_key" -> {
+                        try {
+                            val args = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
+                            val wrapped = android.util.Base64.decode(args["wrappedKey"] as? String ?: "", android.util.Base64.DEFAULT)
+                            val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                            val privateKey = keyStore.getKey(DEVICE_KEY_ALIAS, null) as java.security.PrivateKey
+                            val cipher = javax.crypto.Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+                            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, privateKey, javax.crypto.spec.OAEPParameterSpec("SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA1, javax.crypto.spec.PSource.PSpecified.DEFAULT))
+                            result.success(android.util.Base64.encodeToString(cipher.doFinal(wrapped), android.util.Base64.NO_WRAP))
+                        } catch (t: Throwable) { result.error("DEVICE_KEY_UNWRAP_FAILED", t.message, null) }
                     }
                     "prepare" -> {
                         val permissionIntent = VpnService.prepare(this)
@@ -124,6 +148,31 @@ class MainActivity : FlutterActivity() {
     }
 
 
+
+    private fun getDeviceKeyInfo(): Map<String, String> {
+        val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (!keyStore.containsAlias(DEVICE_KEY_ALIAS)) {
+            val generator = java.security.KeyPairGenerator.getInstance("RSA", "AndroidKeyStore")
+            val spec = android.security.keystore.KeyGenParameterSpec.Builder(
+                DEVICE_KEY_ALIAS,
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT
+            )
+                .setKeySize(2048)
+                .setDigests(android.security.keystore.KeyProperties.DIGEST_SHA256, android.security.keystore.KeyProperties.DIGEST_SHA1)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+            generator.initialize(spec)
+            generator.generateKeyPair()
+        }
+        val publicKey = keyStore.getCertificate(DEVICE_KEY_ALIAS).publicKey.encoded
+        val id = java.security.MessageDigest.getInstance("SHA-256").digest(publicKey)
+            .joinToString("") { "%02x".format(it) }
+        return mapOf(
+            "hardwareId" to id,
+            "publicKey" to android.util.Base64.encodeToString(publicKey, android.util.Base64.NO_WRAP)
+        )
+    }
 
     private fun readExactBytes(input: java.io.InputStream, size: Int): ByteArray? {
         val buffer = ByteArray(size)
@@ -194,17 +243,17 @@ class MainActivity : FlutterActivity() {
 
     private fun normalizeDnsEndpoint(endpoint: String, dnsTransport: String = "udp"): String {
         val value = endpoint.trim()
-        if (value.isEmpty()) return if (dnsTransport == "dot") "8.8.8.8:853" else if (dnsTransport == "doh") "https://dns.google/dns-query" else "8.8.8.8:53"
-        if (dnsTransport == "doh" && value.contains("://")) return value
+        if (value.isEmpty()) return if (dnsTransport == "dot") "8.8.8.8:853" else if (dnsTransport == "doq") "dns.google:853" else if (dnsTransport == "doh") "https://dns.google/dns-query" else "8.8.8.8:53"
+        if ((dnsTransport == "doh" || dnsTransport == "doh3") && value.contains("://")) return value
         if (value.startsWith("[")) {
             val close = value.indexOf(']')
             if (close >= 0 && value.substring(close + 1).startsWith(":")) return value
-            return "$value:${if (dnsTransport == "dot") 853 else 53}"
+            return "$value:${if (dnsTransport == "dot" || dnsTransport == "doq") 853 else 53}"
         }
         return when (value.count { it == ':' }) {
-            0 -> "$value:${if (dnsTransport == "dot") 853 else 53}"
+            0 -> "$value:${if (dnsTransport == "dot" || dnsTransport == "doq") 853 else 53}"
             1 -> value
-            else -> "[$value]:53"
+            else -> "[$value]:${if (dnsTransport == "doq" || dnsTransport == "dot") 853 else 53}"
         }
     }
 
@@ -250,7 +299,7 @@ class MainActivity : FlutterActivity() {
         dnsTransport: String
     ): Pair<mobile.DnsttClient, String> {
         val primary = normalizeDnsEndpoint(primaryEndpoint, dnsTransport)
-        val fallback = if (primary.equals("1.1.1.1:53", ignoreCase = true)) primary else "1.1.1.1:53"
+        val fallback = when (dnsTransport) { "doq" -> if (primary.equals("cloudflare-dns.com:853", ignoreCase = true)) primary else "cloudflare-dns.com:853"; "doh", "doh3" -> if (primary.equals("https://cloudflare-dns.com/dns-query", ignoreCase = true)) primary else "https://cloudflare-dns.com/dns-query"; else -> if (primary.equals("1.1.1.1:53", ignoreCase = true)) primary else "1.1.1.1:53" }
         // Three bounded attempts: configured resolver twice, then Cloudflare fallback.
         val resolvers = listOf(primary, primary, fallback)
         var lastError: Throwable? = null
@@ -295,7 +344,7 @@ class MainActivity : FlutterActivity() {
         }
 
         throw IllegalStateException(
-            "DNSTT UDP failed after 3 attempts: ${lastError?.message ?: "no response"}",
+            "DNSTT ${dnsTransport.uppercase()} failed after 3 attempts: ${lastError?.message ?: "no response"}",
             lastError
         )
     }

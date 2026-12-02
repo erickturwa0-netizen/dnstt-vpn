@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../models/server.dart';
 import '../providers/server_provider.dart';
 import '../utils/dns_validator.dart';
+import '../utils/hardware_id.dart';
 
 class AddConfigScreen extends StatefulWidget {
   final Server? edit;
@@ -37,6 +38,9 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   late final _vlessSecurity = TextEditingController(text: widget.edit?.vlessSecurity ?? 'tls');
   late final _vlessFingerprint = TextEditingController(text: widget.edit?.vlessFingerprint ?? 'chrome');
   bool _vlessAllowInsecure = true;
+  bool _hardwareIdLock = false;
+  late final _hardwareId = TextEditingController(text: widget.edit?.hardwareId ?? '');
+  bool _loadingHardwareId = false;
   
   @override
   void initState() {
@@ -47,12 +51,15 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     _authoritativeMode = widget.edit?.authoritativeMode ?? true;
     _autoTune = widget.edit?.autoTune ?? true;
     _dnsQuerySize = widget.edit?.dnsQuerySize ?? 'Full';
+    _hardwareIdLock = widget.edit?.hardwareIdLock ?? false;
+    if (_hardwareIdLock && _hardwareId.text.isEmpty) _loadCurrentHardwareId();
   }
   String? _dnsError;
 
   @override
   void dispose() {
     _cloudConfigUrl.dispose();
+    _hardwareId.dispose();
     _name.dispose();
     _domain.dispose();
     _pubkey.dispose();
@@ -91,6 +98,22 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     }
   }
 
+  Future<void> _loadCurrentHardwareId() async {
+    setState(() => _loadingHardwareId = true);
+    try {
+      final info = await HardwareId.getCurrentInfo();
+      if (!mounted) return;
+      setState(() => _hardwareId.text = info.toShareText());
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not read Hardware ID: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _loadingHardwareId = false);
+    }
+  }
+
   bool get _canSave =>
       _name.text.trim().isNotEmpty && (_tunnelType == 'vless'
           ? _vlessHost.text.trim().isNotEmpty && _vlessUuid.text.trim().isNotEmpty &&
@@ -99,7 +122,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               _pubkey.text.trim().isNotEmpty &&
               _user.text.trim().isNotEmpty &&
               _pass.text.trim().isNotEmpty &&
-              DnsValidator.isValid(_dns.text));
+              DnsValidator.isValid(_dns.text)) &&
+      (!_hardwareIdLock || HardwareId.isValidShareText(_hardwareId.text));
 
 
 
@@ -159,6 +183,112 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           ),
           const SizedBox(height: 16),
           TextField(controller: _name, decoration: const InputDecoration(labelText: 'Config Name'), onChanged: (_) => setState(() {})),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton.icon(
+                      onPressed: _loadingHardwareId ? null : () async {
+                        try {
+                          final info = await HardwareId.getCurrentInfo();
+                          await Clipboard.setData(ClipboardData(text: info.toShareText()));
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Your device HWID copied. Send it to the config creator.')),
+                          );
+                        } catch (e) {
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Could not copy HWID: $e')),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.copy),
+                      label: const Text('COPY MY HWID'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: const Text('Lock Config with Hardware ID'),
+                    subtitle: const Text('Encrypt the exported etv:// config for one authorized phone only.'),
+                    value: _hardwareIdLock,
+                    onChanged: (value) async {
+                      setState(() => _hardwareIdLock = value ?? false);
+                      if (_hardwareIdLock && _hardwareId.text.trim().isEmpty) {
+                        await _loadCurrentHardwareId();
+                      }
+                    },
+                  ),
+                  if (_hardwareIdLock) ...[
+                    TextField(
+                      controller: _hardwareId,
+                      minLines: 2,
+                      maxLines: 4,
+                      decoration: InputDecoration(
+                        labelText: 'Authorized Hardware ID / Device Key',
+                        helperText: 'Paste the full device key copied from the recipient phone. The private key never leaves that phone.',
+                        suffixIcon: IconButton(
+                          tooltip: 'Paste target device ID',
+                          icon: const Icon(Icons.content_paste),
+                          onPressed: () async {
+                            final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                            if (clip?.text != null) {
+                              _hardwareId.text = clip!.text!.trim();
+                              setState(() {});
+                            }
+                          },
+                        ),
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _loadingHardwareId ? null : _loadCurrentHardwareId,
+                            icon: _loadingHardwareId
+                                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                                : const Icon(Icons.phone_android),
+                            label: const Text('USE THIS PHONE'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: _loadingHardwareId ? null : () async {
+                              try {
+                                final info = await HardwareId.getCurrentInfo();
+                                await Clipboard.setData(ClipboardData(text: info.toShareText()));
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Hardware ID copied. Send it to the config creator.')),
+                                );
+                              } catch (e) {
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('Copy failed: $e')),
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.copy),
+                            label: const Text('COPY ID'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
           const SizedBox(height: 12),
           DropdownButtonFormField<String>(
             value: _tunnelType,
@@ -248,13 +378,15 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             value: _dnsTransport,
             decoration: const InputDecoration(
               labelText: 'DNS Transport',
-              helperText: 'DNSTT engine currently connects using UDP; TCP / DoT / DoH need transport support.',
+              helperText: 'Chagua UDP, TCP, DoT, DoH, DoQ au DoH kupitia HTTP/3.',
             ),
             items: const [
               DropdownMenuItem(value: 'udp', child: Text('UDP')),
               DropdownMenuItem(value: 'tcp', child: Text('TCP')),
               DropdownMenuItem(value: 'dot', child: Text('DoT')),
               DropdownMenuItem(value: 'doh', child: Text('DoH')),
+              DropdownMenuItem(value: 'doq', child: Text('DoQ (QUIC)')),
+              DropdownMenuItem(value: 'doh3', child: Text('DoH over HTTP/3')),
             ],
             onChanged: (v) => setState(() => _dnsTransport = v ?? 'udp'),
           ),
@@ -315,6 +447,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
                 vlessSecurity: _vlessSecurity.text.trim(),
                 vlessFingerprint: _vlessFingerprint.text.trim(),
                 vlessAllowInsecure: _vlessAllowInsecure,
+                hardwareIdLock: _hardwareIdLock,
+                hardwareId: _hardwareIdLock ? _hardwareId.text.trim() : '',
               );
               final sp = context.read<ServerProvider>();
               if (widget.edit != null) { await sp.updateCustom(s); } else { await sp.addCustom(s); }

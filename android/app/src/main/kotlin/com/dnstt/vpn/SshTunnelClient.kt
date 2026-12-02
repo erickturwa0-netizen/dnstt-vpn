@@ -20,9 +20,17 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.Properties
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * SSH Tunnel Client that creates a local SOCKS5 proxy through SSH dynamic port forwarding.
@@ -45,6 +53,14 @@ class SshTunnelClient(
         private const val TAG = "SshTunnelClient"
         private const val TUNNEL_CONNECT_TIMEOUT_MS = 60_000
         private const val UDP_RELAY_IDLE_TIMEOUT_MS = 90_000L
+        private const val MAX_DATA_CHANNELS = 50
+        private const val DNS_WORKER_COUNT = 20
+        private const val DNS_QUEUE_CAPACITY = 128
+        private const val DNS_CHANNEL_CONNECT_TIMEOUT_MS = 15_000
+        // Rotate long-lived DNS channels before NAT/SSH middleboxes silently expire them.
+        private const val DNS_CHANNEL_MAX_AGE_MS = 5 * 60 * 1000L
+        private const val DNS_CHANNEL_MAX_IDLE_MS = 60 * 1000L
+        private const val CHANNEL_ACQUIRE_TIMEOUT_SECONDS = 30L
         private const val KEX_ORDER =
             "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256"
 
@@ -104,6 +120,23 @@ class SshTunnelClient(
     private var socksJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var shareProxyEnabled = false
+
+    // Reserve capacity independently: browsing/data connections cannot consume
+    // the persistent DNS channel pool.
+    private val dataChannelPermits = Semaphore(MAX_DATA_CHANNELS, true)
+    private val dnsWorkerPool = SshDnsWorkerPool()
+    @Volatile
+    private var dnsRequestExecutor: ThreadPoolExecutor = newDnsRequestExecutor()
+
+    private fun newDnsRequestExecutor(): ThreadPoolExecutor = ThreadPoolExecutor(
+        DNS_WORKER_COUNT,
+        DNS_WORKER_COUNT,
+        0L,
+        TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(DNS_QUEUE_CAPACITY),
+        { task -> Thread(task, "ETUZA-DNS-Dispatch").apply { isDaemon = true } },
+        ThreadPoolExecutor.CallerRunsPolicy()
+    )
 
     private fun emitAuthLog(message: String) {
         Log.i(TAG, message)
@@ -253,7 +286,11 @@ class SshTunnelClient(
             }
 
             session = connectedSession
+            dnsWorkerPool.close()
+            dnsRequestExecutor.shutdownNow()
+            dnsRequestExecutor = newDnsRequestExecutor()
             isRunning.set(true)
+            emitAuthLog("SSH pool ready: $MAX_DATA_CHANNELS data channels + $DNS_WORKER_COUNT persistent DNS workers")
             startSocksProxy(socksPort)
             Log.i(TAG, "SSH tunnel connected; SOCKS5 proxy listening on $socksHost:$socksPort")
             true
@@ -405,71 +442,77 @@ class SshTunnelClient(
 
             Log.d(TAG, "SOCKS5 CONNECT request to $host:$port")
 
-            // Create SSH direct-tcpip channel to forward the connection
+            // Keep application channels bounded; DNS workers retain separate reserved capacity.
+            var dataChannel: ChannelDirectTCPIP? = null
+            var dataPermitHeld = false
             try {
-                val channel = session?.openChannel("direct-tcpip") as? ChannelDirectTCPIP
-                if (channel == null) {
-                    Log.e(TAG, "Failed to open SSH channel")
+                if (!dataChannelPermits.tryAcquire(
+                        CHANNEL_ACQUIRE_TIMEOUT_SECONDS,
+                        TimeUnit.SECONDS
+                    )
+                ) {
+                    Log.w(TAG, "SSH data-channel pool full; timed out opening $host:$port")
                     sendSocksError(output, 0x01)
-                    clientSocket.close()
                     return@withContext
                 }
+                dataPermitHeld = true
 
-                channel.setHost(host)
-                channel.setPort(port)
-                channel.connect(10000)
+                val openedChannel = session?.openChannel("direct-tcpip") as? ChannelDirectTCPIP
+                    ?: throw IOException("Could not open SSH direct-tcpip channel")
+                dataChannel = openedChannel
+                openedChannel.setHost(host)
+                openedChannel.setPort(port)
+                openedChannel.connect(10_000)
 
-                // Send success response
                 output.write(byteArrayOf(
                     0x05, 0x00, 0x00, 0x01,
-                    0x00, 0x00, 0x00, 0x00, // Bind address (0.0.0.0)
-                    0x00, 0x00 // Bind port (0)
+                    0x00, 0x00, 0x00, 0x00,
+                    0x00, 0x00
                 ))
                 output.flush()
 
-                // Bidirectional forwarding
-                val sshInput = channel.inputStream
-                val sshOutput = channel.outputStream
+                val sshInput = openedChannel.inputStream
+                val sshOutput = openedChannel.outputStream
 
-                val job1 = scope.launch {
+                val uploadJob = scope.launch {
                     try {
-                        val buffer = ByteArray(8192)
+                        val buffer = ByteArray(32768)
                         while (isActive) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            sshOutput.write(buffer, 0, read)
+                            val count = input.read(buffer)
+                            if (count <= 0) break
+                            sshOutput.write(buffer, 0, count)
                             sshOutput.flush()
                         }
-                    } catch (e: Exception) {
-                        // Connection closed
+                    } catch (_: Exception) {
+                        // Client socket or SSH channel closed.
                     }
                 }
 
-                val job2 = scope.launch {
+                val downloadJob = scope.launch {
                     try {
-                        val buffer = ByteArray(8192)
+                        val buffer = ByteArray(32768)
                         while (isActive) {
-                            val read = sshInput.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
+                            val count = sshInput.read(buffer)
+                            if (count <= 0) break
+                            output.write(buffer, 0, count)
                             output.flush()
                         }
-                    } catch (e: Exception) {
-                        // Connection closed
+                    } catch (_: Exception) {
+                        // Client socket or SSH channel closed.
                     }
                 }
 
-                // Wait for either direction to complete
-                job1.join()
-                job2.cancel()
-
-                channel.disconnect()
+                uploadJob.join()
+                downloadJob.cancel()
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to forward to $host:$port: ${e.message}")
                 sendSocksError(output, 0x01)
+            } finally {
+                try { dataChannel?.disconnect() } catch (_: Exception) {}
+                if (dataPermitHeld) dataChannelPermits.release()
+                try { clientSocket.close() } catch (_: Exception) {}
             }
 
-            clientSocket.close()
         } catch (e: Exception) {
             Log.e(TAG, "SOCKS client error: ${e.message}")
             try { clientSocket.close() } catch (_: Exception) {}
@@ -527,30 +570,54 @@ class SshTunnelClient(
                     val endpoint = InetSocketAddress(packet.address, packet.port)
                     clientUdpEndpoint.set(endpoint)
 
-                    // Keep the IPv4-only TUN from selecting AAAA results that
-                    // this packet engine cannot route through an IPv6 interface.
-                    if (target.port == 53 && isAaaaDnsQuery(target.payload)) {
-                        val answer = buildAaaaNoDataResponse(target.payload)
-                        val frame = buildSocksUdpResponse(target.host, target.port, answer)
-                        relaySocket.send(DatagramPacket(frame, frame.size, endpoint))
+                    // DNS packets use the dedicated persistent resolver pool.
+                    // This avoids creating a new SSH exec channel/Python relay for DNS.
+                    if (target.port == 53) {
+                        if (isAaaaDnsQuery(target.payload)) {
+                            val answer = buildAaaaNoDataResponse(target.payload)
+                            val frame = buildSocksUdpResponse(target.host, 53, answer)
+                            relaySocket.send(DatagramPacket(frame, frame.size, endpoint))
+                        } else {
+                            val resolverHost = target.host
+                            dispatchDnsQuery(resolverHost, target.payload) { answer ->
+                                if (associationRunning.get() && !relaySocket.isClosed) {
+                                    val frame = buildSocksUdpResponse(resolverHost, 53, answer)
+                                    try {
+                                        relaySocket.send(DatagramPacket(frame, frame.size, endpoint))
+                                    } catch (sendError: Exception) {
+                                        if (associationRunning.get()) {
+                                            Log.w(TAG, "DNS response relay failed: ${sendError.message}")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         continue
                     }
 
                     val key = "${target.host}:${target.port}"
                     val flow = try {
                         udpFlows.computeIfAbsent(key) {
-                            SshUdpFlow(target.host, target.port) { response ->
-                                val clientEndpoint = clientUdpEndpoint.get()
-                                if (clientEndpoint != null && associationRunning.get()) {
-                                    val frame = buildSocksUdpResponse(target.host, target.port, response)
-                                    try {
-                                        relaySocket.send(DatagramPacket(frame, frame.size, clientEndpoint))
-                                    } catch (e: Exception) {
-                                        if (associationRunning.get()) {
-                                            Log.w(TAG, "Could not return UDP response to SOCKS client: ${e.message}")
+                            if (!dataChannelPermits.tryAcquire(10, TimeUnit.SECONDS)) {
+                                throw IOException("SSH data-channel pool is full; UDP flow could not start")
+                            }
+                            try {
+                                SshUdpFlow(target.host, target.port) { response ->
+                                    val clientEndpoint = clientUdpEndpoint.get()
+                                    if (clientEndpoint != null && associationRunning.get()) {
+                                        val frame = buildSocksUdpResponse(target.host, target.port, response)
+                                        try {
+                                            relaySocket.send(DatagramPacket(frame, frame.size, clientEndpoint))
+                                        } catch (e: Exception) {
+                                            if (associationRunning.get()) {
+                                                Log.w(TAG, "Could not return UDP response to SOCKS client: ${e.message}")
+                                            }
                                         }
                                     }
                                 }
+                            } catch (e: Throwable) {
+                                dataChannelPermits.release()
+                                throw e
                             }
                         }
                     } catch (e: Exception) {
@@ -859,16 +926,183 @@ sock.close()
             }
         }
 
+        private val permitReleased = AtomicBoolean(false)
+
         fun close() {
-            try { channel.disconnect() } catch (_: Exception) {}
+            try {
+                channel.disconnect()
+            } catch (_: Exception) {
+            } finally {
+                if (permitReleased.compareAndSet(false, true)) dataChannelPermits.release()
+            }
         }
     }
 
     /**
-     * Handles the private SOCKS5 FWD_UDP command used by the Android packet forwarder.
-     * DNS datagrams are transported as length-prefixed DNS-over-TCP messages through
-     * SSH direct-tcpip to resolver:53. Other UDP is not relayed by this DNS-only bridge.
+     * Persistent DNS-over-TCP SSH channel. One worker serializes its own
+     * request/response pair; other workers serve DNS queries concurrently.
      */
+    private inner class SshDnsWorker {
+        private val lock = ReentrantLock()
+        private var channel: ChannelDirectTCPIP? = null
+        private var targetHost: String? = null
+        private var channelInput: InputStream? = null
+        private var channelOutput: java.io.OutputStream? = null
+        private var channelCreatedAtMs: Long = 0L
+        private var lastUsedAtMs: Long = 0L
+
+        fun query(host: String, payload: ByteArray): ByteArray = lock.withLock {
+            if (host.isBlank()) throw IOException("DNS resolver host is empty")
+            if (payload.isEmpty() || payload.size > 65535) {
+                throw IOException("Invalid DNS query size: ${payload.size}")
+            }
+
+            // A long-lived SSH direct-tcpip channel can be silently expired by
+            // NAT or the resolver path while JSch still reports it as connected.
+            // Re-open this worker and retry the same DNS transaction once before
+            // failing over to another worker. This avoids repeatedly selecting
+            // a stale worker and spreading channel churn across the whole pool.
+            var lastError: Exception? = null
+            repeat(2) { attempt ->
+                try {
+                    ensureChannel(host)
+                    val output = channelOutput ?: throw IOException("DNS worker output is unavailable")
+                    val input = channelInput ?: throw IOException("DNS worker input is unavailable")
+                    output.write(byteArrayOf(
+                        ((payload.size shr 8) and 0xFF).toByte(),
+                        (payload.size and 0xFF).toByte()
+                    ))
+                    output.write(payload)
+                    output.flush()
+
+                    val lengthBytes = readExact(input, 2)
+                        ?: throw IOException("DNS worker response length missing")
+                    val responseLength = ((lengthBytes[0].toInt() and 0xFF) shl 8) or
+                        (lengthBytes[1].toInt() and 0xFF)
+                    if (responseLength <= 0 || responseLength > 65535) {
+                        throw IOException("Invalid DNS worker response length: $responseLength")
+                    }
+                    val response = readExact(input, responseLength)
+                        ?: throw IOException("Incomplete DNS worker response")
+                    lastUsedAtMs = System.currentTimeMillis()
+                    return@withLock response
+                } catch (e: Exception) {
+                    lastError = e
+                    reset()
+                    if (attempt == 0) {
+                        Log.w(TAG, "DNS worker channel failed; reopening once: ${e.message}")
+                    }
+                }
+            }
+            throw lastError ?: IOException("DNS worker failed without a response")
+        }
+
+        private fun ensureChannel(host: String) {
+            val current = channel
+            val now = System.currentTimeMillis()
+            val channelAge = now - channelCreatedAtMs
+            val idleAge = now - lastUsedAtMs
+            if (current != null && current.isConnected && !current.isClosed && targetHost == host &&
+                channelAge < DNS_CHANNEL_MAX_AGE_MS && idleAge < DNS_CHANNEL_MAX_IDLE_MS) return
+            reset()
+
+            val activeSession = session
+                ?: throw IOException("SSH session is unavailable for DNS workers")
+            if (!activeSession.isConnected) throw IOException("SSH session is not connected")
+
+            val opened = activeSession.openChannel("direct-tcpip") as? ChannelDirectTCPIP
+                ?: throw IOException("Could not open persistent SSH DNS channel")
+            try {
+                opened.setHost(host)
+                opened.setPort(53)
+                opened.connect(DNS_CHANNEL_CONNECT_TIMEOUT_MS)
+                if (!opened.isConnected || opened.isClosed) {
+                    throw IOException("SSH DNS channel did not become active")
+                }
+                channel = opened
+                targetHost = host
+                channelCreatedAtMs = System.currentTimeMillis()
+                lastUsedAtMs = channelCreatedAtMs
+                channelInput = opened.inputStream
+                channelOutput = opened.outputStream
+            } catch (e: Exception) {
+                try { opened.disconnect() } catch (_: Exception) {}
+                throw e
+            }
+        }
+
+        private fun reset() {
+            val old = channel
+            channel = null
+            targetHost = null
+            channelInput = null
+            channelOutput = null
+            channelCreatedAtMs = 0L
+            lastUsedAtMs = 0L
+            try { old?.disconnect() } catch (_: Exception) {}
+        }
+
+        fun close() = lock.withLock { reset() }
+    }
+
+    /**
+     * Twenty persistent resolver channels, selected round-robin. A failed
+     * worker is reopened lazily and the query gets one retry on another worker.
+     */
+    private inner class SshDnsWorkerPool {
+        private val workers = Array(DNS_WORKER_COUNT) { SshDnsWorker() }
+        private val nextWorker = AtomicInteger(0)
+        private val consecutiveFailures = AtomicInteger(0)
+
+        fun query(host: String, payload: ByteArray): ByteArray {
+            val start = Math.floorMod(nextWorker.getAndIncrement(), workers.size)
+            var lastError: Exception? = null
+            for (attempt in 0 until 2) {
+                val worker = workers[(start + attempt) % workers.size]
+                try {
+                    val response = worker.query(host, payload)
+                    consecutiveFailures.set(0)
+                    return response
+                } catch (e: Exception) {
+                    lastError = e
+                    if (consecutiveFailures.incrementAndGet() == 5) {
+                        emitAuthLog("DNS workers: five consecutive failures; retrying with fresh channels")
+                    }
+                }
+            }
+            throw lastError ?: IOException("All DNS workers failed")
+        }
+
+        fun close() {
+            workers.forEach { worker ->
+                try { worker.close() } catch (_: Exception) {}
+            }
+            consecutiveFailures.set(0)
+        }
+    }
+
+    private fun dispatchDnsQuery(
+        host: String,
+        payload: ByteArray,
+        onResponse: (ByteArray) -> Unit
+    ) {
+        val query = payload.copyOf()
+        try {
+            dnsRequestExecutor.execute {
+                try {
+                    val response = dnsWorkerPool.query(host, query)
+                    if (response.isNotEmpty() && response.size <= 65507) onResponse(response)
+                } catch (e: Exception) {
+                    if (isRunning.get()) {
+                        emitAuthLog("DNS worker request failed for $host:53: ${e.message}")
+                    }
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            emitAuthLog("DNS worker pool is shutting down; query rejected")
+        }
+    }
+
     private fun handleFwdUdp(input: java.io.InputStream, output: java.io.OutputStream) {
         output.write(byteArrayOf(
             0x05, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
@@ -1005,42 +1239,9 @@ sock.close()
         }
     }
 
-    /** Send one DNS query using the SSH server's direct-tcpip channel to resolver:53. */
-    private fun forwardDnsOverSsh(host: String, payload: ByteArray): ByteArray? {
-        val activeSession = session
-        if (activeSession == null || !activeSession.isConnected) {
-            throw IOException("SSH session is not connected")
-        }
-
-        val channel = activeSession.openChannel("direct-tcpip") as? ChannelDirectTCPIP
-            ?: throw IOException("Could not create SSH DNS channel")
-        try {
-            channel.setHost(host)
-            channel.setPort(53)
-            channel.connect(15000)
-            val channelInput = channel.inputStream
-            val channelOutput = channel.outputStream
-
-            channelOutput.write(byteArrayOf(
-                ((payload.size shr 8) and 0xFF).toByte(),
-                (payload.size and 0xFF).toByte()
-            ))
-            channelOutput.write(payload)
-            channelOutput.flush()
-
-            val responseLengthBytes = readExact(channelInput, 2)
-                ?: throw IOException("DNS TCP response length missing")
-            val responseLength = ((responseLengthBytes[0].toInt() and 0xFF) shl 8) or
-                (responseLengthBytes[1].toInt() and 0xFF)
-            if (responseLength <= 0 || responseLength > 65535) {
-                throw IOException("Invalid DNS TCP response length: $responseLength")
-            }
-            return readExact(channelInput, responseLength)
-                ?: throw IOException("Incomplete DNS TCP response")
-        } finally {
-            channel.disconnect()
-        }
-    }
+    /** Reuse one of the twenty persistent SSH DNS channels. */
+    private fun forwardDnsOverSsh(host: String, payload: ByteArray): ByteArray =
+        dnsWorkerPool.query(host, payload)
 
     private fun sendSocksError(output: java.io.OutputStream, errorCode: Int) {
         try {
@@ -1070,11 +1271,14 @@ sock.close()
         }
         socksServerSocket = null
 
+        // Closing the SSH transport unblocks any DNS workers waiting on a reply.
+        dnsRequestExecutor.shutdownNow()
         try {
             session?.disconnect()
         } catch (e: Exception) {
             Log.e(TAG, "Error disconnecting SSH: ${e.message}")
         }
+        dnsWorkerPool.close()
         session = null
 
         Log.i(TAG, "SSH tunnel disconnected")

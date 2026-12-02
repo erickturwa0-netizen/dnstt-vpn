@@ -422,6 +422,11 @@ class DnsttVpnService : VpnService() {
     private fun closePreviousTunInterface() {
         shouldRun.set(false)
         trafficStatsProvider = null
+        try {
+            Mobile.stopTun2Socks()
+        } catch (e: Throwable) {
+            Log.w(TAG, "Could not stop previous gVisor TUN engine: ${e.message}")
+        }
         runningThread?.interrupt()
         runningThread = null
 
@@ -637,24 +642,44 @@ class DnsttVpnService : VpnService() {
             tunRxPackets.set(0)
             tunRxBytes.set(0)
             shouldRun.set(true)
+            val tunFd = vpnInterface?.fd
+                ?: throw IllegalStateException("Android TUN file descriptor is unavailable")
+            val socksAddress = if (proxyHost.contains(":") && !proxyHost.startsWith("[")) {
+                "[$proxyHost]:$proxyPort"
+            } else {
+                "$proxyHost:$proxyPort"
+            }
+            val nativeStarted = try {
+                Mobile.startTun2Socks(
+                    tunFd.toLong(),
+                    vpnMtu.toLong(),
+                    socksAddress,
+                    socksUsername ?: "",
+                    socksPassword ?: ""
+                )
+            } catch (e: Throwable) {
+                Log.e(TAG, "gVisor TUN engine call failed", e)
+                false
+            }
+            if (!nativeStarted) {
+                val reason = try { Mobile.lastTun2SocksError() } catch (_: Throwable) { "unknown native error" }
+                throw IllegalStateException("Native gVisor TUN engine failed: $reason")
+            }
+
             isRunning.set(true)
             trafficStatsProvider = {
                 longArrayOf(
-                    tunTxPackets.get(), tunTxBytes.get(),
-                    tunRxPackets.get(), tunRxBytes.get()
+                    0L, Mobile.tun2SocksTxBytes(),
+                    0L, Mobile.tun2SocksRxBytes()
                 )
             }
-
-            runningThread = Thread({ runVpnLoop() }, "DnsttVpn-TUN-IPv4").apply {
-                isDaemon = true
-                start()
-            }
+            runningThread = null
 
             updateNotification("connected")
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 stateCallback?.invoke("connected")
             }
-            Log.i(TAG, "VPN connected using Android VpnService + Kotlin SOCKS5 packet forwarding")
+            Log.i(TAG, "VPN connected using Android VpnService + native gVisor tun2socks (TCP/UDP via SOCKS5)")
 
         } catch (t: Throwable) {
             val errorDetail = t.message ?: t.javaClass.simpleName
@@ -662,6 +687,9 @@ class DnsttVpnService : VpnService() {
             Log.e(TAG, "TUN failed: $errorDetail", t)
             shouldRun.set(false)
             isRunning.set(false)
+            try { Mobile.stopTun2Socks() } catch (stopError: Throwable) {
+                recordCrash("Native gVisor TUN engine stop failed", stopError)
+            }
             if (isVlessMode) stopXrayCore()
             trafficStatsProvider = null
             try { vpnInterface?.close() } catch (cleanup: Throwable) {
@@ -977,6 +1005,11 @@ class DnsttVpnService : VpnService() {
         LanHttpProxy.stop()
 
         shouldRun.set(false)
+        try {
+            Mobile.stopTun2Socks()
+        } catch (e: Throwable) {
+            Log.w(TAG, "Native gVisor TUN engine stop failed: ${e.message}")
+        }
 
         stateCallback?.invoke("disconnecting")
 
