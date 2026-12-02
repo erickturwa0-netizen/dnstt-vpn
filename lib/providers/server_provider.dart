@@ -72,9 +72,13 @@ class ServerProvider extends ChangeNotifier {
           final sshUser = item['ssh_user'] as String? ?? '';
           final sshPass = item['ssh_pass'] as String? ?? '';
           var ns = item['nameserver'] as String? ?? '';
-          if (ns.isNotEmpty && !ns.contains(':')) ns = ns + ':53';
+          final dnsTransport = (item['dnsTransport'] as String? ?? 'udp').toLowerCase();
+          if (ns.isNotEmpty && !ns.contains(':') && dnsTransport != 'doh') {
+            ns = ns + (dnsTransport == 'dot' ? ':853' : ':53');
+          }
           if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty ||
-              !ns.endsWith(':53') || (item['transport'] != null && item['transport'] != 'udp')) {
+              DnsValidator.validate(ns, transport: dnsTransport) != null ||
+              (item['transport'] != null && item['transport'] != 'udp')) {
             throw const FormatException('Invalid server configuration');
           }
           final normalized = Map<String, dynamic>.from(item)..['nameserver'] = ns;
@@ -177,8 +181,11 @@ class ServerProvider extends ChangeNotifier {
       final sshPass = item['ssh_pass'] as String? ?? item['sshPass'] as String? ?? '';
       var ns = item['nameserver'] as String? ?? '';
       if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty) continue;
-      if (ns.isNotEmpty && !ns.contains(':')) ns = ns + ':53';
-      if (DnsValidator.validate(ns) != null) continue;
+      final dnsTransport = (item['dnsTransport'] as String? ?? 'udp').toLowerCase();
+      if (ns.isNotEmpty && !ns.contains(':') && dnsTransport != 'doh') {
+        ns = ns + (dnsTransport == 'dot' ? ':853' : ':53');
+      }
+      if (DnsValidator.validate(ns, transport: dnsTransport) != null) continue;
       added.add(Server(
         name: name,
         type: item['type'] as String? ?? 'dnstt',
