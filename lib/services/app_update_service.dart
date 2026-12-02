@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import 'notification_service.dart';
 
@@ -17,8 +18,6 @@ class AppUpdateService with WidgetsBindingObserver {
       'https://api.github.com/repos/erickturwa0-netizen/dnstt-vpn/releases/latest';
   bool _checking = false;
   bool _dialogVisible = false;
-  String? _latestUrl;
-  String? _latestVersion;
   String? _promptedVersion;
 
   void start() {
@@ -51,7 +50,8 @@ class AppUpdateService with WidgetsBindingObserver {
       final release = jsonDecode(response.body) as Map<String, dynamic>;
       final tag = (release['tag_name'] ?? '').toString();
       final latest = tag.startsWith('v') ? tag.substring(1) : tag;
-      const current = String.fromEnvironment('APP_VERSION', defaultValue: '1.0.0');
+      final packageInfo = await PackageInfo.fromPlatform();
+      final current = packageInfo.version;
       if (_compare(latest, current) <= 0) {
         if (!silent) _showMessage('ETUZA TUNNEL PLUS is up to date',
             'You are using version $current.');
@@ -71,8 +71,6 @@ class AppUpdateService with WidgetsBindingObserver {
             'Version $latest is published, but its APK is missing.');
         return;
       }
-      _latestUrl = url;
-      _latestVersion = latest;
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getString('last_update_notice') != latest) {
         await NotificationService.showUpdateAvailable(latest);
