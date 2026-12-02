@@ -182,7 +182,7 @@ func (c *DnsttClient) Start() error {
 	// Calculate MTU
 	capacity := dnsNameCapacity(domain)
 	if c.autoTune {
-		probed := probeResolverQueryCapacity(remoteAddr, domain)
+		probed := probeResolverQueryCapacity(pconn, remoteAddr, domain)
 		if probed > 0 && probed < capacity {
 			capacity = probed
 			log.Printf("Auto-tune selected DNS query capacity: %d bytes", capacity)
@@ -415,53 +415,75 @@ type resolverProbeCacheEntry struct {
 
 // probeResolverQueryCapacity tests progressively larger DNS questions against
 // the selected resolver. A syntactically valid response indicates acceptance.
-func probeResolverQueryCapacity(remote net.Addr, domain dns.Name) int {
-	udpAddr, ok := remote.(*net.UDPAddr)
-	if !ok { return 0 }
+func probeResolverQueryCapacity(transport net.PacketConn, remote net.Addr, domain dns.Name) int {
 	cacheKey := remote.String() + "|" + fmt.Sprint(domain)
 	now := time.Now()
 	resolverProbeCache.Lock()
 	if cached, found := resolverProbeCache.entries[cacheKey]; found && now.Before(cached.expires) {
 		resolverProbeCache.Unlock()
-		log.Printf("Auto-tune cache hit: resolver capacity %d bytes", cached.capacity)
+		log.Printf("Adaptive MTU cache hit: resolver capacity %d bytes", cached.capacity)
 		return cached.capacity
 	}
 	resolverProbeCache.Unlock()
+
 	maxName := dnsNameCapacity(domain)
+	// Probe the real selected transport (UDP, TCP, DoT or DoH). This measures
+	// accepted DNS question sizes without sending test traffic through KCP.
 	best := 0
-	for _, percent := range []int{50, 60, 80, 100} {
+	for _, percent := range []int{100, 80, 60, 50} {
 		target := maxName * percent / 100
-		if target < 8 { continue }
+		if target < 8 {
+			continue
+		}
 		labels := append(chunks(bytes.Repeat([]byte("a"), target), 63), domain...)
 		name, err := dns.NewName(labels)
-		if err != nil { continue }
-		var idBytes [2]byte
-		if _, err := rand.Read(idBytes[:]); err != nil { continue }
-		query := &dns.Message{ID:binary.BigEndian.Uint16(idBytes[:]), Flags:0x0100,
-			Question:[]dns.Question{{Name:name,Type:dns.RRTypeTXT,Class:dns.ClassIN}}}
-		wire, err := query.WireFormat()
-		if err != nil { continue }
-		probe, err := net.DialUDP("udp4", nil, udpAddr)
-		if err != nil { break }
-		_ = probe.SetDeadline(time.Now().Add(900 * time.Millisecond))
-		if _, err = probe.Write(wire); err == nil {
-			buf := make([]byte, 4096)
-			n, readErr := probe.Read(buf)
-			if readErr == nil && n >= 12 {
-				if _, parseErr := dns.MessageFromWireFormat(buf[:n]); parseErr == nil { best = target }
-			}
+		if err != nil {
+			continue
 		}
-		probe.Close()
+		var idBytes [2]byte
+		if _, err := rand.Read(idBytes[:]); err != nil {
+			continue
+		}
+		query := &dns.Message{
+			ID: binary.BigEndian.Uint16(idBytes[:]),
+			Flags: 0x0100,
+			Question: []dns.Question{{Name: name, Type: dns.RRTypeTXT, Class: dns.ClassIN}},
+		}
+		wire, err := query.WireFormat()
+		if err != nil {
+			continue
+		}
+		_ = transport.SetDeadline(time.Now().Add(1200 * time.Millisecond))
+		if _, err = transport.WriteTo(wire, remote); err != nil {
+			log.Printf("Adaptive MTU probe %d%% write failed: %v", percent, err)
+			continue
+		}
+		buf := make([]byte, 4096)
+		n, _, readErr := transport.ReadFrom(buf)
+		if readErr != nil || n < 12 {
+			log.Printf("Adaptive MTU probe %d%% not accepted: %v", percent, readErr)
+			continue
+		}
+		resp, parseErr := dns.MessageFromWireFormat(buf[:n])
+		if parseErr == nil && resp.ID == query.ID && resp.Flags&0x8000 == 0x8000 {
+			best = target
+			log.Printf("Adaptive MTU probe accepted %d%% (%d bytes)", percent, target)
+			break
+		}
 	}
+	_ = transport.SetDeadline(time.Time{})
+
 	resolverProbeCache.Lock()
 	resolverProbeCache.entries[cacheKey] = resolverProbeCacheEntry{capacity: best, expires: time.Now().Add(10 * time.Minute)}
 	if len(resolverProbeCache.entries) > 128 {
 		for key, entry := range resolverProbeCache.entries {
-			if time.Now().After(entry.expires) { delete(resolverProbeCache.entries, key) }
+			if time.Now().After(entry.expires) {
+				delete(resolverProbeCache.entries, key)
+			}
 		}
 	}
 	resolverProbeCache.Unlock()
-	log.Printf("Auto-tune cache: stored resolver capacity %d bytes for 10 minutes", best)
+	log.Printf("Adaptive MTU cache: stored resolver capacity %d bytes for 10 minutes", best)
 	return best
 }
 
