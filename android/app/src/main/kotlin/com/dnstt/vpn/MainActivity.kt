@@ -248,12 +248,12 @@ class MainActivity : FlutterActivity() {
         if (value.startsWith("[")) {
             val close = value.indexOf(']')
             if (close >= 0 && value.substring(close + 1).startsWith(":")) return value
-            return "$value:${if (dnsTransport == "dot") 853 else 53}"
+            return "$value:${if (dnsTransport == "dot" || dnsTransport == "doq") 853 else 53}"
         }
         return when (value.count { it == ':' }) {
             0 -> "$value:${if (dnsTransport == "dot") 853 else 53}"
             1 -> value
-            else -> "[$value]:53"
+            else -> "[$value]:${if (dnsTransport == "doq" || dnsTransport == "dot") 853 else 53}"
         }
     }
 
@@ -299,7 +299,7 @@ class MainActivity : FlutterActivity() {
         dnsTransport: String
     ): Pair<mobile.DnsttClient, String> {
         val primary = normalizeDnsEndpoint(primaryEndpoint, dnsTransport)
-        val fallback = if (primary.equals("1.1.1.1:53", ignoreCase = true)) primary else "1.1.1.1:53"
+        val fallback = if (dnsTransport == "doq") { if (primary.equals("1.1.1.1:853", ignoreCase = true)) primary else "1.1.1.1:853" } else { if (primary.equals("1.1.1.1:53", ignoreCase = true)) primary else "1.1.1.1:53" }
         // Three bounded attempts: configured resolver twice, then Cloudflare fallback.
         val resolvers = listOf(primary, primary, fallback)
         var lastError: Throwable? = null
@@ -344,7 +344,7 @@ class MainActivity : FlutterActivity() {
         }
 
         throw IllegalStateException(
-            "DNSTT UDP failed after 3 attempts: ${lastError?.message ?: "no response"}",
+            "DNSTT ${dnsTransport.uppercase()} failed after 3 attempts: ${lastError?.message ?: "no response"}",
             lastError
         )
     }
