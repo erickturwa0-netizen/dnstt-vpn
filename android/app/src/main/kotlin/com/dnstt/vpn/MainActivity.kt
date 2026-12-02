@@ -235,68 +235,48 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * DNSTT performs its own handshake over DNS/UDP. Retry the configured resolver
-     * twice, then try Cloudflare DNS once before reporting a connection failure.
+     * Try the selected DNS transport first, then automatically fail over across
+     * the transports implemented by the Go engine.
      */
     private fun startDnsttWithRetries(
-        primaryEndpoint: String,
-        domain: String,
-        publicKey: String,
-        listenAddress: String,
-        authoritativeMode: Boolean,
-        autoTune: Boolean,
-        dnsQuerySize: String,
-        dnsTransport: String
+        primaryEndpoint: String, domain: String, publicKey: String, listenAddress: String,
+        authoritativeMode: Boolean, autoTune: Boolean, dnsQuerySize: String, dnsTransport: String
     ): Pair<mobile.DnsttClient, String> {
-        val primary = normalizeDnsEndpoint(primaryEndpoint, dnsTransport)
-        val fallback = if (primary.equals("1.1.1.1:53", ignoreCase = true)) primary else "1.1.1.1:53"
-        // Three bounded attempts: configured resolver twice, then Cloudflare fallback.
-        val resolvers = listOf(primary, primary, fallback)
+        val selected = dnsTransport.lowercase().ifBlank { "udp" }
+        val supported = listOf("udp", "tcp", "dot", "doh")
+        require(selected in supported) { "Unsupported DNS transport: $selected" }
+        val order = listOf(selected) + supported.filter { it != selected }
+        val fallbackEndpoints = mapOf(
+            "udp" to "1.1.1.1:53", "tcp" to "1.1.1.1:53",
+            "dot" to "1.1.1.1:853", "doh" to "https://cloudflare-dns.com/dns-query"
+        )
         var lastError: Throwable? = null
-
-        resolvers.forEachIndexed { index, resolver ->
-            if (!continueStarting || !startInProgress.get()) {
-                throw java.util.concurrent.CancellationException("Connection cancelled by user")
-            }
+        for ((index, kind) in order.withIndex()) {
+            if (!continueStarting || !startInProgress.get()) throw java.util.concurrent.CancellationException("Connection cancelled by user")
+            val endpoint = if (kind == selected) normalizeDnsEndpoint(primaryEndpoint, kind) else fallbackEndpoints.getValue(kind)
             var candidate: mobile.DnsttClient? = null
             try {
-                postEvent("log:DNSTT ${dnsTransport.uppercase()} attempt ${index + 1}/3 via $resolver")
-                val configuredClient = Mobile.newClientWithTransport(resolver, domain, publicKey, listenAddress, dnsTransport)
+                postEvent("log:DNS failover attempt " + (index + 1) + "/" + order.size + ": " + kind.uppercase() + " via " + endpoint)
+                val configuredClient = Mobile.newClientWithTransport(endpoint, domain, publicKey, listenAddress, kind)
                 candidate = configuredClient
                 configuredClient.setAuthoritativeMode(authoritativeMode)
-                configuredClient.setAutoTune(autoTune)
-                val queryPercent = when (dnsQuerySize.lowercase()) {
-                    "100" -> 100
-                    "80" -> 80
-                    "60" -> 60
-                    "50" -> 50
-                    else -> 0
-                }
+                // Auto-Tune currently probes via UDP, so use it only for UDP mode.
+                configuredClient.setAutoTune(autoTune && kind == "udp")
+                val queryPercent = when (dnsQuerySize.lowercase()) { "100" -> 100; "80" -> 80; "60" -> 60; "50" -> 50; else -> 0 }
                 configuredClient.setQuerySize(queryPercent.toLong())
-                postEvent("log:DNS settings applied: authoritative=${authoritativeMode}, autoTune=${autoTune}, querySize=${dnsQuerySize}")
+                postEvent("log:DNS options: authoritative=" + authoritativeMode + ", autoTune=" + (autoTune && kind == "udp") + ", querySize=" + dnsQuerySize)
                 candidate.start()
-                if (candidate.isRunning != true) {
-                    throw IllegalStateException("DNSTT client did not enter running state")
-                }
-                postEvent("log:DNSTT ${dnsTransport.uppercase()} handshake completed via $resolver")
-                return Pair(candidate, resolver)
+                if (candidate.isRunning != true) throw IllegalStateException("DNSTT client did not enter running state")
+                postEvent("log:DNS failover selected " + kind.uppercase() + " via " + endpoint)
+                return Pair(candidate, endpoint)
             } catch (t: Throwable) {
                 lastError = t
                 try { candidate?.stop() } catch (_: Throwable) {}
-                postEvent("log:DNSTT attempt ${index + 1}/3 failed via $resolver: ${t.message ?: t.javaClass.simpleName}")
-                if (index < resolvers.lastIndex) {
-                    Thread.sleep(2000)
-                    if (!continueStarting) {
-                        throw java.util.concurrent.CancellationException("Connection cancelled by user")
-                    }
-                }
+                postEvent("log:" + kind.uppercase() + " failed via " + endpoint + ": " + (t.message ?: t.javaClass.simpleName))
+                if (index < order.lastIndex) Thread.sleep(1000)
             }
         }
-
-        throw IllegalStateException(
-            "DNSTT UDP failed after 3 attempts: ${lastError?.message ?: "no response"}",
-            lastError
-        )
+        throw IllegalStateException("All supported DNS transports failed (UDP/TCP/DoT/DoH): " + (lastError?.message ?: "no response"), lastError)
     }
 
     private fun startSshVpn(args: Map<String, Any?>, result: MethodChannel.Result) {
