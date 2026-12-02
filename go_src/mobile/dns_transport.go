@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+
+	"github.com/quic-go/quic-go"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,6 +24,8 @@ type dnsStreamPacketConn struct {
 	transport string
 	endpoint string
 	client *http.Client
+	quicMu sync.Mutex
+	quicConn *quic.Conn
 	responses chan packetResponse
 	closed chan struct{}
 	protect ProtectSocketFunc
@@ -60,6 +65,8 @@ func (c *dnsStreamPacketConn) exchange(q []byte) ([]byte, error) {
 		if resp.StatusCode != http.StatusOK { return nil, fmt.Errorf("DoH HTTP status %s", resp.Status) }
 		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(strings.ToLower(ct), "application/dns-message") { return nil, fmt.Errorf("unexpected DoH content type %q", ct) }
 		return io.ReadAll(io.LimitReader(resp.Body, 65535))
+	case "doq":
+		return c.exchangeDoQ(q)
 	case "tcp", "dot":
 		host, port := splitResolverEndpoint(c.endpoint, map[string]string{"tcp":"53","dot":"853"}[c.transport])
 		d := net.Dialer{Timeout: 8*time.Second}
@@ -78,6 +85,85 @@ func (c *dnsStreamPacketConn) exchange(q []byte) ([]byte, error) {
 	default: return nil,fmt.Errorf("unsupported DNS transport %q",c.transport)
 	}
 }
+// exchangeDoQ sends one DNS message on one bidirectional QUIC stream (RFC 9250).
+// The QUIC connection is reused across DNS queries; each query gets its own stream.
+func (c *dnsStreamPacketConn) exchangeDoQ(q []byte) ([]byte, error) {
+	if len(q) == 0 || len(q) > 65535 {
+		return nil, fmt.Errorf("invalid DoQ DNS message length %d", len(q))
+	}
+	host, port := splitResolverEndpoint(c.endpoint, "853")
+	address := net.JoinHostPort(host, port)
+
+	c.quicMu.Lock()
+	conn := c.quicConn
+	if conn == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		created, err := quic.DialAddr(ctx, address, &tls.Config{
+			ServerName: host,
+			MinVersion: tls.VersionTLS13,
+			NextProtos: []string{"doq"},
+		}, &quic.Config{HandshakeIdleTimeout: 8*time.Second, MaxIdleTimeout: 30*time.Second})
+		if err != nil {
+			c.quicMu.Unlock()
+			return nil, fmt.Errorf("DoQ QUIC handshake: %w", err)
+		}
+		c.quicConn = created
+		conn = created
+	}
+	c.quicMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		c.resetQUIC(conn)
+		return nil, fmt.Errorf("DoQ open stream: %w", err)
+	}
+	_ = stream.SetWriteDeadline(time.Now().Add(8*time.Second))
+	frame := make([]byte, 2+len(q))
+	binary.BigEndian.PutUint16(frame[:2], uint16(len(q)))
+	copy(frame[2:], q)
+	if _, err = stream.Write(frame); err != nil {
+		stream.CancelRead(0x2)
+		c.resetQUIC(conn)
+		return nil, fmt.Errorf("DoQ write query: %w", err)
+	}
+	if err = stream.Close(); err != nil {
+		stream.CancelRead(0x2)
+		c.resetQUIC(conn)
+		return nil, fmt.Errorf("DoQ finish query stream: %w", err)
+	}
+	_ = stream.SetReadDeadline(time.Now().Add(10*time.Second))
+	var size [2]byte
+	if _, err = io.ReadFull(stream, size[:]); err != nil {
+		stream.CancelRead(0x2)
+		c.resetQUIC(conn)
+		return nil, fmt.Errorf("DoQ read response length: %w", err)
+	}
+	n := int(binary.BigEndian.Uint16(size[:]))
+	if n < 12 {
+		stream.CancelRead(0x2)
+		return nil, fmt.Errorf("invalid DoQ response length %d", n)
+	}
+	response := make([]byte, n)
+	if _, err = io.ReadFull(stream, response); err != nil {
+		stream.CancelRead(0x2)
+		c.resetQUIC(conn)
+		return nil, fmt.Errorf("DoQ read response: %w", err)
+	}
+	return response, nil
+}
+
+func (c *dnsStreamPacketConn) resetQUIC(conn *quic.Conn) {
+	c.quicMu.Lock()
+	if c.quicConn == conn {
+		c.quicConn = nil
+	}
+	c.quicMu.Unlock()
+	_ = conn.CloseWithError(0x1, "reconnect")
+}
+
 func splitResolverEndpoint(endpoint, defaultPort string) (string,string) {
 	if strings.Contains(endpoint, "://") { if u,e:=url.Parse(endpoint); e==nil { h:=u.Hostname(); p:=u.Port(); if p=="" { p=defaultPort }; return h,p } }
 	h,p,e:=net.SplitHostPort(endpoint); if e==nil { return h,p }
@@ -95,7 +181,7 @@ func (c *dnsStreamPacketConn) ReadFrom(p []byte) (int,net.Addr,error) {
 	case <-timer: return 0,nil,timeoutError{}
 	}
 }
-func (c *dnsStreamPacketConn) Close() error { c.once.Do(func(){close(c.closed)}); return nil }
+func (c *dnsStreamPacketConn) Close() error { c.once.Do(func(){close(c.closed); c.quicMu.Lock(); if c.quicConn != nil { _ = c.quicConn.CloseWithError(0, "closed"); c.quicConn = nil }; c.quicMu.Unlock() }); return nil }
 func (c *dnsStreamPacketConn) LocalAddr() net.Addr { return &net.TCPAddr{} }
 func (c *dnsStreamPacketConn) SetDeadline(t time.Time) error { c.mu.Lock(); c.deadline=t; c.mu.Unlock(); return nil }
 func (c *dnsStreamPacketConn) SetReadDeadline(t time.Time) error { return c.SetDeadline(t) }
