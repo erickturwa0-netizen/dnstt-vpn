@@ -67,7 +67,14 @@ class ServerProvider extends ChangeNotifier {
         headers: const {'Accept': 'application/json', 'Cache-Control': 'no-cache'},
       ).timeout(const Duration(seconds: 20));
       if (res.statusCode != 200) {
-        throw FormatException('Server Manager HTTP ${res.statusCode}');
+        var detail = '';
+        try {
+          final body = jsonDecode(res.body);
+          if (body is Map && body['error'] != null) detail = body['error'].toString();
+        } catch (_) {}
+        throw FormatException(detail.isNotEmpty
+            ? detail
+            : 'Server Manager HTTP ${res.statusCode}');
       }
       final decoded = jsonDecode(res.body);
       if (decoded is! Map<String, dynamic> || decoded['servers'] is! List) {
@@ -119,7 +126,11 @@ class ServerProvider extends ChangeNotifier {
           final sshUser = (item['sshUsername'] ?? item['ssh_user'] ?? item['sshUser'] ?? '').toString();
           final host = (item['host'] ?? '').toString().trim();
           final publicKey = (item['publicKey'] ?? item['pubkey'] ?? '').toString();
-          if (host.isEmpty || publicKey.isEmpty || sshUser.isEmpty || sshPass.isEmpty) {
+          if (sshPass.trim().isEmpty) {
+            final serverName = common['name'].toString();
+            throw FormatException('Password haipo kwa server "$serverName". Weka SSH password kwenye Website Server Manager kisha ujaribu tena.');
+          }
+          if (host.isEmpty || publicKey.isEmpty || sshUser.isEmpty) {
             skippedWithoutCredentials++;
             continue;
           }
@@ -140,7 +151,7 @@ class ServerProvider extends ChangeNotifier {
       }
       if (parsed.isEmpty) {
         if (skippedWithoutCredentials > 0) {
-          throw const FormatException('Website imetoa DNSTT profiles bila SSH password. Kwa usalama password haichapishwi public; ongeza VLESS profile au tumia credential delivery salama.');
+          throw const FormatException('Server profile haijakamilika: host, public key au SSH username haipo.');
         }
         throw const FormatException('Hakuna server profile inayoweza kutumika kwenye website.');
       }

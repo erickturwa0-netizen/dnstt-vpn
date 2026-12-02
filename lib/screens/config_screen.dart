@@ -360,7 +360,7 @@ class ConfigScreen extends StatelessWidget {
                   messenger.showSnackBar(SnackBar(
                     content: Text(ok
                       ? 'Servers Updated - ' + servers.lastUpdatedCount.toString() + ' server(s) found'
-                      : 'Failed to update servers, check internet'),
+                      : (servers.error ?? 'Imeshindwa kusasisha server. Jaribu tena.')),
                     backgroundColor: ok ? Colors.green : Colors.red,
                   ));
                 },
