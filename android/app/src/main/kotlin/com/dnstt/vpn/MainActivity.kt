@@ -187,6 +187,9 @@ class MainActivity : FlutterActivity() {
     private fun postEvent(event: String) { Handler(Looper.getMainLooper()).post { eventSink?.success(event) } }
     private fun resolverHost(endpoint: String): String {
         val value = endpoint.trim()
+        if (value.startsWith("https://", ignoreCase = true)) {
+            return value.removePrefix("https://").removePrefix("HTTPS://").substringBefore('/')
+        }
         if (value.startsWith("[")) return value.substringAfter("[").substringBefore("]")
         return if (value.count { it == ':' } == 1) value.substringBeforeLast(':') else value
     }
