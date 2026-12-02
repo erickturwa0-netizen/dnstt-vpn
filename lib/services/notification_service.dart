@@ -25,6 +25,16 @@ class NotificationService {
         .resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin>()
         ?.createNotificationChannel(channel);
+    const updateChannel = AndroidNotificationChannel(
+      updateChannelId,
+      'ETUZA app updates',
+      description: 'New ETUZA TUNNEL PLUS versions',
+      importance: Importance.high,
+    );
+    await _plugin
+        .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>()
+        ?.createNotificationChannel(updateChannel);
   }
 
   static Future<bool> requestPermission() async {
