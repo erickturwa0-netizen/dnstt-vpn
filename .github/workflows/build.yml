@@ -3,7 +3,11 @@ name: Build DNSTT VPN APK
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -81,6 +85,24 @@ jobs:
       - name: Accept licenses
         run: yes | sdkmanager --licenses || true
 
+      - name: Prepare stable release signing key
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          ETUZA_KEYSTORE_BASE64: ${{ secrets.ETUZA_KEYSTORE_BASE64 }}
+          ETUZA_KEYSTORE_PASSWORD: ${{ secrets.ETUZA_KEYSTORE_PASSWORD }}
+          ETUZA_KEY_ALIAS: ${{ secrets.ETUZA_KEY_ALIAS }}
+          ETUZA_KEY_PASSWORD: ${{ secrets.ETUZA_KEY_PASSWORD }}
+        run: |
+          test -n "$ETUZA_KEYSTORE_BASE64" || (echo "Missing ETUZA_KEYSTORE_BASE64 secret" && exit 1)
+          test -n "$ETUZA_KEYSTORE_PASSWORD" || (echo "Missing ETUZA_KEYSTORE_PASSWORD secret" && exit 1)
+          test -n "$ETUZA_KEY_ALIAS" || (echo "Missing ETUZA_KEY_ALIAS secret" && exit 1)
+          test -n "$ETUZA_KEY_PASSWORD" || (echo "Missing ETUZA_KEY_PASSWORD secret" && exit 1)
+          echo "$ETUZA_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/etuza-tunnel-release.jks"
+          echo "ETUZA_KEYSTORE_PATH=$RUNNER_TEMP/etuza-tunnel-release.jks" >> "$GITHUB_ENV"
+          echo "ETUZA_KEYSTORE_PASSWORD=$ETUZA_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "ETUZA_KEY_ALIAS=$ETUZA_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "ETUZA_KEY_PASSWORD=$ETUZA_KEY_PASSWORD" >> "$GITHUB_ENV"
+
       - name: Build APK
         run: |
           set -o pipefail
@@ -104,3 +126,10 @@ jobs:
           path: build/app/outputs/flutter-apk/*.apk
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Publish APK to GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: build/app/outputs/flutter-apk/app-release.apk
