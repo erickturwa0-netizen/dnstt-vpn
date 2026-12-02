@@ -378,13 +378,14 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             value: _dnsTransport,
             decoration: const InputDecoration(
               labelText: 'DNS Transport',
-              helperText: 'DNSTT engine currently connects using UDP; TCP / DoT / DoH need transport support.',
+              helperText: 'Chagua UDP, TCP, DoT, DoH au DoQ (DNS-over-QUIC).',
             ),
             items: const [
               DropdownMenuItem(value: 'udp', child: Text('UDP')),
               DropdownMenuItem(value: 'tcp', child: Text('TCP')),
               DropdownMenuItem(value: 'dot', child: Text('DoT')),
               DropdownMenuItem(value: 'doh', child: Text('DoH')),
+              DropdownMenuItem(value: 'doq', child: Text('DoQ (QUIC)')),
             ],
             onChanged: (v) => setState(() => _dnsTransport = v ?? 'udp'),
           ),
