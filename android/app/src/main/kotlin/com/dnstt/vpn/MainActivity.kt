@@ -11,6 +11,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val METHOD_CHANNEL = "com.dnstt.vpn/engine"
     private val EVENT_CHANNEL = "vpn_status"
+    private val UPDATE_CHANNEL = "com.dnstt.vpn/updater"
     private val VPN_REQUEST_CODE = 1001
 
     private var pendingResult: MethodChannel.Result? = null
@@ -22,6 +23,33 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "downloadApk" -> {
+                        val url = call.argument<String>("url")
+                        val version = call.argument<String>("version") ?: "latest"
+                        if (url.isNullOrBlank() || !url.startsWith("https://")) {
+                            result.error("BAD_URL", "A valid HTTPS APK URL is required", null)
+                        } else {
+                            try {
+                                val request = android.app.DownloadManager.Request(android.net.Uri.parse(url))
+                                    .setTitle("ETUZA TUNNEL PLUS $version")
+                                    .setDescription("Downloading app update in background")
+                                    .setMimeType("application/vnd.android.package-archive")
+                                    .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                    .setDestinationInExternalFilesDir(this, android.os.Environment.DIRECTORY_DOWNLOADS, "etuza-tunnel-$version.apk")
+                                val manager = getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+                                result.success(manager.enqueue(request))
+                            } catch (e: Exception) {
+                                result.error("DOWNLOAD_FAILED", e.message, null)
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
