@@ -35,6 +35,7 @@ jobs:
           mkdir -p android_kotlin_backup
           [ -d android/app/src/main/kotlin ] && cp -a android/app/src/main/kotlin android_kotlin_backup/ || true
           [ -f android/app/src/main/AndroidManifest.xml ] && cp android/app/src/main/AndroidManifest.xml android_manifest_backup.xml || true
+          [ -f android/app/build.gradle ] && cp android/app/build.gradle android_app_build_backup.gradle || true
 
       - name: Scaffold Android
         run: flutter create . --project-name vpn --org com.dnstt --platforms=android
@@ -47,6 +48,7 @@ jobs:
           mkdir -p android/app/src/main/kotlin
           [ -d android_kotlin_backup/kotlin ] && cp -a android_kotlin_backup/kotlin/. android/app/src/main/kotlin/ || true
           [ -f android_manifest_backup.xml ] && cp android_manifest_backup.xml android/app/src/main/AndroidManifest.xml || true
+          [ -f android_app_build_backup.gradle ] && cp android_app_build_backup.gradle android/app/build.gradle || true
 
           # flutter create generates broken test for package:vpn
           rm -rf test
