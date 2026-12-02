@@ -299,7 +299,7 @@ class MainActivity : FlutterActivity() {
         dnsTransport: String
     ): Pair<mobile.DnsttClient, String> {
         val primary = normalizeDnsEndpoint(primaryEndpoint, dnsTransport)
-        val fallback = if (dnsTransport == "doq") { if (primary.equals("1.1.1.1:853", ignoreCase = true)) primary else "1.1.1.1:853" } else { if (primary.equals("1.1.1.1:53", ignoreCase = true)) primary else "1.1.1.1:53" }
+        val fallback = if (dnsTransport == "doq") { if (primary.equals("cloudflare-dns.com:853", ignoreCase = true)) primary else "cloudflare-dns.com:853" } else { if (primary.equals("1.1.1.1:53", ignoreCase = true)) primary else "1.1.1.1:53" }
         // Three bounded attempts: configured resolver twice, then Cloudflare fallback.
         val resolvers = listOf(primary, primary, fallback)
         var lastError: Throwable? = null
