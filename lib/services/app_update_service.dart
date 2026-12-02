@@ -19,6 +19,7 @@ class AppUpdateService with WidgetsBindingObserver {
   bool _dialogVisible = false;
   String? _latestUrl;
   String? _latestVersion;
+  String? _promptedVersion;
 
   void start() {
     WidgetsBinding.instance.addObserver(this);
@@ -57,9 +58,14 @@ class AppUpdateService with WidgetsBindingObserver {
         return;
       }
       final assets = (release['assets'] as List<dynamic>? ?? []);
-      final apk = assets.cast<Map<String, dynamic>>().where((a) =>
-          (a['name'] ?? '').toString().toLowerCase().endsWith('.apk')).firstOrNull;
-      final url = apk?['browser_download_url']?.toString();
+      String? url;
+      for (final item in assets) {
+        final asset = item as Map<String, dynamic>;
+        if ((asset['name'] ?? '').toString().toLowerCase().endsWith('.apk')) {
+          url = asset['browser_download_url']?.toString();
+          break;
+        }
+      }
       if (url == null || url.isEmpty) {
         if (!silent) _showMessage('Update found',
             'Version $latest is published, but its APK is missing.');
@@ -67,8 +73,15 @@ class AppUpdateService with WidgetsBindingObserver {
       }
       _latestUrl = url;
       _latestVersion = latest;
-      await NotificationService.showUpdateAvailable(latest);
-      if (!silent || !_dialogVisible) _showUpdateDialog(latest, url);
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getString('last_update_notice') != latest) {
+        await NotificationService.showUpdateAvailable(latest);
+        await prefs.setString('last_update_notice', latest);
+      }
+      if (_promptedVersion != latest && !_dialogVisible) {
+        _promptedVersion = latest;
+        _showUpdateDialog(latest, url);
+      }
     } catch (_) {
       if (!silent) _showMessage('Update check failed',
           'Please check your internet connection and try again.');
