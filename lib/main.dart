@@ -8,6 +8,7 @@ import 'providers/settings_provider.dart';
 import 'providers/stats_provider.dart';
 import 'screens/main_shell.dart';
 import 'services/notification_service.dart';
+import 'services/update_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -65,7 +66,7 @@ class DnsttVpnApp extends StatelessWidget {
           centerTitle: true,
         ),
       ),
-      home: const MainShell(),
+      home: const EtuzaUpdateGate(child: MainShell()),
     );
   }
 }
