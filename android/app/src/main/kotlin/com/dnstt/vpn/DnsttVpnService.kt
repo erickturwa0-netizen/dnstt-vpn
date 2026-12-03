@@ -70,7 +70,7 @@ class DnsttVpnService : VpnService() {
     private var congestionControl: String = "dcubic"
     private var keepAliveInterval: Int = 400
     private var gso: Boolean = false
-    private var vpnMtu: Int = 1500
+    private var vpnMtu: Int = 1280
 
     // Slipstream bridge for VPN mode
     private var slipstreamBridge: SlipstreamBridge? = null
@@ -121,7 +121,7 @@ class DnsttVpnService : VpnService() {
                 congestionControl = intent.getStringExtra(EXTRA_CONGESTION_CONTROL) ?: "dcubic"
                 keepAliveInterval = intent.getIntExtra(EXTRA_KEEP_ALIVE_INTERVAL, 400)
                 gso = intent.getBooleanExtra(EXTRA_GSO, false)
-                vpnMtu = intent.getIntExtra(EXTRA_MTU, 1500).coerceIn(576, 1500)
+                vpnMtu = intent.getIntExtra(EXTRA_MTU, 1280).coerceIn(576, 1500)
                 // Ignore duplicate connect intents while a connection is already starting.
                 if (isRunning.get() || !connectionInProgress.compareAndSet(false, true)) {
                     Log.w(TAG, "Duplicate CONNECT ignored; connection already active/in progress")
@@ -460,7 +460,7 @@ class DnsttVpnService : VpnService() {
 
             // Configure Android's IPv4 TUN interface for the Kotlin packet forwarder.
             Log.i(TAG, "TUN address inayotumika: 10.8.0.2/24")
-            Log.i(TAG, "TUN default route: 0.0.0.0/0; MTU=$vpnMtu")
+            Log.i(TAG, "TUN default route: 0.0.0.0/0; Smart MTU=$vpnMtu; TCP MSS=${(vpnMtu - 40).coerceIn(536, 1200)}")
             val builder = Builder()
                 .setSession("DNSTT VPN")
                 .addAddress("10.8.0.2", 24)
@@ -772,7 +772,8 @@ class DnsttVpnService : VpnService() {
                             onPacketSent = { bytes ->
                                 tunRxPackets.incrementAndGet()
                                 tunRxBytes.addAndGet(bytes.toLong())
-                            }
+                            },
+                            mtu = vpnMtu
                         )
 
                         if (tcpConnection.handleSyn(clientSeqNum)) {
@@ -1211,7 +1212,8 @@ data class TCPHeader(
     val windowSize: Int,
     var checksum: Int,
     val urgentPointer: Int,
-    val payload: ByteArray
+    val payload: ByteArray,
+    val options: ByteArray = ByteArray(0)
 ) {
     companion object {
         const val FLAG_FIN = 1
@@ -1235,12 +1237,14 @@ data class TCPHeader(
             val windowSize = buffer.short.toInt() and 0xFFFF
             val checksum = buffer.short.toInt() and 0xFFFF
             val urgentPointer = buffer.short.toInt() and 0xFFFF
-
-            val payload = data.copyOfRange(dataOffset * 4, data.size)
+            val headerLength = dataOffset * 4
+            if (dataOffset < 5 || headerLength > data.size) return null
+            val options = data.copyOfRange(20, headerLength)
+            val payload = data.copyOfRange(headerLength, data.size)
 
             return TCPHeader(
                 sourcePort, destinationPort, sequenceNumber, acknowledgmentNumber,
-                dataOffset, flags, windowSize, checksum, urgentPointer, payload
+                dataOffset, flags, windowSize, checksum, urgentPointer, payload, options
             )
         }
     }
@@ -1251,25 +1255,28 @@ data class TCPHeader(
     val isACK: Boolean get() = (flags and FLAG_ACK) != 0
 
     fun toByteArray(sourceIp: InetAddress, destIp: InetAddress): ByteArray {
-        val tcpLength = (dataOffset * 4) + payload.size
+        val safeOffset = dataOffset.coerceIn(5, 15)
+        val headerLength = safeOffset * 4
+        val optionBytes = ByteArray(headerLength - 20)
+        options.copyInto(optionBytes, endIndex = minOf(options.size, optionBytes.size))
+        val tcpLength = headerLength + payload.size
         val buffer = ByteBuffer.allocate(tcpLength)
 
         buffer.putShort(sourcePort.toShort())
         buffer.putShort(destinationPort.toShort())
         buffer.putInt(sequenceNumber.toInt())
         buffer.putInt(acknowledgmentNumber.toInt())
-        buffer.putShort(((dataOffset shl 12) or flags).toShort())
+        buffer.putShort(((safeOffset shl 12) or flags).toShort())
         buffer.putShort(windowSize.toShort())
-        buffer.putShort(0) // Checksum placeholder
+        buffer.putShort(0)
         buffer.putShort(urgentPointer.toShort())
+        buffer.put(optionBytes)
         buffer.put(payload)
 
-        // Calculate checksum
         val array = buffer.array()
         val pseudoHeader = createPseudoHeader(sourceIp, destIp, tcpLength)
         val checksum = calculateChecksum(pseudoHeader + array, 0, pseudoHeader.size + array.size)
         buffer.putShort(16, checksum.toShort())
-
         return array
     }
     
