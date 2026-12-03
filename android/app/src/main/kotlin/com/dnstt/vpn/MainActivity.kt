@@ -453,7 +453,7 @@ class MainActivity : FlutterActivity() {
                     val configuredClient = Mobile.newClientWithTransport(endpoint, domain, publicKey, listenAddress, kind)
                     candidate = configuredClient
                     configuredClient.setAuthoritativeMode(authoritativeMode)
-                    // Smart Speed Engine uses the Go engine's live resolver-capacity probe
+                    // Smart Speed Engine uses the Go engine's live resolver-capacity probe; resolver retries are bounded for fast fallback.
                     // and a conservative MTU when the network blocks larger DNS questions.
                     configuredClient.setAutoTune(autoTune)
                     val queryPercent = when (dnsQuerySize.lowercase()) { "100" -> 100; "80" -> 80; "60" -> 60; "50" -> 50; else -> 0 }
