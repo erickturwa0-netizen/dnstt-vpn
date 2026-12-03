@@ -97,7 +97,8 @@ class MainActivity : FlutterActivity() {
         override fun onAvailable(network: Network) {
             val previous = currentDefaultNetwork
             currentDefaultNetwork = network
-            if (networkRecoveryPending && previous != network) {
+            val networkSwitched = previous != null && previous != network
+            if ((networkRecoveryPending || networkSwitched) && previous != network) {
                 val caps = connectivityManager?.getNetworkCapabilities(network)
                 if (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) {
                     postEvent("log:Internet network is available and validated; starting tunnel recovery")
