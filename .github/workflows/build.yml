@@ -45,6 +45,7 @@ jobs:
           export PATH="$HOME/go/bin:$PATH"
           gomobile init
           cd go_src
+          go get golang.org/x/mobile/bind@v0.0.0-20260112195712-5b9ecdfb8721
           go mod tidy
           go mod download github.com/quic-go/quic-go@v0.59.0
           go test ./mobile
