@@ -517,7 +517,7 @@ class MainActivity : FlutterActivity() {
                 postEvent("log:Automatic network-switch monitoring requires Android 7.0 or newer")
             }
         } catch (t: Throwable) {
-            postEvent("log:Could not register network recovery monitor: \${t.message}")
+            postEvent("log:Could not register network recovery monitor: ${t.message}")
         }
     }
 
@@ -565,7 +565,7 @@ class MainActivity : FlutterActivity() {
                             postEvent("log:Connection recovered successfully")
                         }
                         override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
-                            postEvent("log:Recovery attempt $attempt failed: \${errorMessage ?: errorCode}")
+                            postEvent("log:Recovery attempt $attempt failed: ${errorMessage ?: errorCode}")
                             if (!manuallyDisconnected) {
                                 val backoff = (1000L shl (attempt - 1).coerceAtMost(4)).coerceAtMost(16000L)
                                 scheduleRecovery(backoff)
@@ -576,7 +576,7 @@ class MainActivity : FlutterActivity() {
                         }
                     })
                 } catch (t: Throwable) {
-                    postEvent("log:Recovery attempt $attempt exception: \${t.message}")
+                    postEvent("log:Recovery attempt $attempt exception: ${t.message}")
                     if (!manuallyDisconnected) {
                         val backoff = (1000L shl (attempt - 1).coerceAtMost(4)).coerceAtMost(16000L)
                         scheduleRecovery(backoff)
