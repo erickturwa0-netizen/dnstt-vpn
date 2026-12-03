@@ -1,12 +1,9 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../models/server.dart';
 import '../providers/server_provider.dart';
 import '../utils/dns_validator.dart';
-import '../utils/config_crypto.dart';
 
 class AddConfigScreen extends StatefulWidget {
   final Server? edit;
@@ -22,11 +19,6 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   late final _user = TextEditingController(text: widget.edit?.sshUser);
   late final _pass = TextEditingController(text: widget.edit?.sshPass);
   late final _dns = TextEditingController(text: widget.edit?.nameserver ?? '8.8.8.8:53');
-  late final _hwid = TextEditingController(text: widget.edit?.deviceHwid ?? '');
-  late final _exportPassword = TextEditingController();
-  late final _confirmExportPassword = TextEditingController();
-  bool _exportLocked = false;
-  DateTime _exportExpiry = DateTime.now().add(const Duration(days: 7));
   bool _obscure = true;
   String _dnsTransport = 'udp';
   bool _authoritativeMode = true;
@@ -85,57 +77,12 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     name: _name.text.trim(), domain: _domain.text.trim(),
     pubkey: _pubkey.text.trim(), nameserver: _dns.text.trim(),
     sshUser: _user.text.trim(), sshPass: _pass.text.trim(),
-    deviceHwid: _hwid.text.trim(), dnsTransport: _dnsTransport,
+    deviceHwid: widget.edit?.deviceHwid ?? '', dnsTransport: _dnsTransport,
     authoritativeMode: _authoritativeMode, autoTune: _autoTune,
     resolverFailover: _resolverFailover, dnsQuerySize: _dnsQuerySize,
     isCustom: true, id: widget.edit?.id,
   );
 
-  Future<void> _saveAndExport() async {
-    if (!_exportExpiry.isAfter(DateTime.now())) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Expiry must be in the future.')));
-      return;
-    }
-    if (_exportLocked && (_exportPassword.text.length < 8 ||
-        _exportPassword.text != _confirmExportPassword.text)) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Set matching export passwords (at least 8 characters).')));
-      return;
-    }
-    try {
-      final server = _buildServer();
-      final sp = context.read<ServerProvider>();
-      if (widget.edit != null) { await sp.updateCustom(server); } else { await sp.addCustom(server); }
-      final bundle = await ConfigCrypto.exportBundle(
-        config: server.toJson(), expiresAt: _exportExpiry,
-        locked: _exportLocked,
-        password: _exportLocked ? _exportPassword.text : null,
-      );
-      final code = 'etv//' + base64Url.encode(utf8.encode(bundle)).replaceAll('=', '');
-      if (!mounted) return;
-      await showDialog<void>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Export code ready'),
-          content: SizedBox(width: double.maxFinite,
-            child: SelectableText(code, style: const TextStyle(fontSize: 12))),
-          actions: [
-            TextButton(
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: code));
-                if (dialogContext.mounted) Navigator.pop(dialogContext);
-                if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('etv// code copied. Share it for import.')));
-              },
-              child: const Text('COPY CODE'),
-            ),
-            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('CLOSE')),
-          ],
-        ),
-      );
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Export failed: $e')));
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -187,62 +134,6 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             onChanged: (v) => setState(() => _dnsError = v.isEmpty ? null : _validateDns(v)),
           ),
           const SizedBox(height: 18),
-          const Divider(),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 8),
-            child: Text('EXPORT & SECURITY',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-          ),
-          TextField(
-            controller: _hwid,
-            textCapitalization: TextCapitalization.characters,
-            decoration: InputDecoration(
-              labelText: 'Device HWID Lock (optional)',
-              helperText: 'Paste HWID copied from Profile. Config will work only on that device.',
-              suffixIcon: IconButton(
-                tooltip: 'Paste HWID',
-                icon: const Icon(Icons.content_paste),
-                onPressed: () async {
-                  final data = await Clipboard.getData(Clipboard.kTextPlain);
-                  if (data?.text != null) {
-                    _hwid.text = data!.text!.trim();
-                    setState(() {});
-                  }
-                },
-              ),
-            ),
-            onChanged: (_) => setState(() {}),
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Lock 🔐 Config on Export'),
-            subtitle: const Text('Require a password when importing this config'),
-            value: _exportLocked,
-            onChanged: (v) => setState(() => _exportLocked = v),
-          ),
-          if (_exportLocked) ...[
-            TextField(controller: _exportPassword, obscureText: true,
-              decoration: const InputDecoration(labelText: 'Export password', helperText: 'At least 8 characters')),
-            const SizedBox(height: 8),
-            TextField(controller: _confirmExportPassword, obscureText: true,
-              decoration: const InputDecoration(labelText: 'Confirm export password')),
-          ],
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.event),
-            title: const Text('Export expiry'),
-            subtitle: Text(MaterialLocalizations.of(context).formatMediumDate(_exportExpiry)),
-            trailing: const Icon(Icons.edit_calendar),
-            onTap: () async {
-              final picked = await showDatePicker(
-                context: context, initialDate: _exportExpiry,
-                firstDate: DateTime.now(),
-                lastDate: DateTime.now().add(const Duration(days: 1825)),
-              );
-              if (picked != null) setState(() => _exportExpiry = DateTime(
-                picked.year, picked.month, picked.day, _exportExpiry.hour, _exportExpiry.minute));
-            },
-          ),
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 8),
             child: Text('SLIPNET DNS SETTINGS',
@@ -317,13 +208,6 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             } : null,
             style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00C853), minimumSize: const Size.fromHeight(48)),
             child: const Text('SAVE CONFIG'),
-          ),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-            onPressed: _canSave ? _saveAndExport : null,
-            icon: const Icon(Icons.ios_share),
-            label: const Text('SAVE & EXPORT etv// CODE'),
-            style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
           ),
         ],
       ),
