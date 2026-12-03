@@ -48,7 +48,13 @@ jobs:
           export PATH="$HOME/go/bin:$PATH"
           gomobile init
           cd go_src
-          GOFLAGS="-trimpath" gomobile bind -v -ldflags="-s -w" -androidapi 24 -target=android/arm64 -o dnstt.aar ./mobile
+          echo "Checking Android Go module graph before gomobile bind"
+          GOOS=android GOARCH=arm64 go list -m -json -tags=android all > /tmp/dnstt-android-module-graph.json
+          test -s /tmp/dnstt-android-module-graph.json
+          echo "Android Go module graph resolved successfully"
+          # Pass trimpath to gomobile as a build flag. Do not export GOFLAGS:
+          # gomobile also invokes "go list -m" while generating its temporary module.
+          gomobile bind -v -trimpath -ldflags="-s -w" -androidapi 24 -target=android/arm64 -o dnstt.aar ./mobile
           mkdir -p ../android/app/libs
           cp dnstt.aar ../android/app/libs/dnstt.aar
       - name: Backup custom sources and engine library
