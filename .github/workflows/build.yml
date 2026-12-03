@@ -50,7 +50,6 @@ jobs:
           [ -f android_manifest_backup.xml ] && cp android_manifest_backup.xml android/app/src/main/AndroidManifest.xml || true
           [ -f android_app_build_backup.gradle ] && cp android_app_build_backup.gradle android/app/build.gradle || true
 
-          # flutter create generates broken test for package:vpn
           rm -rf test
           mkdir -p test
           echo "void main() {}" > test/widget_test.dart
@@ -63,7 +62,6 @@ jobs:
             sed -i 's/compileSdk = .*/compileSdk = 35/' android/app/build.gradle || true
             sed -i '/ndk {/,/}/d' android/app/build.gradle || true
             sed -i '/abiFilters/d' android/app/build.gradle || true
-            # Enable Java 8+ API desugaring required by flutter_local_notifications
             sed -i '/targetCompatibility = JavaVersion.VERSION_17/a\        coreLibraryDesugaringEnabled true' android/app/build.gradle
             sed -i "/implementation \"org.jetbrains.kotlin:kotlin-stdlib:1.9.22\"/a\\    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'" android/app/build.gradle
           fi
@@ -105,15 +103,19 @@ jobs:
           echo "ETUZA_KEY_ALIAS=$ETUZA_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ETUZA_KEY_PASSWORD=$ETUZA_KEY_PASSWORD" >> "$GITHUB_ENV"
 
-      - name: Build Universal APK (32-bit + 64-bit ARM)
+      - name: Build Universal APK (ARM32 + ARM64)
         run: |
           set -o pipefail
           flutter build apk --release --target-platform android-arm,android-arm64 2>&1 | tee build_log.txt
 
       - name: Verify APK output
         run: |
-          test -s build/app/outputs/flutter-apk/app-release.apk
-          ls -lh build/app/outputs/flutter-apk/app-release.apk
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          test -s "$APK"
+          unzip -l "$APK" > apk_contents.txt
+          grep -q 'lib/armeabi-v7a/' apk_contents.txt
+          grep -q 'lib/arm64-v8a/' apk_contents.txt
+          ls -lh "$APK"
 
       - name: Upload logs on failure
         if: failure()
@@ -123,6 +125,7 @@ jobs:
           path: |
             analyze_log.txt
             build_log.txt
+            apk_contents.txt
           if-no-files-found: ignore
 
       - name: Upload Universal APK
