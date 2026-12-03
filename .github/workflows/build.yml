@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Release APK
+    name: Build Universal Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
@@ -105,10 +105,15 @@ jobs:
           echo "ETUZA_KEY_ALIAS=$ETUZA_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ETUZA_KEY_PASSWORD=$ETUZA_KEY_PASSWORD" >> "$GITHUB_ENV"
 
-      - name: Build APK
+      - name: Build Universal APK (32-bit + 64-bit ARM)
         run: |
           set -o pipefail
-          flutter build apk --release --target-platform android-arm64 2>&1 | tee build_log.txt
+          flutter build apk --release --target-platform android-arm,android-arm64 2>&1 | tee build_log.txt
+
+      - name: Verify APK output
+        run: |
+          test -s build/app/outputs/flutter-apk/app-release.apk
+          ls -lh build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload logs on failure
         if: failure()
@@ -120,13 +125,13 @@ jobs:
             build_log.txt
           if-no-files-found: ignore
 
-      - name: Upload APK
+      - name: Upload Universal APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: dnstt-vpn-apk
-          path: build/app/outputs/flutter-apk/*.apk
-          if-no-files-found: warn
+          name: etuza-tunnel-plus-universal-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
           retention-days: 30
 
       - name: Publish APK to GitHub Releases
