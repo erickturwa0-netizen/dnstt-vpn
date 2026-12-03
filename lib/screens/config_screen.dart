@@ -24,6 +24,8 @@ class ConfigScreen extends StatelessWidget {
     var error = '';
     final passwordController = TextEditingController();
     final confirmController = TextEditingController();
+    final hwidController = TextEditingController();
+    var hwidEnabled = false;
 
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
@@ -90,6 +92,38 @@ class ConfigScreen extends StatelessWidget {
                       ? 'Already locked: export will stay password-protected'
                       : 'Hide server details and disable editing after import'),
                 ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: hwidEnabled,
+                  onChanged: (value) => setState(() {
+                    hwidEnabled = value ?? false;
+                    if (!hwidEnabled) hwidController.clear();
+                  }),
+                  title: const Text('HWID Lock'),
+                  subtitle: const Text('Bind this exported config to one device'),
+                ),
+                if (hwidEnabled) ...[
+                  TextField(
+                    controller: hwidController,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: InputDecoration(
+                      labelText: 'Device HWID',
+                      hintText: 'Paste HWID copied from Profile',
+                      suffixIcon: IconButton(
+                        tooltip: 'Paste HWID',
+                        icon: const Icon(Icons.content_paste),
+                        onPressed: () async {
+                          final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                          if (clip?.text != null) {
+                            hwidController.text = clip!.text!.trim();
+                            setState(() {});
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+                ],
                 if (locked) ...[
                   TextField(
                     controller: passwordController,
@@ -127,6 +161,10 @@ class ConfigScreen extends StatelessWidget {
                   setState(() => error = 'Expiry date and time must be in the future.');
                   return;
                 }
+                if (hwidEnabled && hwidController.text.trim().isEmpty) {
+                  setState(() => error = 'Paste the device HWID or turn off HWID Lock.');
+                  return;
+                }
                 if (locked) {
                   if (passwordController.text.trim().length < 8) {
                     setState(() => error = 'Password must contain at least 8 characters.');
@@ -141,6 +179,7 @@ class ConfigScreen extends StatelessWidget {
                   'expiresAt': expiry,
                   'locked': locked,
                   'password': locked ? passwordController.text : null,
+                  'hwid': hwidEnabled ? hwidController.text.trim() : null,
                 });
               },
             ),
@@ -151,6 +190,7 @@ class ConfigScreen extends StatelessWidget {
 
     passwordController.dispose();
     confirmController.dispose();
+    hwidController.dispose();
     return result;
   }
 
@@ -158,8 +198,12 @@ class ConfigScreen extends StatelessWidget {
     try {
       final options = await _exportOptions(context, forceLock: server.isLocked);
       if (options == null || !context.mounted) return;
+      final hwid = options['hwid'] as String?;
+      final exportServer = (hwid != null && hwid.isNotEmpty)
+          ? server.copyWith(deviceHwid: hwid)
+          : server.copyWith(deviceHwid: '');
       final bundle = await ConfigCrypto.exportBundle(
-        config: server.toJson(),
+        config: exportServer.toJson(),
         expiresAt: options['expiresAt'] as DateTime,
         locked: options['locked'] as bool,
         password: options['password'] as String?,
