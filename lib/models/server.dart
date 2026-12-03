@@ -14,6 +14,7 @@ class Server {
   final bool isActive;
   final String sshUser;
   final String sshPass;
+  final String deviceHwid;
   final bool isCustom;
   final String? id;
   final bool isLocked;
@@ -35,6 +36,7 @@ class Server {
     this.isActive = true,
     required this.sshUser,
     required this.sshPass,
+    this.deviceHwid = '',
     this.isCustom = false,
     this.id,
     this.isLocked = false,
@@ -66,6 +68,7 @@ class Server {
       isActive: json['isActive'] as bool? ?? true,
       sshUser: json['ssh_user'] as String? ?? json['sshUser'] as String? ?? '',
       sshPass: json['ssh_pass'] as String? ?? json['sshPass'] as String? ?? '',
+      deviceHwid: (json['deviceHwid'] as String? ?? json['hwid'] as String? ?? '').trim(),
       isCustom: custom || (json['isCustom'] as bool? ?? false),
       id: json['id'] as String?,
       isLocked: json['isLocked'] as bool? ?? false,
@@ -91,6 +94,7 @@ class Server {
         'isActive': isActive,
         'ssh_user': sshUser,
         'ssh_pass': sshPass,
+        if (deviceHwid.trim().isNotEmpty) 'deviceHwid': deviceHwid.trim(),
         'isCustom': isCustom,
         'isLocked': isLocked,
         if (expiresAt != null) 'expiresAt': expiresAt!.toUtc().toIso8601String(),
@@ -104,6 +108,7 @@ class Server {
     String? nameserver,
     String? sshUser,
     String? sshPass,
+    String? deviceHwid,
     String? country,
     String? dnsTransport,
     bool? authoritativeMode,
@@ -122,6 +127,7 @@ class Server {
       nameserver: nameserver ?? this.nameserver,
       sshUser: sshUser ?? this.sshUser,
       sshPass: sshPass ?? this.sshPass,
+      deviceHwid: deviceHwid ?? this.deviceHwid,
       country: country ?? this.country,
       isCustom: isCustom ?? this.isCustom,
       id: id ?? this.id,

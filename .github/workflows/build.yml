@@ -2,7 +2,7 @@ name: Build DNSTT VPN APK
 
 on:
   push:
-    branches: [ main, master, integrate/dnstt-xyz-engine ]
+    branches: [ main, master, integrate/dnstt-xyz-engine, fix/etuza-dns-tcp-traffic ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:

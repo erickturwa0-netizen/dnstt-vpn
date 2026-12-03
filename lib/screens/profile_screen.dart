@@ -38,14 +38,27 @@ class ProfileScreen extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           const Text('DEVICE', style: TextStyle(fontWeight: FontWeight.bold)),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.phonelink_lock),
-            title: const Text('Hardware ID'),
-            subtitle: FutureBuilder<String?>(
-              future: const MethodChannel('com.dnstt.vpn/engine').invokeMethod<String>('get_hardware_id'),
-              builder: (context, snapshot) => SelectableText(snapshot.data ?? (snapshot.hasError ? 'Unavailable' : 'Loading…')),
-            ),
+          FutureBuilder<String?>(
+            future: const MethodChannel('com.dnstt.vpn/engine').invokeMethod<String>('get_hardware_id'),
+            builder: (context, snapshot) {
+              final hwid = snapshot.data ?? '';
+              return ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.phonelink_lock),
+                title: const Text('Hardware ID (HWID)'),
+                subtitle: SelectableText(hwid.isNotEmpty ? hwid : (snapshot.hasError ? 'Unavailable' : 'Loading…')),
+                trailing: IconButton(
+                  tooltip: 'Copy HWID',
+                  icon: const Icon(Icons.copy),
+                  onPressed: hwid.isEmpty ? null : () async {
+                    await Clipboard.setData(ClipboardData(text: hwid));
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('HWID copied. Paste it into Config > Device HWID Lock.')));
+                    }
+                  },
+                ),
+              );
+            },
           ),
           const Divider(),
           SwitchListTile(

@@ -164,6 +164,24 @@ class VpnProvider extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final requiredHwid = server.deviceHwid.trim();
+    if (requiredHwid.isNotEmpty) {
+      try {
+        final currentHwid = await const MethodChannel('com.dnstt.vpn/engine')
+            .invokeMethod<String>('get_hardware_id');
+        if (currentHwid == null || currentHwid.trim().toLowerCase() != requiredHwid.toLowerCase()) {
+          _lastError = 'HWID mismatch: this profile is locked to another device';
+          _addLog('CONNECT BLOCKED: HWID ya simu hii hailingani na HWID ya profile');
+          notifyListeners();
+          return;
+        }
+      } catch (e) {
+        _lastError = 'Unable to verify device HWID';
+        _addLog('CONNECT BLOCKED: verification ya HWID imeshindwa');
+        notifyListeners();
+        return;
+      }
+    }
     _status = VpnStatus.connecting;
     _connectedServer = server;
     _lastError = null;

@@ -52,6 +52,7 @@ class Socks5Client(
             socket?.connect(InetSocketAddress(proxyHost, proxyPort), 10000) // 10 sec connect timeout
             socket?.soTimeout = 15000 // 15 sec timeout for handshake phase
             socket?.tcpNoDelay = true // Disable Nagle for lower latency
+            socket?.keepAlive = true // Ask Android/Linux to probe idle TCP connections
             inputStream = socket?.getInputStream()
             outputStream = socket?.getOutputStream()
 
@@ -70,7 +71,7 @@ class Socks5Client(
             Log.d(TAG, "SOCKS5 connection established")
 
             // Increase timeout for data phase (handshake is done)
-            socket?.soTimeout = 30000 // 30 sec read timeout for data
+            socket?.soTimeout = 0 // Keep established TCP flows alive; no idle read timeout
 
             // Start reading from the socket in a background thread
             Thread { readLoop() }.start()

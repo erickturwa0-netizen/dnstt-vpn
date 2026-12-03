@@ -287,6 +287,7 @@ class ServerProvider extends ChangeNotifier {
         country: item['country'] as String? ?? 'XX',
         sshUser: sshUser,
         sshPass: sshPass,
+        deviceHwid: (item['deviceHwid'] as String? ?? item['hwid'] as String? ?? '').trim(),
         isCustom: true,
         isLocked: locked,
         expiresAt: expiresAt,

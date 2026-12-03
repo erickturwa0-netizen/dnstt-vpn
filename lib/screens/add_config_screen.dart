@@ -73,6 +73,17 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       _pass.text.trim().isNotEmpty &&
       DnsValidator.isValid(_dns.text, transport: _dnsTransport);
 
+  Server _buildServer() => Server(
+    name: _name.text.trim(), domain: _domain.text.trim(),
+    pubkey: _pubkey.text.trim(), nameserver: _dns.text.trim(),
+    sshUser: _user.text.trim(), sshPass: _pass.text.trim(),
+    deviceHwid: widget.edit?.deviceHwid ?? '', dnsTransport: _dnsTransport,
+    authoritativeMode: _authoritativeMode, autoTune: _autoTune,
+    resolverFailover: _resolverFailover, dnsQuerySize: _dnsQuerySize,
+    isCustom: true, id: widget.edit?.id,
+  );
+
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -123,7 +134,6 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             onChanged: (v) => setState(() => _dnsError = v.isEmpty ? null : _validateDns(v)),
           ),
           const SizedBox(height: 18),
-          const Divider(),
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 8),
             child: Text('SLIPNET DNS SETTINGS',
@@ -191,17 +201,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           const SizedBox(height: 24),
           FilledButton(
             onPressed: _canSave ? () async {
-              final s = Server(
-                name: _name.text.trim(), domain: _domain.text.trim(),
-                pubkey: _pubkey.text.trim(), nameserver: _dns.text.trim(),
-                sshUser: _user.text.trim(), sshPass: _pass.text.trim(),
-                dnsTransport: _dnsTransport,
-                authoritativeMode: _authoritativeMode,
-                autoTune: _autoTune,
-                resolverFailover: _resolverFailover,
-                dnsQuerySize: _dnsQuerySize,
-                isCustom: true, id: widget.edit?.id,
-              );
+              final s = _buildServer();
               final sp = context.read<ServerProvider>();
               if (widget.edit != null) { await sp.updateCustom(s); } else { await sp.addCustom(s); }
               if (context.mounted) Navigator.pop(context);

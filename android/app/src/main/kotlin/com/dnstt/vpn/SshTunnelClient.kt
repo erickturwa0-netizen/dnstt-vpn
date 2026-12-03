@@ -45,6 +45,8 @@ class SshTunnelClient(
         private const val TAG = "SshTunnelClient"
         private const val TUNNEL_CONNECT_TIMEOUT_MS = 60_000
         private const val UDP_RELAY_IDLE_TIMEOUT_MS = 90_000L
+        private const val SMART_DNS_CACHE_TTL_MS = 30_000L
+        private const val SMART_DNS_CACHE_MAX_ENTRIES = 512
         private const val KEX_ORDER =
             "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256"
 
@@ -104,6 +106,8 @@ class SshTunnelClient(
     private var socksJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var shareProxyEnabled = false
+    private data class SmartDnsCacheEntry(val response: ByteArray, val expiresAt: Long)
+    private val smartDnsCache = ConcurrentHashMap<String, SmartDnsCacheEntry>()
 
     private fun emitAuthLog(message: String) {
         Log.i(TAG, message)
@@ -527,8 +531,10 @@ class SshTunnelClient(
                     val endpoint = InetSocketAddress(packet.address, packet.port)
                     clientUdpEndpoint.set(endpoint)
 
-                    // Keep the IPv4-only TUN from selecting AAAA results that
-                    // this packet engine cannot route through an IPv6 interface.
+                    // Preserve DNS/UDP as the first choice. The profile's DNS transport
+                    // dropdown selects the DNSTT carrier; this SOCKS UDP relay handles
+                    // application DNS packets. SSH DNS-over-TCP is only a fallback if
+                    // the UDP relay cannot be opened, never a forced replacement.
                     if (target.port == 53 && isAaaaDnsQuery(target.payload)) {
                         val answer = buildAaaaNoDataResponse(target.payload)
                         val frame = buildSocksUdpResponse(target.host, target.port, answer)
@@ -539,7 +545,7 @@ class SshTunnelClient(
                     val key = "${target.host}:${target.port}"
                     val flow = try {
                         udpFlows.computeIfAbsent(key) {
-                            SshUdpFlow(target.host, target.port) { response ->
+                            createSshUdpFlowWithRetry(target.host, target.port) { response ->
                                 val clientEndpoint = clientUdpEndpoint.get()
                                 if (clientEndpoint != null && associationRunning.get()) {
                                     val frame = buildSocksUdpResponse(target.host, target.port, response)
@@ -576,7 +582,7 @@ class SshTunnelClient(
                         }
                         emitAuthLog(
                             "UDP relay failed for ${target.host}:${target.port}: " +
-                                "${e.message ?: e.javaClass.simpleName}; server needs Python 3 and SSH exec access"
+                                "${e.message ?: e.javaClass.simpleName}; non-DNS UDP relay requires Python 3 and SSH exec access"
                         )
                         continue
                     }
@@ -721,6 +727,35 @@ class SshTunnelClient(
         frame.write(port and 0xFF)
         frame.write(payload)
         return frame.toByteArray()
+    }
+
+    /**
+     * Retry transient SSH exec/channel-open failures with bounded backoff.
+     * A permanently unavailable Python/SSH-exec feature still fails clearly.
+     */
+    private fun createSshUdpFlowWithRetry(
+        host: String,
+        port: Int,
+        onDatagram: (ByteArray) -> Unit
+    ): SshUdpFlow {
+        var lastError: Exception? = null
+        for (attempt in 1..3) {
+            try {
+                val flow = SshUdpFlow(host, port, onDatagram)
+                if (attempt > 1) emitAuthLog("Smart SSH Channel Recovery: UDP channel reopened for $host:$port (attempt $attempt)")
+                return flow
+            } catch (e: Exception) {
+                lastError = e
+                emitAuthLog("Smart SSH Channel Recovery: opening $host:$port failed ($attempt/3): ${e.message}")
+                if (attempt < 3) {
+                    try { Thread.sleep(250L * attempt) } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw IOException("SSH UDP channel recovery interrupted", e)
+                    }
+                }
+            }
+        }
+        throw IOException("Smart SSH Channel Recovery exhausted retries for $host:$port: ${lastError?.message}", lastError)
     }
 
     /**
@@ -900,8 +935,10 @@ sock.close()
                 Log.d(TAG, "Answering DNS AAAA locally with NODATA")
                 buildAaaaNoDataResponse(payload)
             } else {
-                try {
-                    forwardDnsOverSsh(host, payload)
+                getSmartDnsCachedResponse(host, payload) ?: try {
+                    forwardDnsOverSsh(host, payload).also { answer ->
+                        if (answer != null) putSmartDnsCachedResponse(host, payload, answer)
+                    }
                 } catch (e: Exception) {
                     Log.w(TAG, "DNS-over-SSH request failed for $host:53: ${e.message}")
                     null
@@ -922,6 +959,60 @@ sock.close()
             }
         }
         Log.d(TAG, "FWD_UDP stream ended")
+    }
+
+
+    /**
+     * Short-lived positive DNS cache for repeated app lookups. The transaction ID
+     * is excluded from the key and restored on each hit, as required by DNS.
+     * Negative answers and malformed packets are never cached.
+     */
+    private fun smartDnsCacheKey(host: String, query: ByteArray): String {
+        if (query.size < 12) return ""
+        val keyBytes = query.copyOfRange(2, query.size)
+        val hex = StringBuilder(keyBytes.size * 2)
+        for (byte in keyBytes) hex.append(String.format("%02x", byte.toInt() and 0xFF))
+        return host.lowercase() + ":" + hex.toString()
+    }
+
+    private fun getSmartDnsCachedResponse(host: String, query: ByteArray): ByteArray? {
+        val key = smartDnsCacheKey(host, query)
+        if (key.isEmpty()) return null
+        val entry = smartDnsCache[key] ?: return null
+        if (System.currentTimeMillis() >= entry.expiresAt) {
+            smartDnsCache.remove(key, entry)
+            return null
+        }
+        if (entry.response.size < 12) {
+            smartDnsCache.remove(key, entry)
+            return null
+        }
+        return entry.response.copyOf().also {
+            it[0] = query[0]
+            it[1] = query[1]
+        }
+    }
+
+    private fun putSmartDnsCachedResponse(host: String, query: ByteArray, response: ByteArray) {
+        if (query.size < 12 || response.size < 12) return
+        val flags = ((response[2].toInt() and 0xFF) shl 8) or (response[3].toInt() and 0xFF)
+        val rcode = flags and 0x000F
+        val answerCount = ((response[6].toInt() and 0xFF) shl 8) or (response[7].toInt() and 0xFF)
+        if ((flags and 0x8000) == 0 || rcode != 0 || answerCount == 0) return
+        val key = smartDnsCacheKey(host, query)
+        if (key.isEmpty()) return
+        if (smartDnsCache.size >= SMART_DNS_CACHE_MAX_ENTRIES) {
+            val now = System.currentTimeMillis()
+            smartDnsCache.entries.removeIf { it.value.expiresAt <= now }
+            if (smartDnsCache.size >= SMART_DNS_CACHE_MAX_ENTRIES) {
+                val oldest = smartDnsCache.entries.minByOrNull { it.value.expiresAt }
+                if (oldest != null) smartDnsCache.remove(oldest.key, oldest.value)
+            }
+        }
+        smartDnsCache[key] = SmartDnsCacheEntry(
+            response.copyOf(),
+            System.currentTimeMillis() + SMART_DNS_CACHE_TTL_MS,
+        )
     }
 
     /**
@@ -1005,41 +1096,62 @@ sock.close()
         }
     }
 
-    /** Send one DNS query using the SSH server's direct-tcpip channel to resolver:53. */
-    private fun forwardDnsOverSsh(host: String, payload: ByteArray): ByteArray? {
+    /**
+     * Carry a DNS packet over SSH direct-tcpip using DNS-over-TCP framing.
+     * Try the requested resolver first, then common loopback resolver addresses
+     * on the SSH server. Many VPS providers block outbound TCP/53 while their
+     * own local resolver remains reachable.
+     */
+    private fun forwardDnsOverSsh(host: String, payload: ByteArray): ByteArray {
         val activeSession = session
         if (activeSession == null || !activeSession.isConnected) {
             throw IOException("SSH session is not connected")
         }
+        if (payload.size !in 12..65535) throw IOException("Invalid DNS query size")
 
-        val channel = activeSession.openChannel("direct-tcpip") as? ChannelDirectTCPIP
-            ?: throw IOException("Could not create SSH DNS channel")
-        try {
-            channel.setHost(host)
-            channel.setPort(53)
-            channel.connect(15000)
-            val channelInput = channel.inputStream
-            val channelOutput = channel.outputStream
+        val candidates = linkedSetOf(host, "127.0.0.53", "127.0.0.1")
+        var lastError: Exception? = null
+        for (resolver in candidates) {
+            var channel: ChannelDirectTCPIP? = null
+            try {
+                channel = activeSession.openChannel("direct-tcpip") as? ChannelDirectTCPIP
+                    ?: throw IOException("Could not create SSH DNS channel")
+                channel.setHost(resolver)
+                channel.setPort(53)
+                channel.connect(6000)
+                if (channel.isClosed || !channel.isConnected) {
+                    throw IOException("SSH DNS channel closed while connecting to $resolver:53")
+                }
 
-            channelOutput.write(byteArrayOf(
-                ((payload.size shr 8) and 0xFF).toByte(),
-                (payload.size and 0xFF).toByte()
-            ))
-            channelOutput.write(payload)
-            channelOutput.flush()
+                val channelInput = channel.inputStream
+                val channelOutput = channel.outputStream
+                channelOutput.write(byteArrayOf(
+                    ((payload.size shr 8) and 0xFF).toByte(),
+                    (payload.size and 0xFF).toByte()
+                ))
+                channelOutput.write(payload)
+                channelOutput.flush()
 
-            val responseLengthBytes = readExact(channelInput, 2)
-                ?: throw IOException("DNS TCP response length missing")
-            val responseLength = ((responseLengthBytes[0].toInt() and 0xFF) shl 8) or
-                (responseLengthBytes[1].toInt() and 0xFF)
-            if (responseLength <= 0 || responseLength > 65535) {
-                throw IOException("Invalid DNS TCP response length: $responseLength")
+                val responseLengthBytes = readExact(channelInput, 2)
+                    ?: throw IOException("Resolver $resolver:53 closed without a DNS TCP length")
+                val responseLength = ((responseLengthBytes[0].toInt() and 0xFF) shl 8) or
+                    (responseLengthBytes[1].toInt() and 0xFF)
+                if (responseLength !in 12..65535) {
+                    throw IOException("Resolver $resolver returned invalid DNS TCP length: $responseLength")
+                }
+                val response = readExact(channelInput, responseLength)
+                    ?: throw IOException("Resolver $resolver returned an incomplete DNS TCP response")
+                if (response.size < 12) throw IOException("Resolver $resolver returned a short DNS response")
+                if (resolver != host) emitAuthLog("DNS resolver fallback succeeded via SSH server $resolver:53")
+                return response
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "SSH DNS resolver $resolver:53 failed: ${e.message}")
+            } finally {
+                try { channel?.disconnect() } catch (_: Exception) {}
             }
-            return readExact(channelInput, responseLength)
-                ?: throw IOException("Incomplete DNS TCP response")
-        } finally {
-            channel.disconnect()
         }
+        throw IOException("All SSH DNS-over-TCP resolvers failed: ${lastError?.message ?: "unknown error"}", lastError)
     }
 
     private fun sendSocksError(output: java.io.OutputStream, errorCode: Int) {

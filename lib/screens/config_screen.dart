@@ -3,9 +3,8 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../models/server.dart';
 import '../providers/server_provider.dart';
@@ -25,6 +24,8 @@ class ConfigScreen extends StatelessWidget {
     var error = '';
     final passwordController = TextEditingController();
     final confirmController = TextEditingController();
+    final hwidController = TextEditingController();
+    var hwidEnabled = false;
 
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
@@ -91,6 +92,38 @@ class ConfigScreen extends StatelessWidget {
                       ? 'Already locked: export will stay password-protected'
                       : 'Hide server details and disable editing after import'),
                 ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: hwidEnabled,
+                  onChanged: (value) => setState(() {
+                    hwidEnabled = value ?? false;
+                    if (!hwidEnabled) hwidController.clear();
+                  }),
+                  title: const Text('HWID Lock'),
+                  subtitle: const Text('Bind this exported config to one device'),
+                ),
+                if (hwidEnabled) ...[
+                  TextField(
+                    controller: hwidController,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: InputDecoration(
+                      labelText: 'Device HWID',
+                      hintText: 'Paste HWID copied from Profile',
+                      suffixIcon: IconButton(
+                        tooltip: 'Paste HWID',
+                        icon: const Icon(Icons.content_paste),
+                        onPressed: () async {
+                          final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                          if (clip?.text != null) {
+                            hwidController.text = clip!.text!.trim();
+                            setState(() {});
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+                ],
                 if (locked) ...[
                   TextField(
                     controller: passwordController,
@@ -128,6 +161,10 @@ class ConfigScreen extends StatelessWidget {
                   setState(() => error = 'Expiry date and time must be in the future.');
                   return;
                 }
+                if (hwidEnabled && hwidController.text.trim().isEmpty) {
+                  setState(() => error = 'Paste the device HWID or turn off HWID Lock.');
+                  return;
+                }
                 if (locked) {
                   if (passwordController.text.trim().length < 8) {
                     setState(() => error = 'Password must contain at least 8 characters.');
@@ -142,6 +179,7 @@ class ConfigScreen extends StatelessWidget {
                   'expiresAt': expiry,
                   'locked': locked,
                   'password': locked ? passwordController.text : null,
+                  'hwid': hwidEnabled ? hwidController.text.trim() : null,
                 });
               },
             ),
@@ -152,6 +190,7 @@ class ConfigScreen extends StatelessWidget {
 
     passwordController.dispose();
     confirmController.dispose();
+    hwidController.dispose();
     return result;
   }
 
@@ -159,20 +198,40 @@ class ConfigScreen extends StatelessWidget {
     try {
       final options = await _exportOptions(context, forceLock: server.isLocked);
       if (options == null || !context.mounted) return;
-      final contents = await ConfigCrypto.exportBundle(
-        config: server.toJson(),
+      final hwid = options['hwid'] as String?;
+      final exportServer = (hwid != null && hwid.isNotEmpty)
+          ? server.copyWith(deviceHwid: hwid)
+          : server.copyWith(deviceHwid: '');
+      final bundle = await ConfigCrypto.exportBundle(
+        config: exportServer.toJson(),
         expiresAt: options['expiresAt'] as DateTime,
         locked: options['locked'] as bool,
         password: options['password'] as String?,
       );
-      final directory = await getTemporaryDirectory();
-      final safeName = server.name.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
-      final file = File(directory.path + '/' + safeName + '_config.dnstt.json');
-      await file.writeAsString(contents, flush: true);
+      final code = 'etv//' + base64Url.encode(utf8.encode(bundle)).replaceAll('=', '');
       if (!context.mounted) return;
-      await Share.shareXFiles(
-        [XFile(file.path)],
-        subject: 'DNSTT Config - ' + server.name,
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('ETUZA export code'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SelectableText(code, style: const TextStyle(fontSize: 12)),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: code));
+                if (dialogContext.mounted) Navigator.pop(dialogContext);
+                if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('etv// code copied. Paste it in IMPORT.')),
+                );
+              },
+              child: const Text('COPY CODE'),
+            ),
+            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('CLOSE')),
+          ],
+        ),
       );
     } catch (e) {
       if (!context.mounted) return;
@@ -213,16 +272,43 @@ class ConfigScreen extends StatelessWidget {
 
   Future<void> _importConfig(BuildContext context) async {
     try {
-      final picked = await FilePicker.platform.pickFiles(
+      final codeController = TextEditingController();
+      final source = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Import Config'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text('Chagua faili la JSON au bandika code ya etv//.'),
+            const SizedBox(height: 12),
+            TextField(controller: codeController, minLines: 2, maxLines: 5,
+              decoration: const InputDecoration(labelText: 'etv// import code', hintText: 'etv//...')),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext, 'file'), child: const Text('CHOOSE FILE')),
+            FilledButton(onPressed: () => Navigator.pop(dialogContext, codeController.text.trim()), child: const Text('IMPORT CODE')),
+          ],
+        ),
+      );
+      codeController.dispose();
+      if (source == null) return;
+      String content;
+      if (source == 'file') {
+        final picked = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['json'],
         withData: true,
       );
-      if (picked == null || picked.files.isEmpty) return;
-      final file = picked.files.single;
-      final content = file.bytes != null
-          ? utf8.decode(file.bytes!)
-          : await File(file.path!).readAsString();
+        if (picked == null || picked.files.isEmpty) return;
+        final file = picked.files.single;
+        content = file.bytes != null ? utf8.decode(file.bytes!) : await File(file.path!).readAsString();
+      } else {
+        if (!source.startsWith('etv//')) {
+          throw const FormatException('Invalid import code. Code must start with etv//');
+        }
+        var encoded = source.substring(5).trim();
+        while (encoded.length % 4 != 0) { encoded += '='; }
+        content = utf8.decode(base64Url.decode(encoded));
+      }
 
       String? password;
       if (ConfigCrypto.requiresPassword(content)) {
