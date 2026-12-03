@@ -27,6 +27,7 @@ class VpnService {
     required String dnsTransport,
     required bool authoritativeMode,
     required bool autoTune,
+    required bool resolverFailover,
     required String dnsQuerySize,
   }) async {
     try {
@@ -41,6 +42,7 @@ class VpnService {
         'transport': dnsTransport,
         'authoritative_mode': authoritativeMode,
         'auto_tune': autoTune,
+        'resolver_failover': resolverFailover,
         'dns_query_size': dnsQuerySize,
         'mtu': 1500,
       });

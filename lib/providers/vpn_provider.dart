@@ -206,6 +206,7 @@ class VpnProvider extends ChangeNotifier {
         dnsTransport: server.dnsTransport,
         authoritativeMode: server.authoritativeMode,
         autoTune: server.autoTune,
+        resolverFailover: server.resolverFailover,
         dnsQuerySize: server.dnsQuerySize,
       );
     } catch (e) {

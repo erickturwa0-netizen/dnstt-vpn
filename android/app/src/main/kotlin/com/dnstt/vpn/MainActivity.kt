@@ -391,7 +391,8 @@ class MainActivity : FlutterActivity() {
      */
     private fun startDnsttWithRetries(
         primaryEndpoint: String, domain: String, publicKey: String, listenAddress: String,
-        authoritativeMode: Boolean, autoTune: Boolean, dnsQuerySize: String, dnsTransport: String
+        authoritativeMode: Boolean, autoTune: Boolean, dnsQuerySize: String, dnsTransport: String,
+        resolverFailover: Boolean
     ): Pair<mobile.DnsttClient, String> {
         val selected = dnsTransport.lowercase().ifBlank { "udp" }
         val smartMode = selected == "smart"
@@ -399,13 +400,25 @@ class MainActivity : FlutterActivity() {
         require(smartMode || selected in supported) { "Unsupported DNS transport: $selected" }
         val preferred = if (smartMode) "udp" else selected
         if (smartMode) postEvent("log:Smart DNS: checking available transports and selecting a working route")
-        val fallbackEndpoints = mapOf(
-            "udp" to "1.1.1.1:53", "tcp" to "1.1.1.1:53",
-            "dot" to "1.1.1.1:853", "doh" to "https://cloudflare-dns.com/dns-query",
-            "doq" to "dns.adguard-dns.com:853", "doq-v2" to "dns.adguard-dns.com:853",
-            "dtls" to "dns.google:853", "tcp-fast-open" to "1.1.1.1:53",
-            "doh3" to "https://cloudflare-dns.com/dns-query"
+        val resolverPool = mapOf(
+            "udp" to listOf(
+                "8.8.8.8:53", "169.255.187.57:53", "1.1.1.1:53", "1.0.0.1:53",
+                "8.8.4.4:53", "9.9.9.9:53", "208.67.222.222:53", "208.67.220.220:53",
+                "149.112.112.112:53", "94.140.14.14:53", "94.140.15.15:53",
+                "76.76.2.0:53", "76.76.10.0:53", "45.90.28.0:53", "45.90.30.0:53",
+                "185.228.168.9:53", "185.228.169.9:53", "64.6.64.6:53",
+                "64.6.65.6:53", "77.88.8.8:53"
+            ),
+            "tcp" to listOf("1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53", "208.67.222.222:53"),
+            "tcp-fast-open" to listOf("1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"),
+            "dot" to listOf("1.1.1.1:853", "dns.google:853", "dns.quad9.net:853", "dns.adguard-dns.com:853"),
+            "doh" to listOf("https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query", "https://dns.quad9.net/dns-query", "https://dns.adguard-dns.com/dns-query"),
+            "doq" to listOf("dns.adguard-dns.com:853", "dns.google:853", "dns.quad9.net:853"),
+            "doq-v2" to listOf("dns.adguard-dns.com:853", "dns.google:853", "dns.quad9.net:853"),
+            "dtls" to listOf("dns.google:853", "dns.adguard-dns.com:853", "dns.quad9.net:853"),
+            "doh3" to listOf("https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query")
         )
+        val resolverFallbackLimit = 5
         // Keep a separate learned transport for each network class. This avoids
         // reusing a Wi-Fi winner on mobile data (or vice versa), without storing
         // SSIDs, carrier identifiers, or other personally identifying network data.
@@ -418,41 +431,48 @@ class MainActivity : FlutterActivity() {
             .distinct().filter { it in supported }
         if (remembered != null) postEvent("log:DNS smart cache: trying recently successful " + remembered.kind.uppercase() + " first")
         var lastError: Throwable? = null
-        for ((index, kind) in order.withIndex()) {
+        var attempt = 0
+        for (kind in order) {
             if (!continueStarting || !startInProgress.get()) throw java.util.concurrent.CancellationException("Connection cancelled by user")
-            val endpoint = when {
-                kind == preferred -> normalizeDnsEndpoint(primaryEndpoint, kind)
-                remembered?.kind == kind -> remembered.endpoint
-                else -> fallbackEndpoints.getValue(kind)
-            }
-            var candidate: mobile.DnsttClient? = null
-            try {
-                postEvent("log:DNS failover attempt " + (index + 1) + "/" + order.size + ": " + kind.uppercase() + " via " + endpoint)
-                val configuredClient = Mobile.newClientWithTransport(endpoint, domain, publicKey, listenAddress, kind)
-                candidate = configuredClient
-                configuredClient.setAuthoritativeMode(authoritativeMode)
-                // The Go engine probes the selected PacketConn, including TCP,
-                // DoT, DoH, DoQ and DoH3; keep Auto-Tune enabled across supported transports.
-                configuredClient.setAutoTune(autoTune)
-                val queryPercent = when (dnsQuerySize.lowercase()) { "100" -> 100; "80" -> 80; "60" -> 60; "50" -> 50; else -> 0 }
-                configuredClient.setQuerySize(queryPercent.toLong())
-                postEvent("log:DNS options: authoritative=" + authoritativeMode + ", autoTune=" + autoTune + ", querySize=" + dnsQuerySize)
-                candidate.start()
-                if (candidate.isRunning != true) throw IllegalStateException("DNSTT client did not enter running state")
-                synchronized(dnsTransportCache) {
-                    dnsTransportCache[cacheKey] = DnsTransportCacheEntry(kind, endpoint, System.currentTimeMillis())
+            val primary = if (kind == preferred) normalizeDnsEndpoint(primaryEndpoint, kind)
+                else normalizeDnsEndpoint(primaryEndpoint, kind)
+            val pool = if (resolverFailover) resolverPool[kind].orEmpty() else emptyList()
+            val endpoints = (listOfNotNull(if (remembered?.kind == kind) remembered.endpoint else null, primary) + pool)
+                .distinct().take(if (resolverFailover) resolverFallbackLimit + 2 else 1)
+            for (endpoint in endpoints) {
+                if (!continueStarting || !startInProgress.get()) throw java.util.concurrent.CancellationException("Connection cancelled by user")
+                attempt += 1
+                var candidate: mobile.DnsttClient? = null
+                val startedAt = System.nanoTime()
+                try {
+                    postEvent("log:Smart DNS failover " + attempt + ": " + kind.uppercase() + " via " + endpoint)
+                    val configuredClient = Mobile.newClientWithTransport(endpoint, domain, publicKey, listenAddress, kind)
+                    candidate = configuredClient
+                    configuredClient.setAuthoritativeMode(authoritativeMode)
+                    // Smart Speed Engine uses the Go engine's live resolver-capacity probe
+                    // and a conservative MTU when the network blocks larger DNS questions.
+                    configuredClient.setAutoTune(autoTune)
+                    val queryPercent = when (dnsQuerySize.lowercase()) { "100" -> 100; "80" -> 80; "60" -> 60; "50" -> 50; else -> 0 }
+                    configuredClient.setQuerySize(queryPercent.toLong())
+                    postEvent("log:Smart Speed Engine: autoTune=" + autoTune + ", querySize=" + dnsQuerySize)
+                    candidate.start()
+                    if (candidate.isRunning != true) throw IllegalStateException("DNSTT client did not enter running state")
+                    val handshakeMs = (System.nanoTime() - startedAt) / 1_000_000L
+                    synchronized(dnsTransportCache) {
+                        dnsTransportCache[cacheKey] = DnsTransportCacheEntry(kind, endpoint, System.currentTimeMillis())
+                    }
+                    postEvent("log:Smart Speed Engine selected " + kind.uppercase() + " / " + endpoint + " (handshake " + handshakeMs + " ms)")
+                    postEvent("log:Smart DNS Resolver Failover: saved last-known-good resolver for 10 minutes")
+                    return Pair(candidate, endpoint)
+                } catch (t: Throwable) {
+                    lastError = t
+                    try { candidate?.stop() } catch (_: Throwable) {}
+                    postEvent("log:" + kind.uppercase() + " resolver " + endpoint + " failed: " + (t.message ?: t.javaClass.simpleName))
+                    if (resolverFailover) Thread.sleep(150)
                 }
-                postEvent("log:DNS smart cache: saved " + kind.uppercase() + " as last known-good for 10 minutes")
-                postEvent("log:DNS failover selected " + kind.uppercase() + " via " + endpoint)
-                return Pair(candidate, endpoint)
-            } catch (t: Throwable) {
-                lastError = t
-                try { candidate?.stop() } catch (_: Throwable) {}
-                postEvent("log:" + kind.uppercase() + " failed via " + endpoint + ": " + (t.message ?: t.javaClass.simpleName))
-                if (index < order.lastIndex) Thread.sleep(1000)
             }
         }
-        throw IllegalStateException("All supported DNS transports failed (UDP/TCP/TFO/DoT/DoH/DoQ/QUICv2/DTLS/DoH3): " + (lastError?.message ?: "no response"), lastError)
+        throw IllegalStateException("Smart DNS failover exhausted supported transports/resolvers: " + (lastError?.message ?: "no response"), lastError)
     }
 
     private fun startSshVpn(args: Map<String, Any?>, result: MethodChannel.Result) {
@@ -466,6 +486,7 @@ class MainActivity : FlutterActivity() {
         val dnsTransport = (args["transport"] as? String ?: "udp").lowercase()
         val authoritativeMode = args["authoritative_mode"] as? Boolean ?: true
         val autoTune = args["auto_tune"] as? Boolean ?: true
+        val resolverFailover = args["resolver_failover"] as? Boolean ?: true
         val dnsQuerySize = args["dns_query_size"] as? String ?: "Full"
         if (publicKey.isBlank() || domain.isBlank() || sshUser.isBlank() || sshPass.isBlank()) {
             postEvent("tunnel_failed")
@@ -488,7 +509,7 @@ class MainActivity : FlutterActivity() {
                 postEvent("dnstt_started")
                 val (client, activeDnsEndpoint) = startDnsttWithRetries(
                     dnsEndpoint, domain, publicKey, dnsttListenAddress,
-                    authoritativeMode, autoTune, dnsQuerySize, dnsTransport
+                    authoritativeMode, autoTune, dnsQuerySize, dnsTransport, resolverFailover
                 )
                 dnsttClient = client
                 dnsttStarted = true

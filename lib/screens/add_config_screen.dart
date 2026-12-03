@@ -23,6 +23,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   String _dnsTransport = 'udp';
   bool _authoritativeMode = true;
   bool _autoTune = true;
+  bool _resolverFailover = true;
   String _dnsQuerySize = 'Full';
   
   @override
@@ -31,6 +32,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     _dnsTransport = widget.edit?.dnsTransport ?? 'udp';
     _authoritativeMode = widget.edit?.authoritativeMode ?? true;
     _autoTune = widget.edit?.autoTune ?? true;
+    _resolverFailover = widget.edit?.resolverFailover ?? true;
     _dnsQuerySize = widget.edit?.dnsQuerySize ?? 'Full';
   }
   String? _dnsError;
@@ -159,10 +161,17 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('Auto-Tune'),
-            subtitle: const Text('Probe resolver at connect time to pick query length'),
+            title: const Text('Smart Speed Engine'),
+            subtitle: const Text('Measure DNS tunnel handshake and auto-tune query size / MTU'),
             value: _autoTune,
             onChanged: (v) => setState(() => _autoTune = v),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Smart DNS Resolver Failover'),
+            subtitle: const Text('Try alternate DNS resolvers when the selected resolver fails; remembers the last working resolver'),
+            value: _resolverFailover,
+            onChanged: (v) => setState(() => _resolverFailover = v),
           ),
           DropdownButtonFormField<String>(
             value: _dnsQuerySize,
@@ -189,6 +198,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
                 dnsTransport: _dnsTransport,
                 authoritativeMode: _authoritativeMode,
                 autoTune: _autoTune,
+                resolverFailover: _resolverFailover,
                 dnsQuerySize: _dnsQuerySize,
                 isCustom: true, id: widget.edit?.id,
               );

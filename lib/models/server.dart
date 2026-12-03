@@ -8,6 +8,7 @@ class Server {
   final String dnsTransport;
   final bool authoritativeMode;
   final bool autoTune;
+  final bool resolverFailover;
   final String dnsQuerySize;
   final String country;
   final bool isActive;
@@ -28,6 +29,7 @@ class Server {
     this.dnsTransport = 'udp',
     this.authoritativeMode = true,
     this.autoTune = true,
+    this.resolverFailover = true,
     this.dnsQuerySize = 'Full',
     this.country = 'XX',
     this.isActive = true,
@@ -58,6 +60,7 @@ class Server {
       dnsTransport: dnsTransport,
       authoritativeMode: json['authoritativeMode'] as bool? ?? true,
       autoTune: json['autoTune'] as bool? ?? true,
+      resolverFailover: json['resolverFailover'] as bool? ?? true,
       dnsQuerySize: json['dnsQuerySize'] as String? ?? 'Full',
       country: json['country'] as String? ?? 'XX',
       isActive: json['isActive'] as bool? ?? true,
@@ -82,6 +85,7 @@ class Server {
         'dnsTransport': dnsTransport,
         'authoritativeMode': authoritativeMode,
         'autoTune': autoTune,
+        'resolverFailover': resolverFailover,
         'dnsQuerySize': dnsQuerySize,
         'country': country,
         'isActive': isActive,
@@ -104,6 +108,7 @@ class Server {
     String? dnsTransport,
     bool? authoritativeMode,
     bool? autoTune,
+    bool? resolverFailover,
     String? dnsQuerySize,
     bool? isCustom,
     String? id,
@@ -127,6 +132,7 @@ class Server {
       dnsTransport: dnsTransport ?? this.dnsTransport,
       authoritativeMode: authoritativeMode ?? this.authoritativeMode,
       autoTune: autoTune ?? this.autoTune,
+      resolverFailover: resolverFailover ?? this.resolverFailover,
       dnsQuerySize: dnsQuerySize ?? this.dnsQuerySize,
       isActive: isActive,
     );
