@@ -70,7 +70,7 @@ class Socks5Client(
             Log.d(TAG, "SOCKS5 connection established")
 
             // Increase timeout for data phase (handshake is done)
-            socket?.soTimeout = 30000 // 30 sec read timeout for data
+            socket?.soTimeout = 0 // Keep established TCP flows alive; no idle read timeout
 
             // Start reading from the socket in a background thread
             Thread { readLoop() }.start()
