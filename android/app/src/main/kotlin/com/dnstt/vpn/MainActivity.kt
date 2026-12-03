@@ -443,6 +443,7 @@ class MainActivity : FlutterActivity() {
             val endpoints = (listOfNotNull(if (remembered?.kind == kind) remembered.endpoint else null, primary) + pool)
                 .distinct().take(if (resolverFailover) resolverFallbackLimit + 2 else 1)
             for (endpoint in endpoints) {
+                if (attempt >= 12) break
                 if (!continueStarting || !startInProgress.get()) throw java.util.concurrent.CancellationException("Connection cancelled by user")
                 attempt += 1
                 var candidate: mobile.DnsttClient? = null
@@ -475,6 +476,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        postEvent("log:Smart DNS failover stopped after " + attempt + " bounded attempts")
         throw IllegalStateException("Smart DNS failover exhausted supported transports/resolvers: " + (lastError?.message ?: "no response"), lastError)
     }
 
