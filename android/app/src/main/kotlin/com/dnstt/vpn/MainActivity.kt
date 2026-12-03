@@ -334,6 +334,7 @@ class MainActivity : FlutterActivity() {
             "doq-v2" -> "dns.adguard-dns.com:853"
             "dtls" -> "dns.google:853"
             "tcp-fast-open" -> "8.8.8.8:53"
+            "smart" -> "8.8.8.8:53"
             else -> "8.8.8.8:53"
         }
         if ((dnsTransport == "doh" || dnsTransport == "doh3") && value.contains("://")) return value
@@ -392,8 +393,11 @@ class MainActivity : FlutterActivity() {
         authoritativeMode: Boolean, autoTune: Boolean, dnsQuerySize: String, dnsTransport: String
     ): Pair<mobile.DnsttClient, String> {
         val selected = dnsTransport.lowercase().ifBlank { "udp" }
+        val smartMode = selected == "smart"
         val supported = listOf("udp", "tcp", "tcp-fast-open", "dot", "doh", "doq", "doq-v2", "dtls", "doh3")
-        require(selected in supported) { "Unsupported DNS transport: $selected" }
+        require(smartMode || selected in supported) { "Unsupported DNS transport: $selected" }
+        val preferred = if (smartMode) "udp" else selected
+        if (smartMode) postEvent("log:Smart DNS: checking available transports and selecting a working route")
         val fallbackEndpoints = mapOf(
             "udp" to "1.1.1.1:53", "tcp" to "1.1.1.1:53",
             "dot" to "1.1.1.1:853", "doh" to "https://cloudflare-dns.com/dns-query",
@@ -409,14 +413,14 @@ class MainActivity : FlutterActivity() {
         val remembered = synchronized(dnsTransportCache) {
             dnsTransportCache[cacheKey]?.takeIf { System.currentTimeMillis() - it.savedAt < DNS_CACHE_TTL_MS }
         }
-        val order = (listOfNotNull(remembered?.kind, selected) + supported)
+        val order = (listOfNotNull(remembered?.kind, preferred) + supported)
             .distinct().filter { it in supported }
         if (remembered != null) postEvent("log:DNS smart cache: trying recently successful " + remembered.kind.uppercase() + " first")
         var lastError: Throwable? = null
         for ((index, kind) in order.withIndex()) {
             if (!continueStarting || !startInProgress.get()) throw java.util.concurrent.CancellationException("Connection cancelled by user")
             val endpoint = when {
-                kind == selected -> normalizeDnsEndpoint(primaryEndpoint, kind)
+                kind == preferred -> normalizeDnsEndpoint(primaryEndpoint, kind)
                 remembered?.kind == kind -> remembered.endpoint
                 else -> fallbackEndpoints.getValue(kind)
             }
