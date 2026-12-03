@@ -4,6 +4,10 @@ import android.util.Log
 import java.io.FileOutputStream
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * Manages TCP state for a single connection through the VPN
@@ -22,7 +26,26 @@ class TcpConnection(
     companion object {
         private const val TAG = "TcpConnection"
         private const val INITIAL_SEQ = 1000L
+        private val retransmitExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "Etuza-TCP-Retransmit").apply { isDaemon = true }
+        }
     }
+
+    private data class PendingSegment(
+        val header: TCPHeader,
+        val payload: ByteArray,
+        val endSequence: Long,
+        @Volatile var lastSentAt: Long,
+        @Volatile var retries: Int = 0
+    )
+
+    private val pendingSegments = CopyOnWriteArrayList<PendingSegment>()
+    private val retransmitTask: ScheduledFuture<*> = retransmitExecutor.scheduleAtFixedRate(
+        { retransmitUnackedSegments() }, 500, 500, TimeUnit.MILLISECONDS
+    )
+    private val maxPendingSegments = 256
+    private val retransmitTimeoutMs = 1200L
+    private val maxRetransmissions = 6
 
     // Our sequence number (what we've sent to the client)
     private val ourSeq = AtomicLong(INITIAL_SEQ)
@@ -70,7 +93,10 @@ class TcpConnection(
                     if (payload.isNotEmpty()) forwardClientPayload(seqNum, payload)
                 }
             }
-            State.ESTABLISHED -> if (payload.isNotEmpty()) forwardClientPayload(seqNum, payload)
+            State.ESTABLISHED -> {
+                acknowledgeServerData(ackNum)
+                if (payload.isNotEmpty()) forwardClientPayload(seqNum, payload)
+            }
             else -> {}
         }
     }
@@ -136,12 +162,17 @@ class TcpConnection(
         if (state != State.ESTABLISHED || data.isEmpty()) return
         var offset = 0
         while (offset < data.size && state == State.ESTABLISHED) {
+            if (pendingSegments.size >= maxPendingSegments) {
+                Log.w(TAG, "TCP send window full; pausing downstream forwarding until ACKs arrive")
+                return
+            }
             val end = minOf(offset + tcpMss, data.size)
             val segment = data.copyOfRange(offset, end)
+            val sequence = ourSeq.get()
             val tcpHeader = TCPHeader(
                 sourcePort = destPort,
                 destinationPort = sourcePort,
-                sequenceNumber = ourSeq.get(),
+                sequenceNumber = sequence,
                 acknowledgmentNumber = clientSeq,
                 dataOffset = 5,
                 flags = TCPHeader.FLAG_ACK or TCPHeader.FLAG_PSH,
@@ -150,9 +181,41 @@ class TcpConnection(
                 urgentPointer = 0,
                 payload = segment
             )
+            val pending = PendingSegment(
+                header = tcpHeader,
+                payload = segment,
+                endSequence = (sequence + segment.size) and 0xFFFFFFFFL,
+                lastSentAt = System.currentTimeMillis()
+            )
+            pendingSegments.add(pending)
             sendTcpPacket(tcpHeader, segment)
             ourSeq.addAndGet(segment.size.toLong())
             offset = end
+        }
+    }
+
+    private fun acknowledgeServerData(ackNumber: Long) {
+        if (pendingSegments.isEmpty()) return
+        val ack = ackNumber and 0xFFFFFFFFL
+        pendingSegments.removeAll { pending ->
+            ((ack - pending.endSequence) and 0xFFFFFFFFL) < 0x80000000L
+        }
+    }
+
+    private fun retransmitUnackedSegments() {
+        if (state != State.ESTABLISHED || pendingSegments.isEmpty()) return
+        val now = System.currentTimeMillis()
+        for (pending in pendingSegments) {
+            if (now - pending.lastSentAt < retransmitTimeoutMs) continue
+            if (pending.retries >= maxRetransmissions) {
+                Log.e(TAG, "TCP downstream segment exceeded retransmission limit; closing stalled flow")
+                close()
+                return
+            }
+            pending.retries += 1
+            pending.lastSentAt = now
+            Log.w(TAG, "Retransmitting downstream TCP segment seq=" + pending.header.sequenceNumber + ", attempt=" + pending.retries)
+            sendTcpPacket(pending.header, pending.payload)
         }
     }
 
@@ -204,6 +267,8 @@ class TcpConnection(
     }
 
     fun close() {
+        retransmitTask.cancel(false)
+        pendingSegments.clear()
         socks5Client.disconnect()
         state = State.CLOSED
     }
