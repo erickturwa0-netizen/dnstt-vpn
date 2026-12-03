@@ -45,7 +45,6 @@ jobs:
           export PATH="$HOME/go/bin:$PATH"
           gomobile init
           cd go_src
-          go mod tidy
           go test ./mobile
           GOFLAGS="-trimpath" gomobile bind -v -ldflags="-s -w" -androidapi 24 -target=android/arm64 -o dnstt.aar ./mobile
           mkdir -p ../android/app/libs
