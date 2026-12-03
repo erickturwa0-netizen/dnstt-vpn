@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../models/server.dart';
 import '../services/notification_service.dart';
 import '../services/vpn_service.dart';
+import '../services/usage_reporting_service.dart';
 
 enum VpnStatus { disconnected, connecting, connected, disconnecting }
 
@@ -56,6 +57,12 @@ class VpnProvider extends ChangeNotifier {
   int _uploadTotalBytes = 0;
   bool _hasPreviousStats = false;
   bool _statsBusy = false;
+  final UsageReportingService _usageReporter = UsageReportingService();
+  bool _usageSessionActive = false;
+  bool _usageSending = false;
+  int _usagePendingBytes = 0;
+  DateTime? _lastUsageReportAt;
+  static const int _maxUsageEventBytes = 256 * 1024 * 1024;
 
   VpnStatus get status => _status;
   Server? get connectedServer => _connectedServer;
@@ -111,6 +118,7 @@ class VpnProvider extends ChangeNotifier {
           _connectedAt = DateTime.now();
           _lastError = null;
           _startStats();
+          _startUsageSession();
           _refreshPublicIp();
           final name = _connectedServer?.name ?? 'VPN';
           NotificationService.showConnected(name);
@@ -237,6 +245,47 @@ class VpnProvider extends ChangeNotifier {
     }
   }
 
+  void _startUsageSession() {
+    if (_usageSessionActive) return;
+    _usageSessionActive = true;
+    _usagePendingBytes = 0;
+    _lastUsageReportAt = DateTime.now();
+    unawaited(_usageReporter.sendEvent(event: 'connected', transferredBytes: 0));
+  }
+
+  Future<void> _sendUsageHeartbeat() async {
+    if (!_usageSessionActive || _usageSending) return;
+    final bytes = _usagePendingBytes > _maxUsageEventBytes
+        ? _maxUsageEventBytes
+        : _usagePendingBytes;
+    _usageSending = true;
+    _lastUsageReportAt = DateTime.now();
+    try {
+      final accepted = await _usageReporter.sendEvent(
+        event: 'heartbeat',
+        transferredBytes: bytes,
+      );
+      if (accepted) {
+        _usagePendingBytes = (_usagePendingBytes - bytes).clamp(0, 0x7fffffffffffffff).toInt();
+      }
+    } finally {
+      _usageSending = false;
+    }
+  }
+
+  Future<void> _finishUsageSession() async {
+    if (!_usageSessionActive) return;
+    _usageSessionActive = false;
+    final bytes = _usagePendingBytes > _maxUsageEventBytes
+        ? _maxUsageEventBytes
+        : _usagePendingBytes;
+    _usagePendingBytes = 0;
+    await _usageReporter.sendEvent(
+      event: 'disconnected',
+      transferredBytes: bytes,
+    );
+  }
+
   void _startStats() {
     _statsTimer?.cancel();
     _lastTxBytes = 0;
@@ -268,6 +317,11 @@ class VpnProvider extends ChangeNotifier {
               final downloadDelta = rxBytes >= _lastRxBytes ? rxBytes - _lastRxBytes : 0;
               _uploadSpeed = uploadDelta / (1024 * 1024);
               _downloadSpeed = downloadDelta / (1024 * 1024);
+              final transferred = uploadDelta + downloadDelta;
+              if (_usageSessionActive && transferred > 0) {
+                _usagePendingBytes = (_usagePendingBytes + transferred)
+                    .clamp(0, 0x7fffffffffffffff).toInt();
+              }
             } else {
               _hasPreviousStats = true;
               _uploadSpeed = 0;
@@ -284,11 +338,19 @@ class VpnProvider extends ChangeNotifier {
           _statsBusy = false;
         }
       }
+      final lastReport = _lastUsageReportAt;
+      if (_usageSessionActive &&
+          !_usageSending &&
+          lastReport != null &&
+          DateTime.now().difference(lastReport).inSeconds >= 60) {
+        await _sendUsageHeartbeat();
+      }
       notifyListeners();
     });
   }
 
   void _stopStats() {
+    if (_usageSessionActive) unawaited(_finishUsageSession());
     _statsTimer?.cancel();
     _statsTimer = null;
     _hasPreviousStats = false;
@@ -303,6 +365,7 @@ class VpnProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_usageSessionActive) unawaited(_finishUsageSession());
     _statusSub?.cancel();
     _statsTimer?.cancel();
     super.dispose();
