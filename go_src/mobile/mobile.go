@@ -79,7 +79,7 @@ func NewClientWithTransport(dnsServer, tunnelDomain, pubKeyHex, listenAddr, tran
 	pubKey, err := noise.DecodeKey(pubKeyHex)
 	if err != nil { return nil, fmt.Errorf("invalid public key: %v", err) }
 	transport = strings.ToLower(strings.TrimSpace(transport))
-	if transport != "udp" && transport != "tcp" && transport != "dot" && transport != "doh" && transport != "doq" && transport != "doh3" {
+	if transport != "udp" && transport != "tcp" && transport != "tcp-fast-open" && transport != "dot" && transport != "doh" && transport != "doq" && transport != "doq-v2" && transport != "dtls" && transport != "doh3" {
 		return nil, fmt.Errorf("unsupported DNS transport %q", transport)
 	}
 	return &DnsttClient{pubKey:pubKey, domain:tunnelDomain, dnsAddr:dnsServer, dnsTransport:transport, listenAddr:listenAddr, tunFd:-1}, nil
