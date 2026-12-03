@@ -17,6 +17,8 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/pion/dtls/v3"
+	"golang.org/x/sys/unix"
 )
 
 // dnsStreamPacketConn adapts DNS-over-TCP, DNS-over-TLS, DNS-over-HTTPS and
@@ -163,15 +165,9 @@ func (c *dnsStreamPacketConn) doqConnection(ctx context.Context) (*quic.Conn, er
 	}
 
 	transport := &quic.Transport{Conn: udpConn}
-	conn, err := transport.Dial(ctx, remote, &tls.Config{
-		ServerName: host,
-		MinVersion: tls.VersionTLS13,
-		NextProtos: []string{"doq"},
-	}, &quic.Config{
-		HandshakeIdleTimeout: 8 * time.Second,
-		MaxIdleTimeout:       2 * time.Minute,
-		KeepAlivePeriod:      30 * time.Second,
-	})
+	quicConfig := &quic.Config{HandshakeIdleTimeout: 8 * time.Second, MaxIdleTimeout: 2 * time.Minute, KeepAlivePeriod: 30 * time.Second}
+	if c.transport == "doq-v2" { quicConfig.Versions = []quic.Version{quic.Version2, quic.Version1} }
+	conn, err := transport.Dial(ctx, remote, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS13, NextProtos: []string{"doq"}}, quicConfig)
 	if err != nil {
 		_ = transport.Close()
 		_ = udpConn.Close()
@@ -323,14 +319,50 @@ func (c *dnsStreamPacketConn) exchange(q []byte) ([]byte, error) {
 		if resp.StatusCode != http.StatusOK { return nil, fmt.Errorf("DoH HTTP status %s", resp.Status) }
 		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(strings.ToLower(ct), "application/dns-message") { return nil, fmt.Errorf("unexpected %s content type %q", strings.ToUpper(c.transport), ct) }
 		return io.ReadAll(io.LimitReader(resp.Body, 65535))
-	case "doq":
+	case "doq", "doq-v2":
 		return c.exchangeDoQ(q)
-	case "tcp", "dot":
+	case "dtls":
+		host, port := splitResolverEndpoint(c.endpoint, "853")
+		remote, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, port))
+		if err != nil { return nil, fmt.Errorf("resolve DNS-over-DTLS server: %w", err) }
+		udpConn, err := net.ListenUDP("udp", nil)
+		if err != nil { return nil, fmt.Errorf("open DNS-over-DTLS socket: %w", err) }
+		if c.protect != nil {
+			rawConn, controlErr := udpConn.SyscallConn()
+			if controlErr != nil { _ = udpConn.Close(); return nil, controlErr }
+			var protectErr error
+			controlErr = rawConn.Control(func(fd uintptr) { if !c.protect(int(fd)) { protectErr = fmt.Errorf("failed to protect DNS-over-DTLS socket") } })
+			if controlErr != nil || protectErr != nil { _ = udpConn.Close(); if controlErr != nil { return nil, controlErr }; return nil, protectErr }
+		}
+		dtlsConn, err := dtls.ClientWithOptions(udpConn, remote, dtls.WithServerName(host))
+		if err != nil { _ = udpConn.Close(); return nil, fmt.Errorf("create DNS-over-DTLS client: %w", err) }
+		defer dtlsConn.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := dtlsConn.HandshakeContext(ctx); err != nil { return nil, fmt.Errorf("DNS-over-DTLS handshake: %w", err) }
+		_ = dtlsConn.SetDeadline(time.Now().Add(10*time.Second))
+		if _, err = dtlsConn.Write(q); err != nil { return nil, fmt.Errorf("write DNS-over-DTLS query: %w", err) }
+		out := make([]byte, 4096)
+		n, err := dtlsConn.Read(out)
+		if err != nil { return nil, fmt.Errorf("read DNS-over-DTLS response: %w", err) }
+		if n < 12 { return nil, fmt.Errorf("invalid DNS-over-DTLS response length %d", n) }
+		return out[:n], nil
+	case "tcp", "tcp-fast-open", "dot":
 		host, port := splitResolverEndpoint(c.endpoint, map[string]string{"tcp":"53","dot":"853"}[c.transport])
 		d := net.Dialer{Timeout: 8*time.Second}
 		if c.protect != nil { d.Control = func(_, _ string, raw syscall.RawConn) error { var callErr error; err:=raw.Control(func(fd uintptr){ if !c.protect(int(fd)) { callErr=fmt.Errorf("failed to protect DNS socket") } }); if err!=nil{return err}; return callErr } }
 		var conn net.Conn; var err error
-		if c.transport == "dot" {
+		if c.transport == "tcp-fast-open" {
+			originalControl := d.Control
+			d.Control = func(network, address string, raw syscall.RawConn) error {
+				if originalControl != nil { if err := originalControl(network, address, raw); err != nil { return err } }
+				var optionErr error
+				if err := raw.Control(func(fd uintptr) { optionErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_FASTOPEN_CONNECT, 1) }); err != nil { return err }
+				return optionErr
+			}
+			conn, err = d.Dial("tcp", net.JoinHostPort(host,port))
+			if err != nil { d.Control = originalControl; conn, err = d.Dial("tcp", net.JoinHostPort(host,port)) }
+		} else if c.transport == "dot" {
 			conn, err = tls.DialWithDialer(&d, "tcp", net.JoinHostPort(host,port), &tls.Config{ServerName:host, MinVersion:tls.VersionTLS12})
 		} else { conn, err = d.Dial("tcp", net.JoinHostPort(host,port)) }
 		if err != nil { return nil, err }; defer conn.Close()
