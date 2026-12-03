@@ -19,10 +19,10 @@ class ServerCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final subtitle = server.isLocked
         ? (server.isExpired
-            ? 'Locked config • Expired'
+            ? 'Expired'
             : server.expiresAt == null
-                ? 'Locked config'
-                : 'Locked config • Expires ' + server.expiresAt!.toLocal().toString().substring(0, 16))
+                ? ''
+                : 'Expires ' + server.expiresAt!.toLocal().toString().substring(0, 16))
         : server.domain + ' • ' + server.nameserver;
 
     return Card(
@@ -58,7 +58,7 @@ class ServerCard extends StatelessWidget {
             ),
           ],
         ),
-        subtitle: Text(subtitle, style: const TextStyle(fontSize: 12, color: Colors.white54)),
+        subtitle: subtitle.isEmpty ? null : Text(subtitle, style: const TextStyle(fontSize: 12, color: Colors.white54)),
         trailing: trailing ??
             (selected ? const Icon(Icons.check_circle, color: Color(0xFF00C853)) : null),
       ),
