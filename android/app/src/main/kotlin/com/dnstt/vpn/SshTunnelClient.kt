@@ -591,7 +591,7 @@ class SshTunnelClient(
                         }
                         emitAuthLog(
                             "UDP relay failed for ${target.host}:${target.port}: " +
-                                "${e.message ?: e.javaClass.simpleName}; server needs Python 3 and SSH exec access"
+                                "${e.message ?: e.javaClass.simpleName}; non-DNS UDP relay requires Python 3 and SSH exec access"
                         )
                         continue
                     }
@@ -1020,41 +1020,62 @@ sock.close()
         }
     }
 
-    /** Send one DNS query using the SSH server's direct-tcpip channel to resolver:53. */
-    private fun forwardDnsOverSsh(host: String, payload: ByteArray): ByteArray? {
+    /**
+     * Carry a DNS packet over SSH direct-tcpip using DNS-over-TCP framing.
+     * Try the requested resolver first, then common loopback resolver addresses
+     * on the SSH server. Many VPS providers block outbound TCP/53 while their
+     * own local resolver remains reachable.
+     */
+    private fun forwardDnsOverSsh(host: String, payload: ByteArray): ByteArray {
         val activeSession = session
         if (activeSession == null || !activeSession.isConnected) {
             throw IOException("SSH session is not connected")
         }
+        if (payload.size !in 12..65535) throw IOException("Invalid DNS query size")
 
-        val channel = activeSession.openChannel("direct-tcpip") as? ChannelDirectTCPIP
-            ?: throw IOException("Could not create SSH DNS channel")
-        try {
-            channel.setHost(host)
-            channel.setPort(53)
-            channel.connect(15000)
-            val channelInput = channel.inputStream
-            val channelOutput = channel.outputStream
+        val candidates = linkedSetOf(host, "127.0.0.53", "127.0.0.1")
+        var lastError: Exception? = null
+        for (resolver in candidates) {
+            var channel: ChannelDirectTCPIP? = null
+            try {
+                channel = activeSession.openChannel("direct-tcpip") as? ChannelDirectTCPIP
+                    ?: throw IOException("Could not create SSH DNS channel")
+                channel.setHost(resolver)
+                channel.setPort(53)
+                channel.connect(6000)
+                if (channel.isClosed || !channel.isConnected) {
+                    throw IOException("SSH DNS channel closed while connecting to $resolver:53")
+                }
 
-            channelOutput.write(byteArrayOf(
-                ((payload.size shr 8) and 0xFF).toByte(),
-                (payload.size and 0xFF).toByte()
-            ))
-            channelOutput.write(payload)
-            channelOutput.flush()
+                val channelInput = channel.inputStream
+                val channelOutput = channel.outputStream
+                channelOutput.write(byteArrayOf(
+                    ((payload.size shr 8) and 0xFF).toByte(),
+                    (payload.size and 0xFF).toByte()
+                ))
+                channelOutput.write(payload)
+                channelOutput.flush()
 
-            val responseLengthBytes = readExact(channelInput, 2)
-                ?: throw IOException("DNS TCP response length missing")
-            val responseLength = ((responseLengthBytes[0].toInt() and 0xFF) shl 8) or
-                (responseLengthBytes[1].toInt() and 0xFF)
-            if (responseLength <= 0 || responseLength > 65535) {
-                throw IOException("Invalid DNS TCP response length: $responseLength")
+                val responseLengthBytes = readExact(channelInput, 2)
+                    ?: throw IOException("Resolver $resolver:53 closed without a DNS TCP length")
+                val responseLength = ((responseLengthBytes[0].toInt() and 0xFF) shl 8) or
+                    (responseLengthBytes[1].toInt() and 0xFF)
+                if (responseLength !in 12..65535) {
+                    throw IOException("Resolver $resolver returned invalid DNS TCP length: $responseLength")
+                }
+                val response = readExact(channelInput, responseLength)
+                    ?: throw IOException("Resolver $resolver returned an incomplete DNS TCP response")
+                if (response.size < 12) throw IOException("Resolver $resolver returned a short DNS response")
+                if (resolver != host) emitAuthLog("DNS resolver fallback succeeded via SSH server $resolver:53")
+                return response
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "SSH DNS resolver $resolver:53 failed: ${e.message}")
+            } finally {
+                try { channel?.disconnect() } catch (_: Exception) {}
             }
-            return readExact(channelInput, responseLength)
-                ?: throw IOException("Incomplete DNS TCP response")
-        } finally {
-            channel.disconnect()
         }
+        throw IOException("All SSH DNS-over-TCP resolvers failed: ${lastError?.message ?: "unknown error"}", lastError)
     }
 
     private fun sendSocksError(output: java.io.OutputStream, errorCode: Int) {
