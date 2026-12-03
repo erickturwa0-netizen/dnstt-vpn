@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/server_provider.dart';
 import '../providers/stats_provider.dart';
+import '../services/update_service.dart';
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
@@ -66,6 +67,12 @@ class ProfileScreen extends StatelessWidget {
               }
             },
             child: const Text('Clear All Custom Configs'),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.system_update_alt),
+            label: const Text('Check Update'),
+            onPressed: () => EtuzaUpdateService.checkAndPrompt(context, force: true),
           ),
           const SizedBox(height: 24),
           const Text('Made with DNSTT VPN', textAlign: TextAlign.center, style: TextStyle(color: Colors.white38)),
