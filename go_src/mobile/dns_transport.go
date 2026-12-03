@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 )
 
 // dnsStreamPacketConn adapts DNS-over-TCP, DNS-over-TLS, DNS-over-HTTPS and
@@ -34,6 +35,9 @@ type dnsStreamPacketConn struct {
 	quicConn *quic.Conn
 	quicTransport *quic.Transport
 	quicUDPConn *net.UDPConn
+	h3Transport *http3.Transport
+	h3Mu sync.Mutex
+	h3Transports []*quic.Transport
 }
 type packetResponse struct { data []byte; addr net.Addr; err error }
 
@@ -51,12 +55,47 @@ func (e temporaryTransportError) Temporary() bool { return true }
 
 func newDNSStreamPacketConn(kind, endpoint string, protect ProtectSocketFunc) (*dnsStreamPacketConn, error) {
 	c := &dnsStreamPacketConn{transport: kind, endpoint: endpoint, protect: protect, responses: make(chan packetResponse, 128), closed: make(chan struct{})}
-	if kind == "doh" {
+	if kind == "doh" || kind == "doh3" {
 		u, err := url.Parse(endpoint)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" { return nil, fmt.Errorf("DoH resolver must be an https:// URL") }
-		dialer := &net.Dialer{Timeout:8*time.Second}
-		if protect != nil { dialer.Control = func(_, _ string, raw syscall.RawConn) error { var callErr error; err:=raw.Control(func(fd uintptr){ if !protect(int(fd)) { callErr=fmt.Errorf("failed to protect DNS socket") } }); if err!=nil{return err}; return callErr } }
-		c.client = &http.Client{Timeout:12*time.Second, Transport:&http.Transport{DialContext:dialer.DialContext, TLSClientConfig:&tls.Config{MinVersion:tls.VersionTLS12}}}
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return nil, fmt.Errorf("%s resolver must be an https:// URL", strings.ToUpper(kind))
+		}
+		if kind == "doh" {
+			dialer := &net.Dialer{Timeout:8*time.Second}
+			if protect != nil { dialer.Control = func(_, _ string, raw syscall.RawConn) error { var callErr error; err:=raw.Control(func(fd uintptr){ if !protect(int(fd)) { callErr=fmt.Errorf("failed to protect DNS socket") } }); if err!=nil{return err}; return callErr } }
+			c.client = &http.Client{Timeout:12*time.Second, Transport:&http.Transport{DialContext:dialer.DialContext, TLSClientConfig:&tls.Config{MinVersion:tls.VersionTLS12}}}
+		} else {
+			h3 := &http3.Transport{
+				TLSClientConfig: &tls.Config{MinVersion:tls.VersionTLS13, NextProtos: []string{http3.NextProtoH3}},
+				QUICConfig: &quic.Config{HandshakeIdleTimeout:8*time.Second, MaxIdleTimeout:2*time.Minute, KeepAlivePeriod:30*time.Second},
+				Dial: func(ctx context.Context, addr string, tlsConf *tls.Config, quicConf *quic.Config) (*quic.Conn, error) {
+					remote, err := net.ResolveUDPAddr("udp", addr)
+					if err != nil { return nil, fmt.Errorf("resolve DoH3 resolver: %w", err) }
+					udpConn, err := net.ListenUDP("udp", nil)
+					if err != nil { return nil, fmt.Errorf("open DoH3 UDP socket: %w", err) }
+					if protect != nil {
+						rawConn, controlErr := udpConn.SyscallConn()
+						if controlErr != nil { _ = udpConn.Close(); return nil, controlErr }
+						var protectErr error
+						controlErr = rawConn.Control(func(fd uintptr) { if !protect(int(fd)) { protectErr = fmt.Errorf("failed to protect DoH3 socket") } })
+						if controlErr != nil || protectErr != nil {
+							_ = udpConn.Close()
+							if controlErr != nil { return nil, controlErr }
+							return nil, protectErr
+						}
+					}
+					qt := &quic.Transport{Conn: udpConn}
+					conn, err := qt.Dial(ctx, remote, tlsConf, quicConf)
+					if err != nil { _ = qt.Close(); _ = udpConn.Close(); return nil, fmt.Errorf("DoH3 QUIC/HTTP3 handshake: %w", err) }
+					c.h3Mu.Lock()
+					c.h3Transports = append(c.h3Transports, qt)
+					c.h3Mu.Unlock()
+					return conn, nil
+				},
+			}
+			c.h3Transport = h3
+			c.client = &http.Client{Timeout:12*time.Second, Transport:h3}
+		}
 	}
 	return c, nil
 }
@@ -276,13 +315,13 @@ func (c *dnsStreamPacketConn) exchangeDoQ(q []byte) ([]byte, error) {
 
 func (c *dnsStreamPacketConn) exchange(q []byte) ([]byte, error) {
 	switch c.transport {
-	case "doh":
+	case "doh", "doh3":
 		req, err := http.NewRequest(http.MethodPost, c.endpoint, bytes.NewReader(q)); if err != nil { return nil, err }
 		req.Header.Set("Content-Type", "application/dns-message")
 		req.Header.Set("Accept", "application/dns-message")
 		resp, err := c.client.Do(req); if err != nil { return nil, err }; defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK { return nil, fmt.Errorf("DoH HTTP status %s", resp.Status) }
-		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(strings.ToLower(ct), "application/dns-message") { return nil, fmt.Errorf("unexpected DoH content type %q", ct) }
+		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(strings.ToLower(ct), "application/dns-message") { return nil, fmt.Errorf("unexpected %s content type %q", strings.ToUpper(c.transport), ct) }
 		return io.ReadAll(io.LimitReader(resp.Body, 65535))
 	case "doq":
 		return c.exchangeDoQ(q)
@@ -321,7 +360,20 @@ func (c *dnsStreamPacketConn) ReadFrom(p []byte) (int,net.Addr,error) {
 	case <-timer: return 0,nil,timeoutError{}
 	}
 }
-func (c *dnsStreamPacketConn) Close() error { c.once.Do(func(){ close(c.closed); c.quicMu.Lock(); c.closeDoQLocked(); c.quicMu.Unlock() }); return nil }
+func (c *dnsStreamPacketConn) Close() error {
+	c.once.Do(func() {
+		close(c.closed)
+		c.quicMu.Lock()
+		c.closeDoQLocked()
+		c.quicMu.Unlock()
+		if c.h3Transport != nil { _ = c.h3Transport.Close() }
+		c.h3Mu.Lock()
+		for _, transport := range c.h3Transports { _ = transport.Close() }
+		c.h3Transports = nil
+		c.h3Mu.Unlock()
+	})
+	return nil
+}
 func (c *dnsStreamPacketConn) LocalAddr() net.Addr { return &net.TCPAddr{} }
 func (c *dnsStreamPacketConn) SetDeadline(t time.Time) error { c.mu.Lock(); c.deadline=t; c.mu.Unlock(); return nil }
 func (c *dnsStreamPacketConn) SetReadDeadline(t time.Time) error { return c.SetDeadline(t) }
