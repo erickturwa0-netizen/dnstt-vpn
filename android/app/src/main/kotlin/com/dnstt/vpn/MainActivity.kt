@@ -46,7 +46,7 @@ class MainActivity : FlutterActivity() {
     private val maxRecoveryAttempts = 5
     @Volatile private var watchdogRunning = false
     @Volatile private var watchdogFailureCount = 0
-    private val watchdogIntervalMs = 60_000L
+    private val watchdogIntervalMs = 15_000L
     // Lazy initialization allows the Runnable to reschedule itself safely.
     private val watchdogRunnable: Runnable by lazy { object : Runnable {
         override fun run() {
@@ -86,7 +86,7 @@ class MainActivity : FlutterActivity() {
         watchdogFailureCount = 0
         recoveryHandler.removeCallbacks(watchdogRunnable)
         recoveryHandler.postDelayed(watchdogRunnable, watchdogIntervalMs)
-        postEvent("log:Traffic watchdog enabled; end-to-end SOCKS5 probe every 60 seconds")
+        postEvent("log:ETUZA Smart Stability Engine enabled; end-to-end SOCKS5 probe every 15 seconds; recovery after 3 consecutive failures")
     }
 
     private fun stopTunnelWatchdog() {
