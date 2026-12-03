@@ -10,12 +10,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-
-	"github.com/quic-go/quic-go"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/quic-go/quic-go"
 )
 
 // dnsStreamPacketConn adapts DNS-over-TCP, DNS-over-TLS, DNS-over-HTTPS and
@@ -36,6 +36,18 @@ type dnsStreamPacketConn struct {
 	quicUDPConn *net.UDPConn
 }
 type packetResponse struct { data []byte; addr net.Addr; err error }
+
+type temporaryTransportError struct { err error }
+
+func (e temporaryTransportError) Error() string { return e.err.Error() }
+func (e temporaryTransportError) Unwrap() error { return e.err }
+func (e temporaryTransportError) Timeout() bool {
+	if netErr, ok := e.err.(net.Error); ok {
+		return netErr.Timeout()
+	}
+	return false
+}
+func (e temporaryTransportError) Temporary() bool { return true }
 
 func newDNSStreamPacketConn(kind, endpoint string, protect ProtectSocketFunc) (*dnsStreamPacketConn, error) {
 	c := &dnsStreamPacketConn{transport: kind, endpoint: endpoint, protect: protect, responses: make(chan packetResponse, 128), closed: make(chan struct{})}
@@ -304,7 +316,7 @@ func (c *dnsStreamPacketConn) ReadFrom(p []byte) (int,net.Addr,error) {
 	var t *time.Timer
 	if !deadline.IsZero() { d:=time.Until(deadline); if d<=0 { return 0,nil,timeoutError{} }; t=time.NewTimer(d); defer t.Stop(); timer=t.C }
 	select {
-	case r:=<-c.responses: if r.err!=nil { return 0,r.addr,r.err }; n:=copy(p,r.data); return n,r.addr,nil
+	case r:=<-c.responses: if r.err!=nil { return 0,r.addr,temporaryTransportError{err:r.err} }; n:=copy(p,r.data); return n,r.addr,nil
 	case <-c.closed: return 0,nil,net.ErrClosed
 	case <-timer: return 0,nil,timeoutError{}
 	}
