@@ -531,27 +531,14 @@ class SshTunnelClient(
                     val endpoint = InetSocketAddress(packet.address, packet.port)
                     clientUdpEndpoint.set(endpoint)
 
-                    // The TUN engine transports DNS requests as UDP, but some SSH
-                    // servers/networks block outbound UDP/53. Carry DNS over the
-                    // already-established SSH TCP channel so domain lookups still work.
-                    // This also avoids requiring Python 3 solely for DNS resolution.
+                    // Preserve DNS/UDP as the first choice. The profile's DNS transport
+                    // dropdown selects the DNSTT carrier; this SOCKS UDP relay handles
+                    // application DNS packets. SSH DNS-over-TCP is only a fallback if
+                    // the UDP relay cannot be opened, never a forced replacement.
                     if (target.port == 53 && isAaaaDnsQuery(target.payload)) {
                         val answer = buildAaaaNoDataResponse(target.payload)
                         val frame = buildSocksUdpResponse(target.host, target.port, answer)
                         relaySocket.send(DatagramPacket(frame, frame.size, endpoint))
-                        continue
-                    }
-                    if (target.port == 53) {
-                        try {
-                            val answer = forwardDnsOverSsh(target.host, target.payload)
-                            if (answer != null) {
-                                val frame = buildSocksUdpResponse(target.host, 53, answer)
-                                relaySocket.send(DatagramPacket(frame, frame.size, endpoint))
-                                emitAuthLog("DNS relay: UDP request carried over SSH TCP successfully")
-                            }
-                        } catch (dnsError: Exception) {
-                            emitAuthLog("DNS over SSH TCP failed for ${target.host}: ${dnsError.message}")
-                        }
                         continue
                     }
 
