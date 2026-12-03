@@ -19,6 +19,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   late final _user = TextEditingController(text: widget.edit?.sshUser);
   late final _pass = TextEditingController(text: widget.edit?.sshPass);
   late final _dns = TextEditingController(text: widget.edit?.nameserver ?? '8.8.8.8:53');
+  late final _hwid = TextEditingController(text: widget.edit?.deviceHwid ?? '');
   bool _obscure = true;
   String _dnsTransport = 'udp';
   bool _authoritativeMode = true;
@@ -114,6 +115,27 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           ),
           const SizedBox(height: 12),
           TextField(
+            controller: _hwid,
+            textCapitalization: TextCapitalization.characters,
+            decoration: InputDecoration(
+              labelText: 'Device HWID Lock (optional)',
+              helperText: 'Paste HWID copied from Profile. This config will connect only on that device.',
+              suffixIcon: IconButton(
+                tooltip: 'Paste HWID',
+                icon: const Icon(Icons.content_paste),
+                onPressed: () async {
+                  final data = await Clipboard.getData(Clipboard.kTextPlain);
+                  if (data?.text != null) {
+                    _hwid.text = data!.text!.trim();
+                    setState(() {});
+                  }
+                },
+              ),
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 12),
+          TextField(
             controller: _dns,
             decoration: InputDecoration(
               labelText: 'DNS Resolver',
@@ -195,6 +217,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
                 name: _name.text.trim(), domain: _domain.text.trim(),
                 pubkey: _pubkey.text.trim(), nameserver: _dns.text.trim(),
                 sshUser: _user.text.trim(), sshPass: _pass.text.trim(),
+                deviceHwid: _hwid.text.trim(),
                 dnsTransport: _dnsTransport,
                 authoritativeMode: _authoritativeMode,
                 autoTune: _autoTune,
