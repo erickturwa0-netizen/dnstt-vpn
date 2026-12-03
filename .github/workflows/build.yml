@@ -39,17 +39,23 @@ jobs:
           cache: true
       - name: Build Go DNSTT Android library
         run: |
-          go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20260112195712-5b9ecdfb8721
-          go install golang.org/x/mobile/cmd/gobind@v0.0.0-20260112195712-5b9ecdfb8721
+          MOBILE_VERSION=v0.0.0-20260112195712-5b9ecdfb8721
+          go install golang.org/x/mobile/cmd/gomobile@$MOBILE_VERSION
+          go install golang.org/x/mobile/cmd/gobind@$MOBILE_VERSION
           echo "$HOME/go/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/go/bin:$PATH"
           gomobile init
           cd go_src
-          go get golang.org/x/mobile/bind@v0.0.0-20260112195712-5b9ecdfb8721
+          # gobind-generated Go code imports golang.org/x/mobile/bind.
+          # Keep the module in the graph as a Go tool dependency so go mod tidy
+          # does not remove it before gomobile bind runs.
+          go get -tool golang.org/x/mobile/cmd/gobind@$MOBILE_VERSION
           go mod tidy
+          go list golang.org/x/mobile/bind >/dev/null
           go mod download github.com/quic-go/quic-go@v0.59.0
           go test ./mobile
           GOFLAGS="-trimpath" gomobile bind -v -ldflags="-s -w" -androidapi 24 -target=android/arm64 -o dnstt.aar ./mobile
+          test -s dnstt.aar
           mkdir -p ../android/app/libs
           cp dnstt.aar ../android/app/libs/dnstt.aar
       - name: Backup custom sources and engine library
@@ -151,6 +157,7 @@ jobs:
           echo "Removing legacy native tunnel files after Android scaffold and source restoration"
           find . -type f -iname '*hev*' ! -path './.git/*' -delete
           find . -depth -type d -iname '*hev*' ! -path './.git' ! -path './.git/*' -exec rm -rf -- {} +
+
           rm -rf android/app/src/main/jniLibs android/app/src/main/cpp
 
           # Only the freshly-built DNSTT Java binding may remain in app/libs.
