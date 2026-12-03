@@ -50,9 +50,11 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
         _dns.text = 'https://cloudflare-dns.com/dns-query';
       } else if (next == 'doh') {
         _dns.text = 'https://dns.google/dns-query';
-      } else if (next == 'doq') {
+      } else if (next == 'doq' || next == 'doq-v2') {
         _dns.text = 'dns.adguard-dns.com:853';
-      } else if ((next == 'udp' || next == 'tcp') && !current.startsWith('https://')) {
+      } else if (next == 'dtls') {
+        _dns.text = 'dns.google:853';
+      } else if ((next == 'udp' || next == 'tcp' || next == 'tcp-fast-open') && !current.startsWith('https://')) {
         _dns.text = current.split(':').first + ':53';
       }
       _dnsError = _validateDns(_dns.text);
@@ -111,7 +113,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             controller: _dns,
             decoration: InputDecoration(
               labelText: 'DNS Resolver',
-              hintText: (_dnsTransport == 'doh' || _dnsTransport == 'doh3') ? (_dnsTransport == 'doh3' ? 'https://cloudflare-dns.com/dns-query' : 'https://dns.google/dns-query') : _dnsTransport == 'doq' ? 'dns.adguard-dns.com:853' : (_dnsTransport == 'dot' ? 'dns.google:853' : '8.8.8.8:53'),
+              hintText: (_dnsTransport == 'doh' || _dnsTransport == 'doh3') ? (_dnsTransport == 'doh3' ? 'https://cloudflare-dns.com/dns-query' : 'https://dns.google/dns-query') : (_dnsTransport == 'doq' || _dnsTransport == 'doq-v2') ? 'dns.adguard-dns.com:853' : ((_dnsTransport == 'dot' || _dnsTransport == 'dtls') ? 'dns.google:853' : '8.8.8.8:53'),
               errorText: _dnsError,
             ),
             onChanged: (v) => setState(() => _dnsError = v.isEmpty ? null : _validateDns(v)),
@@ -127,7 +129,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             value: _dnsTransport,
             decoration: const InputDecoration(
               labelText: 'DNS Transport',
-              helperText: 'Auto-failover: UDP → TCP → DoT → DoH → DoQ → DoH3 if the selected mode fails.',
+              helperText: 'Auto-failover across available DNS transports if the selected mode fails.',
             ),
             items: const [
               DropdownMenuItem(value: 'udp', child: Text('UDP')),
@@ -136,6 +138,9 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               DropdownMenuItem(value: 'doh', child: Text('DoH')),
               DropdownMenuItem(value: 'doh3', child: Text('DoH3 (HTTP/3)')),
               DropdownMenuItem(value: 'doq', child: Text('DoQ')),
+              DropdownMenuItem(value: 'doq-v2', child: Text('DoQ (QUIC v2 preferred)')),
+              DropdownMenuItem(value: 'tcp-fast-open', child: Text('TCP Fast Open (TCP fallback)')),
+              DropdownMenuItem(value: 'dtls', child: Text('DNS over DTLS (experimental)')),
             ],
             onChanged: _changeDnsTransport,
           ),
