@@ -44,7 +44,7 @@ class VpnService {
         'auto_tune': autoTune,
         'resolver_failover': resolverFailover,
         'dns_query_size': dnsQuerySize,
-        'mtu': 1500,
+        'mtu': autoTune ? 1280 : 1500,
       });
     } on PlatformException catch (e) {
       debugPrint('VPN start failed: ${e.message}');
