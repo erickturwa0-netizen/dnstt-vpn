@@ -106,6 +106,8 @@ class SshTunnelClient(
     private var socksJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var shareProxyEnabled = false
+    private data class SmartDnsCacheEntry(val response: ByteArray, val expiresAt: Long)
+    private val smartDnsCache = ConcurrentHashMap<String, SmartDnsCacheEntry>()
 
     private fun emitAuthLog(message: String) {
         Log.i(TAG, message)
