@@ -261,7 +261,11 @@ func (c *DnsttClient) Start() error {
 	// Start smux session
 	smuxConfig := smux.DefaultConfig()
 	smuxConfig.Version = 2
-	smuxConfig.KeepAliveTimeout = idleTimeout
+	// Send periodic keepalives so mobile NATs do not silently expire an otherwise
+	// healthy tunnel during idle periods. The timeout remains comfortably above
+	// the interval to tolerate temporary mobile-network jitter.
+	smuxConfig.KeepAliveInterval = 10 * time.Second
+	smuxConfig.KeepAliveTimeout = 60 * time.Second
 	smuxConfig.MaxStreamBuffer = 1 * 1024 * 1024
 	sess, err := smux.Client(noiseConn, smuxConfig)
 	if err != nil {
@@ -270,6 +274,11 @@ func (c *DnsttClient) Start() error {
 		return fmt.Errorf("opening smux session: %v", err)
 	}
 	c.sess = sess
+
+	// ETUZA Smart Congestion Control: observe KCP's pending-send queue and
+	// reduce burstiness when the DNS path is congested. This is queue-based
+	// adaptation, not a claim of TCP BBR/CUBIC or packet-loss measurement.
+	go monitorKCPCongestion(c.ctx, kcpConn)
 
 	// Determine the listen address based on proxy sharing
 	listenAddr := c.listenAddr
@@ -396,6 +405,46 @@ func (c *DnsttClient) handleConnection(local *net.TCPConn) {
 		local.CloseWrite()
 	}()
 	wg.Wait()
+}
+
+
+// kcpTunable is the small portion of the KCP session used by the adaptive
+// congestion controller.
+type kcpTunable interface {
+	GetWaitSnd() int
+	SetNoDelay(nodelay, interval, resend, nc int)
+}
+
+// monitorKCPCongestion adapts KCP's flush cadence to its pending-send queue.
+// A growing queue means packets are being produced faster than the DNS path
+// drains them, so the controller backs off rather than adding more bursts.
+func monitorKCPCongestion(ctx context.Context, conn kcpTunable) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+
+	lastProfile := -1
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pending := conn.GetWaitSnd()
+			profile := 0
+			nodelay, interval, fastResend := 1, 10, 2
+			if pending >= 128 {
+				profile = 2
+				nodelay, interval, fastResend = 0, 25, 0
+			} else if pending >= 48 {
+				profile = 1
+				nodelay, interval, fastResend = 1, 15, 1
+			}
+			if profile != lastProfile {
+				conn.SetNoDelay(nodelay, interval, fastResend, 0)
+				log.Printf("ETUZA Smart Congestion Control: pending=%d profile=%d interval=%dms fastResend=%d", pending, profile, interval, fastResend)
+				lastProfile = profile
+			}
+		}
+	}
 }
 
 // dnsNameCapacity returns the number of bytes remaining for encoded data
