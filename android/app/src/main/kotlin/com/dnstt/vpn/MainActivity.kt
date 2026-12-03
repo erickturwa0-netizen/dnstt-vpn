@@ -434,8 +434,11 @@ class MainActivity : FlutterActivity() {
         var attempt = 0
         for (kind in order) {
             if (!continueStarting || !startInProgress.get()) throw java.util.concurrent.CancellationException("Connection cancelled by user")
-            val primary = if (kind == preferred) normalizeDnsEndpoint(primaryEndpoint, kind)
-                else normalizeDnsEndpoint(primaryEndpoint, kind)
+            val primary = if (kind == preferred) {
+                normalizeDnsEndpoint(primaryEndpoint, kind)
+            } else {
+                resolverPool[kind]?.firstOrNull() ?: normalizeDnsEndpoint(primaryEndpoint, kind)
+            }
             val pool = if (resolverFailover) resolverPool[kind].orEmpty() else emptyList()
             val endpoints = (listOfNotNull(if (remembered?.kind == kind) remembered.endpoint else null, primary) + pool)
                 .distinct().take(if (resolverFailover) resolverFallbackLimit + 2 else 1)
