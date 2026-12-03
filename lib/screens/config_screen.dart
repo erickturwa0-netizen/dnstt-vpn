@@ -3,9 +3,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../models/server.dart';
 import '../providers/server_provider.dart';
@@ -159,20 +157,36 @@ class ConfigScreen extends StatelessWidget {
     try {
       final options = await _exportOptions(context, forceLock: server.isLocked);
       if (options == null || !context.mounted) return;
-      final contents = await ConfigCrypto.exportBundle(
+      final bundle = await ConfigCrypto.exportBundle(
         config: server.toJson(),
         expiresAt: options['expiresAt'] as DateTime,
         locked: options['locked'] as bool,
         password: options['password'] as String?,
       );
-      final directory = await getTemporaryDirectory();
-      final safeName = server.name.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
-      final file = File(directory.path + '/' + safeName + '_config.dnstt.json');
-      await file.writeAsString(contents, flush: true);
+      final code = 'etv//' + base64Url.encode(utf8.encode(bundle)).replaceAll('=', '');
       if (!context.mounted) return;
-      await Share.shareXFiles(
-        [XFile(file.path)],
-        subject: 'DNSTT Config - ' + server.name,
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('ETUZA export code'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SelectableText(code, style: const TextStyle(fontSize: 12)),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: code));
+                if (dialogContext.mounted) Navigator.pop(dialogContext);
+                if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('etv// code copied. Paste it in IMPORT.')),
+                );
+              },
+              child: const Text('COPY CODE'),
+            ),
+            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('CLOSE')),
+          ],
+        ),
       );
     } catch (e) {
       if (!context.mounted) return;
