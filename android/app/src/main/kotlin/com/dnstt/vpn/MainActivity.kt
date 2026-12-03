@@ -115,6 +115,11 @@ class MainActivity : FlutterActivity() {
                     sshClient = null
                     try { dnsttClient?.stop() } catch (_: Exception) {}
                     dnsttClient = null
+                    if (!manuallyDisconnected && activeConnectionArgs != null) {
+                        postEvent("log:VPN service reported a tunnel failure; scheduling automatic recovery")
+                        val retryDelay = (1000L shl recoveryAttempt.coerceAtMost(4)).coerceAtMost(16000L)
+                        scheduleRecovery(retryDelay)
+                    }
                 }
             }
         }
