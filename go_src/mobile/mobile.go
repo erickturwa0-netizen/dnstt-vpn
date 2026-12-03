@@ -79,7 +79,7 @@ func NewClientWithTransport(dnsServer, tunnelDomain, pubKeyHex, listenAddr, tran
 	pubKey, err := noise.DecodeKey(pubKeyHex)
 	if err != nil { return nil, fmt.Errorf("invalid public key: %v", err) }
 	transport = strings.ToLower(strings.TrimSpace(transport))
-	if transport != "udp" && transport != "tcp" && transport != "dot" && transport != "doh" && transport != "doq" {
+	if transport != "udp" && transport != "tcp" && transport != "dot" && transport != "doh" && transport != "doq" && transport != "doh3" {
 		return nil, fmt.Errorf("unsupported DNS transport %q", transport)
 	}
 	return &DnsttClient{pubKey:pubKey, domain:tunnelDomain, dnsAddr:dnsServer, dnsTransport:transport, listenAddr:listenAddr, tunFd:-1}, nil
@@ -153,7 +153,7 @@ func (c *DnsttClient) Start() error {
 
 	// Use a stable UDP-shaped peer address for KCP's packet queue. Stream
 	// transports exchange complete DNS messages through a PacketConn adapter.
-	dnsHost, dnsPort := splitResolverEndpoint(c.dnsAddr, map[string]string{"udp":"53","tcp":"53","dot":"853","doh":"443","doq":"853"}[c.dnsTransport])
+	dnsHost, dnsPort := splitResolverEndpoint(c.dnsAddr, map[string]string{"udp":"53","tcp":"53","dot":"853","doh":"443","doq":"853","doh3":"443"}[c.dnsTransport])
 	remoteAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(dnsHost, dnsPort))
 	if err != nil { return fmt.Errorf("failed to resolve DNS server: %v", err) }
 
@@ -436,7 +436,7 @@ func probeResolverQueryCapacity(transport net.PacketConn, remote net.Addr, domai
 	resolverProbeCache.Unlock()
 
 	maxName := dnsNameCapacity(domain)
-	// Probe the real selected transport (UDP, TCP, DoT, DoH or DoQ). This measures
+	// Probe the real selected transport (UDP, TCP, DoT, DoH, DoQ or DoH3). This measures
 	// accepted DNS question sizes without sending test traffic through KCP.
 	best := 0
 	for _, percent := range []int{100, 80, 60, 50} {
