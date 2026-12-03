@@ -338,7 +338,7 @@ class ConfigScreen extends StatelessWidget {
                     children: [
                       if (servers.selected?.name == server.name)
                         const Icon(Icons.check_circle, color: Color(0xFF00C853), size: 20),
-                      PopupMenuButton<String>(
+                      if (server.isCustom) PopupMenuButton<String>(
                         tooltip: 'Config options',
                         onSelected: (action) {
                           if (action == 'export') {
