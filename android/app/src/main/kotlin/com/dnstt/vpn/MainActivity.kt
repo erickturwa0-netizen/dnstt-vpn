@@ -44,6 +44,55 @@ class MainActivity : FlutterActivity() {
     private var connectivityManager: ConnectivityManager? = null
     private val recoveryHandler = Handler(Looper.getMainLooper())
     private val maxRecoveryAttempts = 5
+    @Volatile private var watchdogRunning = false
+    @Volatile private var watchdogFailureCount = 0
+    private val watchdogIntervalMs = 60_000L
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            if (!watchdogRunning || manuallyDisconnected) return
+            engineScope.launch {
+                val healthy = try {
+                    sshClient?.isConnected() == true &&
+                        DnsttVpnService.isRunning.get() &&
+                        fetchPublicIpThroughSocks().isNotBlank()
+                } catch (_: Throwable) {
+                    false
+                }
+                withContext(Dispatchers.Main) {
+                    if (!watchdogRunning || manuallyDisconnected) return@withContext
+                    if (healthy) {
+                        if (watchdogFailureCount > 0) postEvent("log:Traffic watchdog: tunnel data path recovered")
+                        watchdogFailureCount = 0
+                    } else {
+                        watchdogFailureCount += 1
+                        postEvent("log:Traffic watchdog: end-to-end probe failed ($watchdogFailureCount/3)")
+                        if (watchdogFailureCount >= 3) {
+                            watchdogFailureCount = 0
+                            postEvent("log:Traffic watchdog detected a persistent dead tunnel; starting recovery")
+                            scheduleRecovery(1000L)
+                        }
+                    }
+                    if (watchdogRunning && !manuallyDisconnected) {
+                        recoveryHandler.postDelayed(this@object, watchdogIntervalMs)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startTunnelWatchdog() {
+        watchdogRunning = true
+        watchdogFailureCount = 0
+        recoveryHandler.removeCallbacks(watchdogRunnable)
+        recoveryHandler.postDelayed(watchdogRunnable, watchdogIntervalMs)
+        postEvent("log:Traffic watchdog enabled; end-to-end SOCKS5 probe every 60 seconds")
+    }
+
+    private fun stopTunnelWatchdog() {
+        watchdogRunning = false
+        watchdogFailureCount = 0
+        recoveryHandler.removeCallbacks(watchdogRunnable)
+    }
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             val previous = currentDefaultNetwork
@@ -106,6 +155,8 @@ class MainActivity : FlutterActivity() {
                 else -> null
             }
             if (event != null) postEvent(event)
+            if (state == "connected") startTunnelWatchdog()
+            if (state == "disconnecting" || state == "disconnected") stopTunnelWatchdog()
 
             // If end-to-end verification or tun2socks startup fails, release both
             // upstream clients so a retry does not collide with stale local ports.
@@ -432,6 +483,7 @@ class MainActivity : FlutterActivity() {
 
     private fun stopSshVpn(result: MethodChannel.Result) {
         manuallyDisconnected = true
+        stopTunnelWatchdog()
         activeConnectionArgs = null
         networkRecoveryPending = false
         recoveryAttempt = 0
@@ -536,6 +588,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         try { connectivityManager?.unregisterNetworkCallback(networkCallback) } catch (_: Throwable) {}
+        stopTunnelWatchdog()
         recoveryHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
