@@ -44,7 +44,7 @@ class Server {
 
   factory Server.fromJson(Map<String, dynamic> json, {bool custom = false}) {
     final dnsTransport = (json['dnsTransport'] as String? ?? 'udp').toLowerCase();
-    String ns = json['nameserver'] as String? ?? '8.8.8.8';
+    String ns = json['nameserver'] as String? ?? (dnsTransport == 'doq' ? 'dns.adguard-dns.com:853' : '8.8.8.8');
     if (!ns.contains(':') && dnsTransport != 'doh') {
       ns = '$ns:${(dnsTransport == 'dot' || dnsTransport == 'doq') ? '853' : '53'}';
     }
