@@ -5,6 +5,7 @@ go 1.24.0
 require (
 	github.com/flynn/noise v1.0.0
 	github.com/quic-go/quic-go v0.59.0
+	github.com/pion/dtls/v3 v3.1.15
 	github.com/refraction-networking/utls v1.6.6
 	github.com/xtaci/kcp-go/v5 v5.6.8
 	github.com/xtaci/smux v1.5.24
