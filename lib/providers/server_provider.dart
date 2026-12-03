@@ -74,7 +74,7 @@ class ServerProvider extends ChangeNotifier {
           var ns = item['nameserver'] as String? ?? '';
           final dnsTransport = (item['dnsTransport'] as String? ?? 'udp').toLowerCase();
           if (ns.isNotEmpty && !ns.contains(':') && dnsTransport != 'doh') {
-            ns = ns + (dnsTransport == 'dot' ? ':853' : ':53');
+            ns = ns + ((dnsTransport == 'dot' || dnsTransport == 'doq') ? ':853' : ':53');
           }
           if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty ||
               DnsValidator.validate(ns, transport: dnsTransport) != null ||
