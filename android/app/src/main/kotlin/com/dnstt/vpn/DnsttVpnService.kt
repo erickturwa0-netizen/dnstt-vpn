@@ -76,6 +76,8 @@ class DnsttVpnService : VpnService() {
     private var slipstreamBridge: SlipstreamBridge? = null
 
     private var runningThread: Thread? = null
+    @Volatile private var recoveryThread: Thread? = null
+    private val recoveryRunning = AtomicBoolean(false)
     private val shouldRun = AtomicBoolean(false)
     private val connectionInProgress = AtomicBoolean(false)
     private val tunTxPackets = AtomicLong(0)
@@ -582,6 +584,7 @@ class DnsttVpnService : VpnService() {
                 isDaemon = true
                 start()
             }
+            startSmartTrafficRecoveryMonitor()
 
             updateNotification("connected")
             android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -609,6 +612,73 @@ class DnsttVpnService : VpnService() {
             stopSelf()
         } finally {
             connectionInProgress.set(false)
+        }
+    }
+
+    /**
+     * Rules-based end-to-end traffic watchdog. If outbound traffic continues
+     * but no packets return for several windows, recycle stale per-flow SOCKS/
+     * SSH channels so apps can establish fresh channels. This does not pretend
+     * to repair a server that denies SSH exec or has no UDP relay capability.
+     */
+    private fun startSmartTrafficRecoveryMonitor() {
+        if (!recoveryRunning.compareAndSet(false, true)) return
+        recoveryThread = Thread({
+            var previousTx = tunTxBytes.get()
+            var previousRx = tunRxBytes.get()
+            var stalledWindows = 0
+            var lastRecoveryAt = 0L
+            Log.i(TAG, "ETUZA Smart Traffic Recovery + UDP Relay Monitor started")
+            while (recoveryRunning.get() && shouldRun.get()) {
+                try {
+                    Thread.sleep(15_000)
+                    if (!recoveryRunning.get() || !shouldRun.get()) break
+                    val currentTx = tunTxBytes.get()
+                    val currentRx = tunRxBytes.get()
+                    val txDelta = currentTx - previousTx
+                    val rxDelta = currentRx - previousRx
+                    previousTx = currentTx
+                    previousRx = currentRx
+
+                    // Ignore idle periods and small control/DNS packets.
+                    if (txDelta >= 24L * 1024L && rxDelta == 0L) {
+                        stalledWindows++
+                        Log.w(TAG, "Smart health check: outbound traffic without inbound response ($stalledWindows/3)")
+                    } else {
+                        stalledWindows = 0
+                    }
+
+                    val now = System.currentTimeMillis()
+                    if (stalledWindows >= 3 && now - lastRecoveryAt >= 90_000L) {
+                        lastRecoveryAt = now
+                        stalledWindows = 0
+                        Log.w(TAG, "Smart Traffic Recovery: recycling stale TCP/UDP proxy flows")
+                        try { stateCallback?.invoke("log:Smart Traffic Recovery: rebuilding stale TCP/UDP channels") } catch (_: Throwable) {}
+
+                        // Closing these per-flow objects forces the next app packets
+                        // to negotiate fresh SOCKS5 and SSH direct-tcpip/UDP channels.
+                        tcpConnections.values.forEach { connection ->
+                            try { connection.close() } catch (_: Throwable) {}
+                        }
+                        tcpConnections.clear()
+                        udpConnections.values.forEach { connection ->
+                            try { connection.close() } catch (_: Throwable) {}
+                        }
+                        udpConnections.clear()
+                        pendingUdpPackets.clear()
+                        Log.i(TAG, "Smart UDP Relay Monitor: stale relay associations recycled; new packets will reconnect")
+                    }
+                } catch (_: InterruptedException) {
+                    break
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Smart traffic monitor error: ${t.message}")
+                }
+            }
+            recoveryRunning.set(false)
+            Log.i(TAG, "ETUZA Smart Traffic Recovery monitor stopped")
+        }, "ETUZA-Smart-Traffic-Recovery").apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -914,6 +984,9 @@ class DnsttVpnService : VpnService() {
 
         runningThread?.interrupt()
         runningThread = null
+        recoveryRunning.set(false)
+        recoveryThread?.interrupt()
+        recoveryThread = null
 
         trafficStatsProvider = null
 
