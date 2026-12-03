@@ -42,7 +42,9 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     final current = _dns.text.trim();
     setState(() {
       _dnsTransport = next;
-      if (next == 'doh' && !current.startsWith('https://')) {
+      if (next == 'smart') {
+        _dns.text = '8.8.8.8:53';
+      } else if (next == 'doh' && !current.startsWith('https://')) {
         _dns.text = 'https://dns.google/dns-query';
       } else if (next == 'dot' && !current.startsWith('https://')) {
         _dns.text = current.split(':').first + ':853';
@@ -129,9 +131,12 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             value: _dnsTransport,
             decoration: const InputDecoration(
               labelText: 'DNS Transport',
-              helperText: 'Auto-failover across available DNS transports if the selected mode fails.',
+              helperText: _dnsTransport == 'smart'
+                  ? 'Test supported transports and use the first working route; remembers the last successful route for 10 minutes.'
+                  : 'Auto-failover across available DNS transports if the selected mode fails.',
             ),
             items: const [
+              DropdownMenuItem(value: 'smart', child: Text('Smart DNS (Auto Select)')),
               DropdownMenuItem(value: 'udp', child: Text('UDP')),
               DropdownMenuItem(value: 'tcp', child: Text('TCP')),
               DropdownMenuItem(value: 'dot', child: Text('DoT')),
