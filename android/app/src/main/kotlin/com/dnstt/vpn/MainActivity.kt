@@ -2,6 +2,9 @@ package com.dnstt.vpn
 import android.app.Activity
 import android.content.Intent
 import android.net.VpnService
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -32,12 +35,54 @@ class MainActivity : FlutterActivity() {
         private val dnsTransportCache = mutableMapOf<String, DnsTransportCacheEntry>()
     }
     private var pendingPermissionResult: MethodChannel.Result? = null
+    @Volatile private var activeConnectionArgs: Map<String, Any?>? = null
+    @Volatile private var manuallyDisconnected = true
+    @Volatile private var networkRecoveryPending = false
+    @Volatile private var recoveryAttempt = 0
+    @Volatile private var recoveryScheduled = false
+    private var currentDefaultNetwork: Network? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private val recoveryHandler = Handler(Looper.getMainLooper())
+    private val maxRecoveryAttempts = 5
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val previous = currentDefaultNetwork
+            currentDefaultNetwork = network
+            if (networkRecoveryPending && previous != network) {
+                val caps = connectivityManager?.getNetworkCapabilities(network)
+                if (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) {
+                    postEvent("log:Internet network is available and validated; starting tunnel recovery")
+                    networkRecoveryPending = false
+                    scheduleRecovery(1000L)
+                } else {
+                    postEvent("log:New network detected; waiting for Android internet validation")
+                }
+            }
+        }
+        override fun onLost(network: Network) {
+            if (currentDefaultNetwork == network) {
+                currentDefaultNetwork = null
+                if (!manuallyDisconnected && activeConnectionArgs != null) {
+                    networkRecoveryPending = true
+                    postEvent("log:Active network lost; waiting for a replacement network")
+                }
+            }
+        }
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            if (networkRecoveryPending && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                postEvent("log:Replacement network passed Android validation")
+                networkRecoveryPending = false
+                scheduleRecovery(500L)
+            }
+        }
+    }
     private var pendingStartResult: MethodChannel.Result? = null
     private var pendingStartArgs: Map<String, Any?>? = null
     @Volatile private var continueStarting = true
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        registerNetworkRecoveryCallback()
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -88,6 +133,10 @@ class MainActivity : FlutterActivity() {
                         @Suppress("UNCHECKED_CAST")
                         val args = call.arguments as? Map<String, Any?> ?: emptyMap()
                         val permissionIntent = VpnService.prepare(this)
+                        activeConnectionArgs = args.toMap()
+                        manuallyDisconnected = false
+                        recoveryAttempt = 0
+                        networkRecoveryPending = false
                         if (permissionIntent != null) {
                             pendingStartArgs = args
                             pendingStartResult = result
@@ -377,6 +426,12 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun stopSshVpn(result: MethodChannel.Result) {
+        manuallyDisconnected = true
+        activeConnectionArgs = null
+        networkRecoveryPending = false
+        recoveryAttempt = 0
+        recoveryHandler.removeCallbacksAndMessages(null)
+        recoveryScheduled = false
         continueStarting = false
         engineScope.launch {
             try {
@@ -392,6 +447,92 @@ class MainActivity : FlutterActivity() {
             postEvent("disconnected")
             withContext(Dispatchers.Main) { result.success(true) }
         }
+    }
+
+    private fun registerNetworkRecoveryCallback() {
+        try {
+            connectivityManager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+            currentDefaultNetwork = connectivityManager?.activeNetwork
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+                postEvent("log:Network recovery monitor registered")
+            } else {
+                postEvent("log:Automatic network-switch monitoring requires Android 7.0 or newer")
+            }
+        } catch (t: Throwable) {
+            postEvent("log:Could not register network recovery monitor: \${t.message}")
+        }
+    }
+
+    private fun scheduleRecovery(delayMs: Long) {
+        if (manuallyDisconnected || activeConnectionArgs == null || recoveryScheduled) return
+        if (recoveryAttempt >= maxRecoveryAttempts) {
+            postEvent("log:Automatic recovery stopped after $maxRecoveryAttempts attempts; tap Connect to retry")
+            return
+        }
+        recoveryScheduled = true
+        recoveryHandler.postDelayed({
+            recoveryScheduled = false
+            if (manuallyDisconnected) return@postDelayed
+            val args = activeConnectionArgs ?: return@postDelayed
+            val cm = connectivityManager
+            val network = cm?.activeNetwork
+            val caps = if (network != null) cm.getNetworkCapabilities(network) else null
+            if (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) {
+                networkRecoveryPending = true
+                postEvent("log:Recovery paused: Android has not validated an internet connection")
+                return@postDelayed
+            }
+            recoveryAttempt += 1
+            val attempt = recoveryAttempt
+            postEvent("log:Connection recovery attempt $attempt/$maxRecoveryAttempts")
+            engineScope.launch {
+                try {
+                    continueStarting = false
+                    try { sshClient?.disconnect() } catch (_: Throwable) {}
+                    sshClient = null
+                    try { dnsttClient?.stop() } catch (_: Throwable) {}
+                    dnsttClient = null
+                    withContext(Dispatchers.Main) {
+                        val stopIntent = Intent(this@MainActivity, DnsttVpnService::class.java).apply {
+                            action = DnsttVpnService.ACTION_DISCONNECT
+                        }
+                        startService(stopIntent)
+                    }
+                    Thread.sleep(700L)
+                    if (manuallyDisconnected || activeConnectionArgs == null) return@launch
+                    continueStarting = true
+                    startSshVpn(args, object : MethodChannel.Result {
+                        override fun success(result: Any?) {
+                            recoveryAttempt = 0
+                            postEvent("log:Connection recovered successfully")
+                        }
+                        override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                            postEvent("log:Recovery attempt $attempt failed: \${errorMessage ?: errorCode}")
+                            if (!manuallyDisconnected) {
+                                val backoff = (1000L shl (attempt - 1).coerceAtMost(4)).coerceAtMost(16000L)
+                                scheduleRecovery(backoff)
+                            }
+                        }
+                        override fun notImplemented() {
+                            postEvent("log:Recovery attempt failed: start method is unavailable")
+                        }
+                    })
+                } catch (t: Throwable) {
+                    postEvent("log:Recovery attempt $attempt exception: \${t.message}")
+                    if (!manuallyDisconnected) {
+                        val backoff = (1000L shl (attempt - 1).coerceAtMost(4)).coerceAtMost(16000L)
+                        scheduleRecovery(backoff)
+                    }
+                }
+            }
+        }, delayMs)
+    }
+
+    override fun onDestroy() {
+        try { connectivityManager?.unregisterNetworkCallback(networkCallback) } catch (_: Throwable) {}
+        recoveryHandler.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
