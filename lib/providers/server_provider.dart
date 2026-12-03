@@ -183,7 +183,7 @@ class ServerProvider extends ChangeNotifier {
       if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty) continue;
       final dnsTransport = (item['dnsTransport'] as String? ?? 'udp').toLowerCase();
       if (ns.isNotEmpty && !ns.contains(':') && dnsTransport != 'doh') {
-        ns = ns + (dnsTransport == 'dot' ? ':853' : ':53');
+        ns = ns + ((dnsTransport == 'dot' || dnsTransport == 'doq') ? ':853' : ':53');
       }
       if (DnsValidator.validate(ns, transport: dnsTransport) != null) continue;
       added.add(Server(
