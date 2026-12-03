@@ -411,13 +411,14 @@ func (c *DnsttClient) handleConnection(local *net.TCPConn) {
 // kcpTunable is the small portion of the KCP session used by the adaptive
 // congestion controller.
 type kcpTunable interface {
-	GetWaitSnd() int
+	GetSRTT() int32
+	GetSRTTVar() int32
 	SetNoDelay(nodelay, interval, resend, nc int)
 }
 
-// monitorKCPCongestion adapts KCP's flush cadence to its pending-send queue.
-// A growing queue means packets are being produced faster than the DNS path
-// drains them, so the controller backs off rather than adding more bursts.
+// monitorKCPCongestion adapts KCP's flush cadence to its smoothed RTT and
+// RTT variance. Rising latency/variance indicates a congested or unstable
+// DNS path; this is a latency-based heuristic, not direct packet-loss sensing.
 func monitorKCPCongestion(ctx context.Context, conn kcpTunable) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -428,19 +429,20 @@ func monitorKCPCongestion(ctx context.Context, conn kcpTunable) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			pending := conn.GetWaitSnd()
+			srtt := conn.GetSRTT()
+			rttVar := conn.GetSRTTVar()
 			profile := 0
 			nodelay, interval, fastResend := 1, 10, 2
-			if pending >= 128 {
+			if srtt >= 350 || rttVar >= 180 {
 				profile = 2
 				nodelay, interval, fastResend = 0, 25, 0
-			} else if pending >= 48 {
+			} else if srtt >= 180 || rttVar >= 90 {
 				profile = 1
 				nodelay, interval, fastResend = 1, 15, 1
 			}
 			if profile != lastProfile {
 				conn.SetNoDelay(nodelay, interval, fastResend, 0)
-				log.Printf("ETUZA Smart Congestion Control: pending=%d profile=%d interval=%dms fastResend=%d", pending, profile, interval, fastResend)
+				log.Printf("ETUZA Smart Congestion Control: srtt=%dms rttVar=%dms profile=%d interval=%dms fastResend=%d", srtt, rttVar, profile, interval, fastResend)
 				lastProfile = profile
 			}
 		}
