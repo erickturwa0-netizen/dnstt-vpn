@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"fmt"
@@ -9,14 +10,16 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+
+	"github.com/quic-go/quic-go"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 )
 
-// dnsStreamPacketConn adapts DNS-over-TCP, DNS-over-TLS and DNS-over-HTTPS
-// request/response exchanges to the packet interface consumed by DNSTT.
+// dnsStreamPacketConn adapts DNS-over-TCP, DNS-over-TLS, DNS-over-HTTPS and
+// DNS-over-QUIC request/response exchanges to the packet interface consumed by DNSTT.
 type dnsStreamPacketConn struct {
 	transport string
 	endpoint string
@@ -27,6 +30,10 @@ type dnsStreamPacketConn struct {
 	once sync.Once
 	mu sync.Mutex
 	deadline time.Time
+	quicMu sync.Mutex
+	quicConn *quic.Conn
+	quicTransport *quic.Transport
+	quicUDPConn *net.UDPConn
 }
 type packetResponse struct { data []byte; addr net.Addr; err error }
 
@@ -50,6 +57,211 @@ func (c *dnsStreamPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	}()
 	return len(p), nil
 }
+
+func (c *dnsStreamPacketConn) doqConnection(ctx context.Context) (*quic.Conn, error) {
+	c.quicMu.Lock()
+	defer c.quicMu.Unlock()
+
+	select {
+	case <-c.closed:
+		return nil, net.ErrClosed
+	default:
+	}
+
+	if c.quicConn != nil {
+		select {
+		case <-c.quicConn.Context().Done():
+			c.closeDoQLocked()
+		default:
+			return c.quicConn, nil
+		}
+	}
+
+	host, port := splitResolverEndpoint(c.endpoint, "853")
+	if host == "" {
+		return nil, fmt.Errorf("DoQ resolver host is empty")
+	}
+	remote, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, port))
+	if err != nil {
+		return nil, fmt.Errorf("resolve DoQ server: %w", err)
+	}
+
+	udpConn, err := net.ListenUDP("udp", nil)
+	if err != nil {
+		return nil, fmt.Errorf("open DoQ UDP socket: %w", err)
+	}
+	if c.protect != nil {
+		rawConn, controlErr := udpConn.SyscallConn()
+		if controlErr != nil {
+			_ = udpConn.Close()
+			return nil, fmt.Errorf("get DoQ socket control: %w", controlErr)
+		}
+		var protectErr error
+		controlErr = rawConn.Control(func(fd uintptr) {
+			if !c.protect(int(fd)) {
+				protectErr = fmt.Errorf("failed to protect DoQ socket")
+			}
+		})
+		if controlErr != nil || protectErr != nil {
+			_ = udpConn.Close()
+			if controlErr != nil {
+				return nil, controlErr
+			}
+			return nil, protectErr
+		}
+	}
+
+	transport := &quic.Transport{Conn: udpConn}
+	conn, err := transport.Dial(ctx, remote, &tls.Config{
+		ServerName: host,
+		MinVersion: tls.VersionTLS13,
+		NextProtos: []string{"doq"},
+	}, &quic.Config{
+		HandshakeIdleTimeout: 8 * time.Second,
+		MaxIdleTimeout:       2 * time.Minute,
+		KeepAlivePeriod:      30 * time.Second,
+	})
+	if err != nil {
+		_ = transport.Close()
+		_ = udpConn.Close()
+		return nil, fmt.Errorf("DoQ QUIC/TLS handshake: %w", err)
+	}
+	if negotiated := conn.ConnectionState().TLS.NegotiatedProtocol; negotiated != "doq" {
+		_ = conn.CloseWithError(quic.ApplicationErrorCode(0), "DoQ ALPN required")
+		_ = transport.Close()
+		_ = udpConn.Close()
+		return nil, fmt.Errorf("resolver negotiated ALPN %q, expected doq", negotiated)
+	}
+
+	c.quicConn = conn
+	c.quicTransport = transport
+	c.quicUDPConn = udpConn
+	return conn, nil
+}
+
+func (c *dnsStreamPacketConn) closeDoQLocked() {
+	if c.quicConn != nil {
+		_ = c.quicConn.CloseWithError(quic.ApplicationErrorCode(0), "DNS transport closed")
+	}
+	if c.quicTransport != nil {
+		_ = c.quicTransport.Close()
+	}
+	if c.quicUDPConn != nil {
+		_ = c.quicUDPConn.Close()
+	}
+	c.quicConn = nil
+	c.quicTransport = nil
+	c.quicUDPConn = nil
+}
+
+func (c *dnsStreamPacketConn) invalidateDoQConnection(conn *quic.Conn) {
+	c.quicMu.Lock()
+	defer c.quicMu.Unlock()
+	if c.quicConn == conn {
+		c.closeDoQLocked()
+	}
+}
+
+// prepareDoQQuery enforces RFC 9250's zero DNS Message ID and keeps the
+// original ID so the packet adapter can restore it for its caller.
+func prepareDoQQuery(q []byte) ([]byte, [2]byte, error) {
+	var id [2]byte
+	if len(q) < 12 || len(q) > 65535 {
+		return nil, id, fmt.Errorf("invalid DNS query length %d", len(q))
+	}
+	id[0], id[1] = q[0], q[1]
+	query := append([]byte(nil), q...)
+	query[0], query[1] = 0, 0
+	return query, id, nil
+}
+
+func restoreDoQResponse(response []byte, id [2]byte) ([]byte, error) {
+	if len(response) < 12 {
+		return nil, fmt.Errorf("invalid DoQ DNS response length %d", len(response))
+	}
+	if response[0] != 0 || response[1] != 0 {
+		return nil, fmt.Errorf("DoQ response used a non-zero DNS Message ID")
+	}
+	response[0], response[1] = id[0], id[1]
+	return response, nil
+}
+
+func (c *dnsStreamPacketConn) exchangeDoQ(q []byte) ([]byte, error) {
+	query, originalID, err := prepareDoQQuery(q)
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	conn, err := c.doqConnection(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		c.invalidateDoQConnection(conn)
+		return nil, fmt.Errorf("open DoQ stream: %w", err)
+	}
+	_ = stream.SetDeadline(time.Now().Add(12 * time.Second))
+
+	frame := make([]byte, 2+len(query))
+	binary.BigEndian.PutUint16(frame[:2], uint16(len(query)))
+	copy(frame[2:], query)
+	if n, writeErr := stream.Write(frame); writeErr != nil {
+		c.invalidateDoQConnection(conn)
+		return nil, fmt.Errorf("write DoQ query: %w", writeErr)
+	} else if n != len(frame) {
+		c.invalidateDoQConnection(conn)
+		return nil, io.ErrShortWrite
+	}
+	if err := stream.Close(); err != nil {
+		c.invalidateDoQConnection(conn)
+		return nil, fmt.Errorf("finish DoQ query stream: %w", err)
+	}
+
+	var size [2]byte
+	if _, err := io.ReadFull(stream, size[:]); err != nil {
+		c.invalidateDoQConnection(conn)
+		return nil, fmt.Errorf("read DoQ response length: %w", err)
+	}
+	n := int(binary.BigEndian.Uint16(size[:]))
+	if n < 12 {
+		c.invalidateDoQConnection(conn)
+		return nil, fmt.Errorf("invalid DoQ response length %d", n)
+	}
+	response := make([]byte, n)
+	if _, err := io.ReadFull(stream, response); err != nil {
+		c.invalidateDoQConnection(conn)
+		return nil, fmt.Errorf("read DoQ DNS response: %w", err)
+	}
+	response, err = restoreDoQResponse(response, originalID)
+	if err != nil {
+		c.invalidateDoQConnection(conn)
+		return nil, err
+	}
+
+	// A regular DNS query has one response. Consume the stream FIN so completed
+	// request streams can be released while the QUIC connection stays reusable.
+	var extra [1]byte
+	for {
+		readN, readErr := stream.Read(extra[:])
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			c.invalidateDoQConnection(conn)
+			return nil, fmt.Errorf("finish DoQ response stream: %w", readErr)
+		}
+		if readN > 0 {
+			c.invalidateDoQConnection(conn)
+			return nil, fmt.Errorf("DoQ resolver returned more than one DNS response")
+		}
+	}
+	return response, nil
+}
+
 func (c *dnsStreamPacketConn) exchange(q []byte) ([]byte, error) {
 	switch c.transport {
 	case "doh":
@@ -60,6 +272,8 @@ func (c *dnsStreamPacketConn) exchange(q []byte) ([]byte, error) {
 		if resp.StatusCode != http.StatusOK { return nil, fmt.Errorf("DoH HTTP status %s", resp.Status) }
 		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(strings.ToLower(ct), "application/dns-message") { return nil, fmt.Errorf("unexpected DoH content type %q", ct) }
 		return io.ReadAll(io.LimitReader(resp.Body, 65535))
+	case "doq":
+		return c.exchangeDoQ(q)
 	case "tcp", "dot":
 		host, port := splitResolverEndpoint(c.endpoint, map[string]string{"tcp":"53","dot":"853"}[c.transport])
 		d := net.Dialer{Timeout: 8*time.Second}
@@ -95,7 +309,7 @@ func (c *dnsStreamPacketConn) ReadFrom(p []byte) (int,net.Addr,error) {
 	case <-timer: return 0,nil,timeoutError{}
 	}
 }
-func (c *dnsStreamPacketConn) Close() error { c.once.Do(func(){close(c.closed)}); return nil }
+func (c *dnsStreamPacketConn) Close() error { c.once.Do(func(){ close(c.closed); c.quicMu.Lock(); c.closeDoQLocked(); c.quicMu.Unlock() }); return nil }
 func (c *dnsStreamPacketConn) LocalAddr() net.Addr { return &net.TCPAddr{} }
 func (c *dnsStreamPacketConn) SetDeadline(t time.Time) error { c.mu.Lock(); c.deadline=t; c.mu.Unlock(); return nil }
 func (c *dnsStreamPacketConn) SetReadDeadline(t time.Time) error { return c.SetDeadline(t) }
