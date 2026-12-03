@@ -293,6 +293,25 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun currentNetworkFingerprint(): String {
+        val manager = connectivityManager ?: getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val network = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) manager?.activeNetwork else null
+        val caps = if (network != null) manager?.getNetworkCapabilities(network) else null
+        if (caps == null) return "unknown"
+        val kind = when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+            else -> "other"
+        }
+        // Coarse bandwidth buckets avoid retaining exact network details.
+        val down = (caps.linkDownstreamBandwidthKbps / 5000).coerceIn(0, 100)
+        val up = (caps.linkUpstreamBandwidthKbps / 1000).coerceIn(0, 100)
+        val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        return "$kind|down$down|up$up|validated$validated"
+    }
+
     private fun postEvent(event: String) { Handler(Looper.getMainLooper()).post { eventSink?.success(event) } }
     private fun resolverHost(endpoint: String): String {
         val value = endpoint.trim()
@@ -361,9 +380,11 @@ class MainActivity : FlutterActivity() {
             "udp" to "1.1.1.1:53", "tcp" to "1.1.1.1:53",
             "dot" to "1.1.1.1:853", "doh" to "https://cloudflare-dns.com/dns-query"
         )
-        // Remember the last successful transport briefly, so reconnects try a
-        // known-good path first instead of repeating a slow sequence of failures.
-        val cacheKey = "$primaryEndpoint|$domain"
+        // Keep a separate learned transport for each network class. This avoids
+        // reusing a Wi-Fi winner on mobile data (or vice versa), without storing
+        // SSIDs, carrier identifiers, or other personally identifying network data.
+        val networkClass = currentNetworkFingerprint()
+        val cacheKey = "$primaryEndpoint|$domain|$networkClass"
         val remembered = synchronized(dnsTransportCache) {
             dnsTransportCache[cacheKey]?.takeIf { System.currentTimeMillis() - it.savedAt < DNS_CACHE_TTL_MS }
         }
@@ -384,11 +405,12 @@ class MainActivity : FlutterActivity() {
                 val configuredClient = Mobile.newClientWithTransport(endpoint, domain, publicKey, listenAddress, kind)
                 candidate = configuredClient
                 configuredClient.setAuthoritativeMode(authoritativeMode)
-                // Auto-Tune currently probes via UDP, so use it only for UDP mode.
-                configuredClient.setAutoTune(autoTune && kind == "udp")
+                // The Go engine probes the selected PacketConn, including TCP,
+                // DoT and DoH; keep Auto-Tune enabled across supported transports.
+                configuredClient.setAutoTune(autoTune)
                 val queryPercent = when (dnsQuerySize.lowercase()) { "100" -> 100; "80" -> 80; "60" -> 60; "50" -> 50; else -> 0 }
                 configuredClient.setQuerySize(queryPercent.toLong())
-                postEvent("log:DNS options: authoritative=" + authoritativeMode + ", autoTune=" + (autoTune && kind == "udp") + ", querySize=" + dnsQuerySize)
+                postEvent("log:DNS options: authoritative=" + authoritativeMode + ", autoTune=" + autoTune + ", querySize=" + dnsQuerySize)
                 candidate.start()
                 if (candidate.isRunning != true) throw IllegalStateException("DNSTT client did not enter running state")
                 synchronized(dnsTransportCache) {
