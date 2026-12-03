@@ -73,7 +73,7 @@ class ServerProvider extends ChangeNotifier {
           final sshPass = item['ssh_pass'] as String? ?? '';
           var ns = item['nameserver'] as String? ?? '';
           final dnsTransport = (item['dnsTransport'] as String? ?? 'udp').toLowerCase();
-          if (ns.isNotEmpty && !ns.contains(':') && dnsTransport != 'doh') {
+          if (ns.isNotEmpty && !ns.contains(':') && dnsTransport != 'doh' && dnsTransport != 'doh3') {
             ns = ns + ((dnsTransport == 'dot' || dnsTransport == 'doq') ? ':853' : ':53');
           }
           if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty ||
@@ -182,7 +182,7 @@ class ServerProvider extends ChangeNotifier {
       var ns = item['nameserver'] as String? ?? '';
       if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty) continue;
       final dnsTransport = (item['dnsTransport'] as String? ?? 'udp').toLowerCase();
-      if (ns.isNotEmpty && !ns.contains(':') && dnsTransport != 'doh') {
+      if (ns.isNotEmpty && !ns.contains(':') && dnsTransport != 'doh' && dnsTransport != 'doh3') {
         ns = ns + ((dnsTransport == 'dot' || dnsTransport == 'doq') ? ':853' : ':53');
       }
       if (DnsValidator.validate(ns, transport: dnsTransport) != null) continue;
