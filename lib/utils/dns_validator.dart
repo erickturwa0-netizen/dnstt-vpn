@@ -21,7 +21,7 @@ class DnsValidator {
   }
   static bool isValid(String value, {String transport = 'udp'}) =>
       validate(value, transport: transport) == null;
-  static String normalize(String value) {
+  static String normalize(String value, {String transport = 'udp'}) {
     final v = value.trim();
     if (v.isEmpty || v.contains('://') || v.contains(':')) return v;
     return '$v:${(transport.toLowerCase() == 'dot' || transport.toLowerCase() == 'doq') ? '853' : '53'}';
