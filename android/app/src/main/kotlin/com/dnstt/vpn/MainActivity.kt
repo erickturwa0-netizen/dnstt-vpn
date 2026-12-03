@@ -1,5 +1,8 @@
 package com.dnstt.vpn
 import android.app.Activity
+import android.app.DownloadManager
+import android.net.Uri
+import android.os.Environment
 import android.content.Intent
 import android.net.VpnService
 import android.net.ConnectivityManager
@@ -181,6 +184,32 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "get_hardware_id" -> {
                         result.success(android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "unavailable")
+                    }
+                    "get_app_version" -> {
+                        val info = packageManager.getPackageInfo(packageName, 0)
+                        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+                        result.success(mapOf("versionName" to info.versionName, "versionCode" to code))
+                    }
+                    "download_update" -> {
+                        val url = call.argument<String>("url")
+                        if (url.isNullOrBlank() || !url.startsWith("https://")) {
+                            result.error("INVALID_UPDATE_URL", "A valid HTTPS APK URL is required", null)
+                        } else {
+                            try {
+                                val request = DownloadManager.Request(Uri.parse(url))
+                                    .setTitle("ETUZA TUNNEL PLUS update")
+                                    .setDescription("Downloading update. It can continue while the app is closed.")
+                                    .setMimeType("application/vnd.android.package-archive")
+                                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                    .setAllowedOverMetered(true)
+                                    .setAllowedOverRoaming(true)
+                                    .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, "etuza-tunnel-plus-update.apk")
+                                val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+                                result.success(manager.enqueue(request))
+                            } catch (t: Throwable) {
+                                result.error("UPDATE_DOWNLOAD_FAILED", t.message, null)
+                            }
+                        }
                     }
                     "prepare" -> {
                         val permissionIntent = VpnService.prepare(this)
