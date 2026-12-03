@@ -74,12 +74,12 @@ func NewClient(dnsServer, tunnelDomain, pubKeyHex, listenAddr string) (*DnsttCli
 	return NewClientWithTransport(dnsServer, tunnelDomain, pubKeyHex, listenAddr, "udp")
 }
 
-// NewClientWithTransport creates a client using UDP, TCP, DNS-over-TLS or DNS-over-HTTPS.
+// NewClientWithTransport creates a client using UDP, TCP, DNS-over-TLS, DNS-over-HTTPS or DNS-over-QUIC.
 func NewClientWithTransport(dnsServer, tunnelDomain, pubKeyHex, listenAddr, transport string) (*DnsttClient, error) {
 	pubKey, err := noise.DecodeKey(pubKeyHex)
 	if err != nil { return nil, fmt.Errorf("invalid public key: %v", err) }
 	transport = strings.ToLower(strings.TrimSpace(transport))
-	if transport != "udp" && transport != "tcp" && transport != "dot" && transport != "doh" {
+	if transport != "udp" && transport != "tcp" && transport != "dot" && transport != "doh" && transport != "doq" {
 		return nil, fmt.Errorf("unsupported DNS transport %q", transport)
 	}
 	return &DnsttClient{pubKey:pubKey, domain:tunnelDomain, dnsAddr:dnsServer, dnsTransport:transport, listenAddr:listenAddr, tunFd:-1}, nil
@@ -153,7 +153,7 @@ func (c *DnsttClient) Start() error {
 
 	// Use a stable UDP-shaped peer address for KCP's packet queue. Stream
 	// transports exchange complete DNS messages through a PacketConn adapter.
-	dnsHost, dnsPort := splitResolverEndpoint(c.dnsAddr, map[string]string{"udp":"53","tcp":"53","dot":"853","doh":"443"}[c.dnsTransport])
+	dnsHost, dnsPort := splitResolverEndpoint(c.dnsAddr, map[string]string{"udp":"53","tcp":"53","dot":"853","doh":"443","doq":"853"}[c.dnsTransport])
 	remoteAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(dnsHost, dnsPort))
 	if err != nil { return fmt.Errorf("failed to resolve DNS server: %v", err) }
 
