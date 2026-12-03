@@ -15,7 +15,7 @@ class DnsValidator {
     final host = parts[0].trim();
     final port = parts[1].trim();
     if (host.isEmpty) return 'DNS host inahitajika';
-    final expectedPort = mode == 'dot' ? '853' : '53';
+    final expectedPort = (mode == 'dot' || mode == 'doq') ? '853' : '53';
     if (port != expectedPort) return 'Port ya ${mode.toUpperCase()} lazima iwe $expectedPort';
     return null;
   }
@@ -24,6 +24,6 @@ class DnsValidator {
   static String normalize(String value) {
     final v = value.trim();
     if (v.isEmpty || v.contains('://') || v.contains(':')) return v;
-    return '$v:53';
+    return '$v:${(transport.toLowerCase() == 'dot' || transport.toLowerCase() == 'doq') ? '853' : '53'}';
   }
 }
