@@ -1,0 +1,44 @@
+name: Publish ETUZA TUNNEL PLUS Build 568
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Build 568 APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: dnstt-vpn-arm64-apk
+          repository: erickturwa0-netizen/dnstt-vpn
+          run-id: 47085572764
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: downloaded
+
+      - name: Prepare APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find downloaded -type f -name '*.apk' -print -quit)"
+          if [ -z "$APK" ]; then
+            echo "No APK found in Build 568 artifact."
+            find downloaded -maxdepth 4 -type f -print
+            exit 1
+          fi
+          mkdir -p release
+          cp "$APK" release/ETUZA-TUNNEL-PLUS-v568-arm64.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v568
+          name: ETUZA TUNNEL PLUS v568
+          target_commitish: main
+          files: release/ETUZA-TUNNEL-PLUS-v568-arm64.apk
+          fail_on_unmatched_files: true
+          generate_release_notes: true
