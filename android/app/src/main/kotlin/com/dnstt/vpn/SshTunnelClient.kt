@@ -45,6 +45,8 @@ class SshTunnelClient(
         private const val TAG = "SshTunnelClient"
         private const val TUNNEL_CONNECT_TIMEOUT_MS = 60_000
         private const val UDP_RELAY_IDLE_TIMEOUT_MS = 90_000L
+        private const val SMART_DNS_CACHE_TTL_MS = 30_000L
+        private const val SMART_DNS_CACHE_MAX_ENTRIES = 512
         private const val KEX_ORDER =
             "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256"
 
@@ -915,8 +917,10 @@ sock.close()
                 Log.d(TAG, "Answering DNS AAAA locally with NODATA")
                 buildAaaaNoDataResponse(payload)
             } else {
-                try {
-                    forwardDnsOverSsh(host, payload)
+                getSmartDnsCachedResponse(host, payload) ?: try {
+                    forwardDnsOverSsh(host, payload).also { answer ->
+                        if (answer != null) putSmartDnsCachedResponse(host, payload, answer)
+                    }
                 } catch (e: Exception) {
                     Log.w(TAG, "DNS-over-SSH request failed for $host:53: ${e.message}")
                     null
@@ -937,6 +941,60 @@ sock.close()
             }
         }
         Log.d(TAG, "FWD_UDP stream ended")
+    }
+
+
+    /**
+     * Short-lived positive DNS cache for repeated app lookups. The transaction ID
+     * is excluded from the key and restored on each hit, as required by DNS.
+     * Negative answers and malformed packets are never cached.
+     */
+    private fun smartDnsCacheKey(host: String, query: ByteArray): String {
+        if (query.size < 12) return ""
+        val keyBytes = query.copyOfRange(2, query.size)
+        val hex = StringBuilder(keyBytes.size * 2)
+        for (byte in keyBytes) hex.append(String.format("%02x", byte.toInt() and 0xFF))
+        return host.lowercase() + ":" + hex.toString()
+    }
+
+    private fun getSmartDnsCachedResponse(host: String, query: ByteArray): ByteArray? {
+        val key = smartDnsCacheKey(host, query)
+        if (key.isEmpty()) return null
+        val entry = smartDnsCache[key] ?: return null
+        if (System.currentTimeMillis() >= entry.expiresAt) {
+            smartDnsCache.remove(key, entry)
+            return null
+        }
+        if (entry.response.size < 12) {
+            smartDnsCache.remove(key, entry)
+            return null
+        }
+        return entry.response.copyOf().also {
+            it[0] = query[0]
+            it[1] = query[1]
+        }
+    }
+
+    private fun putSmartDnsCachedResponse(host: String, query: ByteArray, response: ByteArray) {
+        if (query.size < 12 || response.size < 12) return
+        val flags = ((response[2].toInt() and 0xFF) shl 8) or (response[3].toInt() and 0xFF)
+        val rcode = flags and 0x000F
+        val answerCount = ((response[6].toInt() and 0xFF) shl 8) or (response[7].toInt() and 0xFF)
+        if ((flags and 0x8000) == 0 || rcode != 0 || answerCount == 0) return
+        val key = smartDnsCacheKey(host, query)
+        if (key.isEmpty()) return
+        if (smartDnsCache.size >= SMART_DNS_CACHE_MAX_ENTRIES) {
+            val now = System.currentTimeMillis()
+            smartDnsCache.entries.removeIf { it.value.expiresAt <= now }
+            if (smartDnsCache.size >= SMART_DNS_CACHE_MAX_ENTRIES) {
+                val oldest = smartDnsCache.entries.minByOrNull { it.value.expiresAt }
+                if (oldest != null) smartDnsCache.remove(oldest.key, oldest.value)
+            }
+        }
+        smartDnsCache[key] = SmartDnsCacheEntry(
+            response.copyOf(),
+            System.currentTimeMillis() + SMART_DNS_CACHE_TTL_MS,
+        )
     }
 
     /**
