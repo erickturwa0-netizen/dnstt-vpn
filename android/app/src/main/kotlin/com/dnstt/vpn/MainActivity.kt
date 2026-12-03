@@ -73,7 +73,7 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     if (watchdogRunning && !manuallyDisconnected) {
-                        recoveryHandler.postDelayed({ watchdogRunnable.run() }, watchdogIntervalMs)
+                        recoveryHandler.postDelayed(watchdogRunnable, watchdogIntervalMs)
                     }
                 }
             }
