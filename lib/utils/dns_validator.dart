@@ -3,10 +3,10 @@ class DnsValidator {
     final v = value.trim();
     if (v.isEmpty) return 'DNS Resolver is required';
     final mode = transport.toLowerCase();
-    if (mode == 'doh') {
+    if (mode == 'doh' || mode == 'doh3') {
       final uri = Uri.tryParse(v);
       if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
-        return 'DoH hutumia URL ya HTTPS, mfano https://dns.google/dns-query';
+        return 'DoH/DoH3 hutumia URL ya HTTPS, mfano https://dns.google/dns-query';
       }
       return null;
     }
