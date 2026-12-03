@@ -213,16 +213,43 @@ class ConfigScreen extends StatelessWidget {
 
   Future<void> _importConfig(BuildContext context) async {
     try {
-      final picked = await FilePicker.platform.pickFiles(
+      final codeController = TextEditingController();
+      final source = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Import Config'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text('Chagua faili la JSON au bandika code ya etv//.'),
+            const SizedBox(height: 12),
+            TextField(controller: codeController, minLines: 2, maxLines: 5,
+              decoration: const InputDecoration(labelText: 'etv// import code', hintText: 'etv//...')),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext, 'file'), child: const Text('CHOOSE FILE')),
+            FilledButton(onPressed: () => Navigator.pop(dialogContext, codeController.text.trim()), child: const Text('IMPORT CODE')),
+          ],
+        ),
+      );
+      codeController.dispose();
+      if (source == null) return;
+      String content;
+      if (source == 'file') {
+        final picked = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['json'],
         withData: true,
       );
-      if (picked == null || picked.files.isEmpty) return;
-      final file = picked.files.single;
-      final content = file.bytes != null
-          ? utf8.decode(file.bytes!)
-          : await File(file.path!).readAsString();
+        if (picked == null || picked.files.isEmpty) return;
+        final file = picked.files.single;
+        content = file.bytes != null ? utf8.decode(file.bytes!) : await File(file.path!).readAsString();
+      } else {
+        if (!source.startsWith('etv//')) {
+          throw const FormatException('Invalid import code. Code must start with etv//');
+        }
+        var encoded = source.substring(5).trim();
+        while (encoded.length % 4 != 0) { encoded += '='; }
+        content = utf8.decode(base64Url.decode(encoded));
+      }
 
       String? password;
       if (ConfigCrypto.requiresPassword(content)) {
