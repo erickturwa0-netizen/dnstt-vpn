@@ -129,7 +129,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           ),
           DropdownButtonFormField<String>(
             value: _dnsTransport,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: 'DNS Transport',
               helperText: _dnsTransport == 'smart'
                   ? 'Test supported transports and use the first working route; remembers the last successful route for 10 minutes.'
