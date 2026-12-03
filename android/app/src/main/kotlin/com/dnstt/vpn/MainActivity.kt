@@ -359,8 +359,8 @@ class MainActivity : FlutterActivity() {
             if (readExactBytes(input, addressLength + 2) == null) {
                 throw java.io.IOException("SOCKS address reply truncated")
             }
-            val ssl = javax.net.ssl.SSLSocketFactory.getDefault()
-                .createSocket(raw, host, 443, true) as javax.net.ssl.SSLSocket
+            val sslFactory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+            val ssl = sslFactory.createSocket(raw, host, 443, true) as javax.net.ssl.SSLSocket
             ssl.soTimeout = 8000
             ssl.startHandshake()
             ssl.outputStream.write(
