@@ -436,7 +436,7 @@ func probeResolverQueryCapacity(transport net.PacketConn, remote net.Addr, domai
 	resolverProbeCache.Unlock()
 
 	maxName := dnsNameCapacity(domain)
-	// Probe the real selected transport (UDP, TCP, DoT or DoH). This measures
+	// Probe the real selected transport (UDP, TCP, DoT, DoH or DoQ). This measures
 	// accepted DNS question sizes without sending test traffic through KCP.
 	best := 0
 	for _, percent := range []int{100, 80, 60, 50} {
