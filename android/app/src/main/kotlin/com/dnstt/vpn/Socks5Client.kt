@@ -52,6 +52,7 @@ class Socks5Client(
             socket?.connect(InetSocketAddress(proxyHost, proxyPort), 10000) // 10 sec connect timeout
             socket?.soTimeout = 15000 // 15 sec timeout for handshake phase
             socket?.tcpNoDelay = true // Disable Nagle for lower latency
+            socket?.keepAlive = true // Ask Android/Linux to probe idle TCP connections
             inputStream = socket?.getInputStream()
             outputStream = socket?.getOutputStream()
 
