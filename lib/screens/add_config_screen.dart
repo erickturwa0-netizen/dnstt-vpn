@@ -46,6 +46,10 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
         _dns.text = 'https://dns.google/dns-query';
       } else if (next == 'dot' && !current.startsWith('https://')) {
         _dns.text = current.split(':').first + ':853';
+      } else if (next == 'doh3') {
+        _dns.text = 'https://cloudflare-dns.com/dns-query';
+      } else if (next == 'doh') {
+        _dns.text = 'https://dns.google/dns-query';
       } else if (next == 'doq') {
         _dns.text = 'dns.adguard-dns.com:853';
       } else if ((next == 'udp' || next == 'tcp') && !current.startsWith('https://')) {
@@ -107,7 +111,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             controller: _dns,
             decoration: InputDecoration(
               labelText: 'DNS Resolver',
-              hintText: _dnsTransport == 'doh' ? 'https://dns.google/dns-query' : _dnsTransport == 'doq' ? 'dns.adguard-dns.com:853' : (_dnsTransport == 'dot' ? 'dns.google:853' : '8.8.8.8:53'),
+              hintText: (_dnsTransport == 'doh' || _dnsTransport == 'doh3') ? (_dnsTransport == 'doh3' ? 'https://cloudflare-dns.com/dns-query' : 'https://dns.google/dns-query') : _dnsTransport == 'doq' ? 'dns.adguard-dns.com:853' : (_dnsTransport == 'dot' ? 'dns.google:853' : '8.8.8.8:53'),
               errorText: _dnsError,
             ),
             onChanged: (v) => setState(() => _dnsError = v.isEmpty ? null : _validateDns(v)),
@@ -123,13 +127,14 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             value: _dnsTransport,
             decoration: const InputDecoration(
               labelText: 'DNS Transport',
-              helperText: 'Auto-failover: UDP → TCP → DoT → DoH → DoQ if the selected mode fails.',
+              helperText: 'Auto-failover: UDP → TCP → DoT → DoH → DoQ → DoH3 if the selected mode fails.',
             ),
             items: const [
               DropdownMenuItem(value: 'udp', child: Text('UDP')),
               DropdownMenuItem(value: 'tcp', child: Text('TCP')),
               DropdownMenuItem(value: 'dot', child: Text('DoT')),
               DropdownMenuItem(value: 'doh', child: Text('DoH')),
+              DropdownMenuItem(value: 'doh3', child: Text('DoH3 (HTTP/3)')),
               DropdownMenuItem(value: 'doq', child: Text('DoQ')),
             ],
             onChanged: _changeDnsTransport,
