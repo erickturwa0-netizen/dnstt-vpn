@@ -8,7 +8,7 @@ import '../utils/config_crypto.dart';
 
 class ServerProvider extends ChangeNotifier {
   static const String serversUrl =
-      'https://raw.githubusercontent.com/erickturwa0-netizen/vpn-configs/main/servers.json';
+      'https://etuza.floot.app/_api/public-servers';
 
   List<Server> _remoteServers = [];
   List<Server> _customServers = [];
@@ -56,54 +56,141 @@ class ServerProvider extends ChangeNotifier {
     await prefs.setString('custom_servers_json', jsonEncode(_customServers.map((s) => s.toJson()).toList()));
   }
 
+  String _readServerString(Map<String, dynamic> item, List<String> keys, {String fallback = ''}) {
+    for (final key in keys) {
+      final value = item[key];
+      if (value == null) continue;
+      final text = value.toString().trim();
+      if (text.isNotEmpty) return text;
+    }
+    return fallback;
+  }
+
   Future<bool> updateServers({bool silent = false}) async {
     if (!silent) { _loading = true; _error = null; notifyListeners(); }
     try {
-      final res = await http.get(Uri.parse(serversUrl)).timeout(const Duration(seconds: 15));
-      if (res.statusCode == 200) {
-        final decoded = jsonDecode(res.body);
-        if (decoded is! List) throw const FormatException('Expected a JSON array');
-        final parsed = <Server>[];
-        for (final item in decoded) {
-          if (item is! Map<String, dynamic>) throw const FormatException('Invalid server entry');
-          final name = item['name'] as String? ?? '';
-          final domain = item['domain'] as String? ?? '';
-          final pubkey = item['pubkey'] as String? ?? '';
-          final sshUser = item['ssh_user'] as String? ?? '';
-          final sshPass = item['ssh_pass'] as String? ?? '';
-          var ns = item['nameserver'] as String? ?? '';
-          final dnsTransport = (item['dnsTransport'] as String? ?? 'udp').toLowerCase();
-          if (ns.isNotEmpty && !ns.contains(':') && dnsTransport != 'doh' && dnsTransport != 'doh3') {
-            ns = ns + ((dnsTransport == 'dot' || dnsTransport == 'doq') ? ':853' : ':53');
-          }
-          if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty ||
-              DnsValidator.validate(ns, transport: dnsTransport) != null ||
-              (item['transport'] != null && item['transport'] != 'udp')) {
-            throw const FormatException('Invalid server configuration');
-          }
-          final normalized = Map<String, dynamic>.from(item)..['nameserver'] = ns;
-          final server = Server.fromJson(normalized);
-          if (server.isActive) parsed.add(server);
-        }
-        _remoteServers = parsed;
-        _lastUpdatedCount = parsed.length;
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('servers_json', jsonEncode(parsed.map((s) => s.toJson()).toList()));
-        if (_selected == null && servers.isNotEmpty) _selected = servers.first;
-        _error = null;
-        _loading = false;
-        notifyListeners();
-        return true;
+      final res = await http.get(
+        Uri.parse(serversUrl),
+        headers: const {'Accept': 'application/json', 'Cache-Control': 'no-cache'},
+      ).timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) {
+        throw Exception('ETUZA Server Manager HTTP ${res.statusCode}');
       }
-      _error = 'Failed (' + res.statusCode.toString() + ')';
+
+      final dynamic decoded = jsonDecode(res.body);
+      final List<dynamic> serverItems;
+      int? remoteVersion;
+      if (decoded is Map<String, dynamic>) {
+        remoteVersion = (decoded['version'] as num?)?.toInt();
+        final items = decoded['servers'];
+        if (items is! List) throw const FormatException('Server Manager response has no servers list');
+        serverItems = items;
+      } else if (decoded is List) {
+        // Accept the old array format during migration, but always fetch from ETUZA website.
+        serverItems = decoded;
+      } else {
+        throw const FormatException('Invalid ETUZA server response');
+      }
+
+      final parsed = <Server>[];
+      String? defaultServerId;
+      for (final item in serverItems) {
+        if (item is! Map) continue;
+        final raw = Map<String, dynamic>.from(item);
+        final protocol = _readServerString(raw, ['protocol', 'type'], fallback: 'DNSTT').toUpperCase();
+        // This build currently has the DNSTT + SSH engine; do not feed VLESS records to it.
+        if (!protocol.contains('DNSTT')) continue;
+
+        final name = _readServerString(raw, ['name']);
+        final domain = _readServerString(raw, ['host', 'domain']);
+        final pubkey = _readServerString(raw, ['publicKey', 'pubkey']);
+        final sshUser = _readServerString(raw, ['sshUsername', 'ssh_user', 'sshUser']);
+        final sshPass = _readServerString(raw, ['sshPassword', 'ssh_pass', 'sshPass']);
+        final dnsTransport = _readServerString(raw, ['dnsTransport', 'dns_transport'], fallback: 'udp')
+            .toLowerCase().replaceAll('_', '-');
+        var nameserver = _readServerString(raw, ['resolver', 'nameserver']);
+        if (nameserver.isNotEmpty) {
+          nameserver = DnsValidator.normalize(nameserver, transport: dnsTransport);
+        }
+
+        if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty ||
+            DnsValidator.validate(nameserver, transport: dnsTransport) != null) {
+          continue;
+        }
+        final enabled = (raw['enabled'] as bool?) ?? (raw['isActive'] as bool?) ?? true;
+        if (!enabled) continue;
+
+        final normalized = <String, dynamic>{
+          'id': raw['id']?.toString(),
+          'name': name,
+          'type': 'dnstt',
+          'domain': domain,
+          'pubkey': pubkey,
+          'nameserver': nameserver,
+          // DNSTT's tunnel transport is UDP; dnsTransport is the selected DNS resolver mode.
+          'transport': 'udp',
+          'dnsTransport': dnsTransport,
+          'authoritativeMode': raw['authoritativeMode'] is bool ? raw['authoritativeMode'] : true,
+          'autoTune': raw['autoTune'] is bool ? raw['autoTune'] : true,
+          'resolverFailover': raw['resolverFailover'] is bool ? raw['resolverFailover'] : true,
+          'dnsQuerySize': raw['dnsQuerySize']?.toString() ?? 'Full',
+          'country': raw['country']?.toString() ?? 'XX',
+          'isActive': true,
+          'isLocked': true,
+          'ssh_user': sshUser,
+          'ssh_pass': sshPass,
+          'expiresAt': raw['expiresAt'],
+        };
+        final server = Server.fromJson(normalized);
+        if (!server.isExpired) {
+          parsed.add(server);
+          if (defaultServerId == null && raw['isDefault'] == true) {
+            defaultServerId = server.id;
+          }
+        }
+      }
+
+      if (parsed.isEmpty) {
+        throw const FormatException('Hakuna DNSTT server profile halali iliyochapishwa kwenye ETUZA website');
+      }
+
+      final oldSelected = _selected;
+      _remoteServers = parsed;
+      _lastUpdatedCount = parsed.length;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('servers_json', jsonEncode(parsed.map((s) => s.toJson()).toList()));
+      if (remoteVersion != null) {
+        await prefs.setInt('remote_server_config_version', remoteVersion);
+      }
+
+      // Keep a selected custom profile; otherwise refresh the selected remote profile by ID/name.
+      if (oldSelected == null || !oldSelected.isCustom) {
+        Server? match;
+        for (final candidate in parsed) {
+          if ((oldSelected?.id != null && candidate.id == oldSelected!.id) ||
+              (oldSelected != null && candidate.name == oldSelected.name)) {
+            match = candidate;
+            break;
+          }
+        }
+        if (match == null && defaultServerId != null) {
+          for (final candidate in parsed) {
+            if (candidate.id == defaultServerId) { match = candidate; break; }
+          }
+        }
+        _selected = match ?? parsed.first;
+      }
+      _error = null;
+      _loading = false;
+      notifyListeners();
+      return true;
     } catch (e) {
-      _error = e.toString();
+      _error = e is FormatException ? e.message : e.toString().replaceFirst('Exception: ', '');
     }
     _loading = false;
     notifyListeners();
     return false;
   }
-
   void selectServer(Server server) {
     if (server.isExpired) return;
     _selected = server;
