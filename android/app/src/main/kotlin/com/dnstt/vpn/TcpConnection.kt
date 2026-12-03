@@ -5,6 +5,7 @@ import java.io.FileOutputStream
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -40,6 +41,9 @@ class TcpConnection(
     )
 
     private val pendingSegments = CopyOnWriteArrayList<PendingSegment>()
+    private val queuedPayloads = ConcurrentLinkedQueue<ByteArray>()
+    private val queuedPayloadBytes = AtomicLong(0)
+    private val maxQueuedPayloadBytes = 4L * 1024L * 1024L
     private val retransmitTask: ScheduledFuture<*> = retransmitExecutor.scheduleAtFixedRate(
         { retransmitUnackedSegments() }, 500, 500, TimeUnit.MILLISECONDS
     )
@@ -162,8 +166,14 @@ class TcpConnection(
         if (state != State.ESTABLISHED || data.isEmpty()) return
         var offset = 0
         while (offset < data.size && state == State.ESTABLISHED) {
-            if (pendingSegments.size >= maxPendingSegments) {
-                Log.w(TAG, "TCP send window full; pausing downstream forwarding until ACKs arrive")
+            if (pendingSegments.size >= maxPendingSegments || queuedPayloads.isNotEmpty()) {
+                val queuedSize = queuedPayloadBytes.addAndGet(data.size.toLong())
+                if (queuedSize <= maxQueuedPayloadBytes) {
+                    queuedPayloads.offer(data.copyOf())
+                } else {
+                    queuedPayloadBytes.addAndGet(-data.size.toLong())
+                    Log.e(TAG, "TCP downstream backpressure buffer full; refusing excess chunk of " + data.size + " bytes")
+                }
                 return
             }
             val end = minOf(offset + tcpMss, data.size)
@@ -199,6 +209,15 @@ class TcpConnection(
         val ack = ackNumber and 0xFFFFFFFFL
         pendingSegments.removeAll { pending ->
             ((ack - pending.endSequence) and 0xFFFFFFFFL) < 0x80000000L
+        }
+        flushQueuedPayloads()
+    }
+
+    private fun flushQueuedPayloads() {
+        while (state == State.ESTABLISHED && pendingSegments.size < maxPendingSegments) {
+            val next = queuedPayloads.poll() ?: break
+            queuedPayloadBytes.addAndGet(-next.size.toLong())
+            sendDataToClient(next)
         }
     }
 
@@ -269,6 +288,8 @@ class TcpConnection(
     fun close() {
         retransmitTask.cancel(false)
         pendingSegments.clear()
+        queuedPayloads.clear()
+        queuedPayloadBytes.set(0)
         socks5Client.disconnect()
         state = State.CLOSED
     }
