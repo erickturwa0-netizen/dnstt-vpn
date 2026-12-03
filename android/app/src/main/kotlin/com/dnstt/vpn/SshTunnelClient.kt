@@ -545,7 +545,7 @@ class SshTunnelClient(
                     val key = "${target.host}:${target.port}"
                     val flow = try {
                         udpFlows.computeIfAbsent(key) {
-                            SshUdpFlow(target.host, target.port) { response ->
+                            createSshUdpFlowWithRetry(target.host, target.port) { response ->
                                 val clientEndpoint = clientUdpEndpoint.get()
                                 if (clientEndpoint != null && associationRunning.get()) {
                                     val frame = buildSocksUdpResponse(target.host, target.port, response)
@@ -727,6 +727,35 @@ class SshTunnelClient(
         frame.write(port and 0xFF)
         frame.write(payload)
         return frame.toByteArray()
+    }
+
+    /**
+     * Retry transient SSH exec/channel-open failures with bounded backoff.
+     * A permanently unavailable Python/SSH-exec feature still fails clearly.
+     */
+    private fun createSshUdpFlowWithRetry(
+        host: String,
+        port: Int,
+        onDatagram: (ByteArray) -> Unit
+    ): SshUdpFlow {
+        var lastError: Exception? = null
+        for (attempt in 1..3) {
+            try {
+                val flow = SshUdpFlow(host, port, onDatagram)
+                if (attempt > 1) emitAuthLog("Smart SSH Channel Recovery: UDP channel reopened for $host:$port (attempt $attempt)")
+                return flow
+            } catch (e: Exception) {
+                lastError = e
+                emitAuthLog("Smart SSH Channel Recovery: opening $host:$port failed ($attempt/3): ${e.message}")
+                if (attempt < 3) {
+                    try { Thread.sleep(250L * attempt) } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw IOException("SSH UDP channel recovery interrupted", e)
+                    }
+                }
+            }
+        }
+        throw IOException("Smart SSH Channel Recovery exhausted retries for $host:$port: ${lastError?.message}", lastError)
     }
 
     /**
