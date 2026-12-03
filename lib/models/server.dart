@@ -43,8 +43,11 @@ class Server {
       expiresAt != null && !DateTime.now().isBefore(expiresAt!);
 
   factory Server.fromJson(Map<String, dynamic> json, {bool custom = false}) {
+    final dnsTransport = (json['dnsTransport'] as String? ?? 'udp').toLowerCase();
     String ns = json['nameserver'] as String? ?? '8.8.8.8';
-    if (!ns.contains(':')) ns = '$ns:53';
+    if (!ns.contains(':') && dnsTransport != 'doh') {
+      ns = '$ns:${(dnsTransport == 'dot' || dnsTransport == 'doq') ? '853' : '53'}';
+    }
     return Server(
       name: json['name'] as String? ?? 'Unknown',
       type: json['type'] as String? ?? 'dnstt',
@@ -52,7 +55,7 @@ class Server {
       pubkey: json['pubkey'] as String? ?? '',
       nameserver: ns,
       transport: json['transport'] as String? ?? 'udp',
-      dnsTransport: json['dnsTransport'] as String? ?? 'udp',
+      dnsTransport: dnsTransport,
       authoritativeMode: json['authoritativeMode'] as bool? ?? true,
       autoTune: json['autoTune'] as bool? ?? true,
       dnsQuerySize: json['dnsQuerySize'] as String? ?? 'Full',
