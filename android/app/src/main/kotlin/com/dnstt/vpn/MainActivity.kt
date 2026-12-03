@@ -421,7 +421,7 @@ class MainActivity : FlutterActivity() {
                 candidate = configuredClient
                 configuredClient.setAuthoritativeMode(authoritativeMode)
                 // The Go engine probes the selected PacketConn, including TCP,
-                // DoT and DoH; keep Auto-Tune enabled across supported transports.
+                // DoT, DoH and DoQ; keep Auto-Tune enabled across supported transports.
                 configuredClient.setAutoTune(autoTune)
                 val queryPercent = when (dnsQuerySize.lowercase()) { "100" -> 100; "80" -> 80; "60" -> 60; "50" -> 50; else -> 0 }
                 configuredClient.setQuerySize(queryPercent.toLong())
