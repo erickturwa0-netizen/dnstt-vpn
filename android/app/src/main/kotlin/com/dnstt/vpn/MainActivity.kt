@@ -58,7 +58,9 @@ class MainActivity : FlutterActivity() {
                 val healthy = try {
                     sshClient?.isConnected() == true &&
                         DnsttVpnService.isRunning.get() &&
-                        fetchPublicIpThroughSocks().isNotBlank()
+                        fetchPublicIpThroughSocks().isNotBlank() &&
+                        (testHttpsHostThroughSocks("chatgpt.com") ||
+                         testHttpsHostThroughSocks("www.cloudflare.com"))
                 } catch (_: Throwable) {
                     false
                 }
@@ -323,6 +325,62 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun testHttpsHostThroughSocks(host: String): Boolean {
+        return try {
+            val raw = java.net.Socket()
+            raw.connect(java.net.InetSocketAddress("127.0.0.1", 1080), 5000)
+            raw.soTimeout = 8000
+            val input = raw.getInputStream()
+            val output = raw.getOutputStream()
+            output.write(byteArrayOf(0x05, 0x01, 0x00))
+            output.flush()
+            val greeting = readExactBytes(input, 2)
+                ?: throw java.io.IOException("HTTPS probe SOCKS greeting missing")
+            if (greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
+                throw java.io.IOException("HTTPS probe SOCKS greeting rejected")
+            }
+            val hostBytes = host.toByteArray(Charsets.US_ASCII)
+            output.write(byteArrayOf(0x05, 0x01, 0x00, 0x03, hostBytes.size.toByte()) +
+                hostBytes + byteArrayOf(0x01, 0xBB.toByte()))
+            output.flush()
+            val reply = readExactBytes(input, 4)
+                ?: throw java.io.IOException("HTTPS probe SOCKS reply missing")
+            if (reply[1] != 0x00.toByte()) throw java.io.IOException("SOCKS CONNECT to " + host + " failed")
+            val addressLength = when (reply[3].toInt() and 0xFF) {
+                0x01 -> 4
+                0x04 -> 16
+                0x03 -> {
+                    val size = input.read()
+                    if (size < 0) throw java.io.IOException("SOCKS domain reply missing")
+                    size
+                }
+                else -> throw java.io.IOException("SOCKS address type invalid")
+            }
+            if (readExactBytes(input, addressLength + 2) == null) {
+                throw java.io.IOException("SOCKS address reply truncated")
+            }
+            val ssl = javax.net.ssl.SSLSocketFactory.getDefault()
+                .createSocket(raw, host, 443, true) as javax.net.ssl.SSLSocket
+            ssl.soTimeout = 8000
+            ssl.startHandshake()
+            ssl.outputStream.write(
+                ("HEAD / HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n")
+                    .toByteArray(Charsets.US_ASCII)
+            )
+            ssl.outputStream.flush()
+            val status = ssl.inputStream.bufferedReader(Charsets.US_ASCII).readLine().orEmpty()
+            val code = status.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+            ssl.close()
+            raw.close()
+            val passed = status.startsWith("HTTP/") && code in 200..499
+            postEvent("log:HTTPS compatibility probe " + host + ": " + if (passed) "passed (" + code + ")" else "failed")
+            passed
+        } catch (t: Throwable) {
+            postEvent("log:HTTPS compatibility probe " + host + " failed: " + (t.message ?: t.javaClass.simpleName))
+            false
+        }
+    }
+
     private fun currentNetworkFingerprint(): String {
         val manager = connectivityManager ?: getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager
         val network = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) manager?.activeNetwork else null
@@ -561,7 +619,20 @@ class MainActivity : FlutterActivity() {
                     putExtra(DnsttVpnService.EXTRA_TUNNEL_DOMAIN, domain)
                     putExtra(DnsttVpnService.EXTRA_PUBLIC_KEY, publicKey)
                     putExtra(DnsttVpnService.EXTRA_SSH_MODE, true)
-                    putExtra(DnsttVpnService.EXTRA_MTU, (args["mtu"] as? Number)?.toInt() ?: 1500)
+                    val network = connectivityManager?.activeNetwork
+                    val caps = if (network != null) connectivityManager?.getNetworkCapabilities(network) else null
+                    val smartMtu = if (autoTune) {
+                        when {
+                            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> 1280
+                            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> 1320
+                            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> 1400
+                            else -> 1280
+                        }
+                    } else {
+                        ((args["mtu"] as? Number)?.toInt() ?: 1280).coerceIn(576, 1500)
+                    }
+                    postEvent("log:Smart MTU selected " + smartMtu + " for " + (if (autoTune) "current network" else "manual profile"))
+                    putExtra(DnsttVpnService.EXTRA_MTU, smartMtu)
                 }
                 withContext(Dispatchers.Main) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent) else startService(serviceIntent)
