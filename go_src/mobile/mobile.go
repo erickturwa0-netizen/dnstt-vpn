@@ -219,9 +219,12 @@ func (c *DnsttClient) Start() error {
 		return fmt.Errorf("opening KCP conn: %v", err)
 	}
 
-	// Configure KCP
+	// Configure KCP for a responsive, congestion-aware DNS tunnel.
+	// nodelay=1, interval=10ms, fastResend=2, nc=0 (enable KCP congestion control).
+	// This is KCP's native congestion control; BBR/CUBIC are TCP algorithms
+	// and cannot be selected for this KCP-over-DNS packet transport.
 	kcpConn.SetStreamMode(true)
-	kcpConn.SetNoDelay(0, 0, 0, 1)
+	kcpConn.SetNoDelay(1, 10, 2, 0)
 	kcpConn.SetWindowSize(turbotunnel.QueueSize/2, turbotunnel.QueueSize/2)
 	if !kcpConn.SetMtu(mtu) {
 		kcpConn.Close()
