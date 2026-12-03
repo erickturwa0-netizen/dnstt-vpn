@@ -324,13 +324,16 @@ class MainActivity : FlutterActivity() {
 
     private fun normalizeDnsEndpoint(endpoint: String, dnsTransport: String = "udp"): String {
         val value = endpoint.trim()
-        val securePort = dnsTransport == "dot" || dnsTransport == "doq"
+        val securePort = dnsTransport in setOf("dot", "doq", "doq-v2", "dtls")
         val defaultPort = if (securePort) 853 else 53
         if (value.isEmpty()) return when (dnsTransport) {
             "dot" -> "8.8.8.8:853"
             "doh" -> "https://dns.google/dns-query"
             "doh3" -> "https://cloudflare-dns.com/dns-query"
             "doq" -> "dns.adguard-dns.com:853"
+            "doq-v2" -> "dns.adguard-dns.com:853"
+            "dtls" -> "dns.google:853"
+            "tcp-fast-open" -> "8.8.8.8:53"
             else -> "8.8.8.8:53"
         }
         if ((dnsTransport == "doh" || dnsTransport == "doh3") && value.contains("://")) return value
@@ -389,12 +392,14 @@ class MainActivity : FlutterActivity() {
         authoritativeMode: Boolean, autoTune: Boolean, dnsQuerySize: String, dnsTransport: String
     ): Pair<mobile.DnsttClient, String> {
         val selected = dnsTransport.lowercase().ifBlank { "udp" }
-        val supported = listOf("udp", "tcp", "dot", "doh", "doq", "doh3")
+        val supported = listOf("udp", "tcp", "tcp-fast-open", "dot", "doh", "doq", "doq-v2", "dtls", "doh3")
         require(selected in supported) { "Unsupported DNS transport: $selected" }
         val fallbackEndpoints = mapOf(
             "udp" to "1.1.1.1:53", "tcp" to "1.1.1.1:53",
             "dot" to "1.1.1.1:853", "doh" to "https://cloudflare-dns.com/dns-query",
-            "doq" to "dns.adguard-dns.com:853", "doh3" to "https://cloudflare-dns.com/dns-query"
+            "doq" to "dns.adguard-dns.com:853", "doq-v2" to "dns.adguard-dns.com:853",
+            "dtls" to "dns.google:853", "tcp-fast-open" to "1.1.1.1:53",
+            "doh3" to "https://cloudflare-dns.com/dns-query"
         )
         // Keep a separate learned transport for each network class. This avoids
         // reusing a Wi-Fi winner on mobile data (or vice versa), without storing
@@ -442,7 +447,7 @@ class MainActivity : FlutterActivity() {
                 if (index < order.lastIndex) Thread.sleep(1000)
             }
         }
-        throw IllegalStateException("All supported DNS transports failed (UDP/TCP/DoT/DoH/DoQ/DoH3): " + (lastError?.message ?: "no response"), lastError)
+        throw IllegalStateException("All supported DNS transports failed (UDP/TCP/TFO/DoT/DoH/DoQ/QUICv2/DTLS/DoH3): " + (lastError?.message ?: "no response"), lastError)
     }
 
     private fun startSshVpn(args: Map<String, Any?>, result: MethodChannel.Result) {
