@@ -47,7 +47,8 @@ class MainActivity : FlutterActivity() {
     @Volatile private var watchdogRunning = false
     @Volatile private var watchdogFailureCount = 0
     private val watchdogIntervalMs = 60_000L
-    private val watchdogRunnable = object : Runnable {
+    // Explicit type prevents Kotlin from recursively inferring this self-referencing Runnable property.
+    private val watchdogRunnable: Runnable = object : Runnable {
         override fun run() {
             if (!watchdogRunning || manuallyDisconnected) return
             engineScope.launch {
