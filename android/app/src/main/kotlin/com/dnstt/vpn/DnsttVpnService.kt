@@ -439,7 +439,7 @@ class DnsttVpnService : VpnService() {
             ROOT="${dollar}HOME/.local/share/etuza-tunnel/tun2proxy-v0.8.7"
             BIN="${dollar}ROOT/udpgw-server"
             if [ -x "${dollar}BIN" ]; then
-              printf '%s\\n' "${dollar}BIN"
+              printf '%s\n' "${dollar}BIN"
               exit 0
             fi
             mkdir -p "${dollar}ROOT"
@@ -493,7 +493,7 @@ class DnsttVpnService : VpnService() {
             fi
             cp "${dollar}SRC" "${dollar}BIN"
             chmod 700 "${dollar}BIN"
-            printf '%s\\n' "${dollar}BIN"
+            printf '%s\n' "${dollar}BIN"
         """.trimIndent()
 
 
