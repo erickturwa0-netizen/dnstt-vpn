@@ -117,7 +117,8 @@ class VpnProvider extends ChangeNotifier {
         transport: server.transport,
       );
     } catch (e) {
-      _lastError = 'Connection failed: $e';\n      _addLog('CONNECT FAILED: $e');
+      _lastError = 'Connection failed: $e';
+      _addLog('CONNECT FAILED: $e');
       _status = VpnStatus.disconnected;
       _stage = '';
       notifyListeners();
@@ -125,7 +126,8 @@ class VpnProvider extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
-    _addLog('DISCONNECT REQUESTED');\n    _status = VpnStatus.disconnecting;
+    _addLog('DISCONNECT REQUESTED');
+    _status = VpnStatus.disconnecting;
     notifyListeners();
     try { await _vpnService.stop(); } catch (_) {}
     _statsTimer?.cancel();
