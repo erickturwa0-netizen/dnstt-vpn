@@ -18,6 +18,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   late final _pubkey = TextEditingController(text: widget.edit?.pubkey);
   late final _user = TextEditingController(text: widget.edit?.sshUser);
   late final _pass = TextEditingController(text: widget.edit?.sshPass);
+  late final _sshHost = TextEditingController(text: widget.edit?.sshHost);
+  late final _sshPort = TextEditingController(text: (widget.edit?.sshPort ?? 22).toString());
   late final _dns = TextEditingController(text: widget.edit?.nameserver);
   bool _obscure = true;
   String? _dnsError;
@@ -28,6 +30,9 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       _pubkey.text.trim().isNotEmpty &&
       _user.text.trim().isNotEmpty &&
       _pass.text.trim().isNotEmpty &&
+      _sshHost.text.trim().isNotEmpty &&
+      (int.tryParse(_sshPort.text) ?? 0) > 0 &&
+      (int.tryParse(_sshPort.text) ?? 65536) <= 65535 &&
       DnsValidator.isValid(_dns.text);
 
   @override
@@ -86,6 +91,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
                 name: _name.text.trim(), domain: _domain.text.trim(),
                 pubkey: _pubkey.text.trim(), nameserver: _dns.text.trim(),
                 sshUser: _user.text.trim(), sshPass: _pass.text.trim(),
+                sshHost: _sshHost.text.trim(), sshPort: int.parse(_sshPort.text),
                 isCustom: true, id: widget.edit?.id,
               );
               final sp = context.read<ServerProvider>();
