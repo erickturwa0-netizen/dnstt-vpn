@@ -79,7 +79,7 @@ class DnsttVpnService : VpnService() {
     private var sshAuthMode: String = "password"
     private var socksUsername: String? = null
     private var socksPassword: String? = null
-    private var mtu: Int = 1280
+    private var mtu: Int = 1200
     private var transportType: String = "udp"
     private var congestionControl: String = "dcubic"
     private var keepAliveInterval: Int = 400
@@ -131,7 +131,7 @@ class DnsttVpnService : VpnService() {
                 serverName = intent.getStringExtra("server_name") ?: "ETUZA server"
                 sshHost = intent.getStringExtra("ssh_host") ?: ""
                 sshPort = intent.getIntExtra("ssh_port", 22).coerceIn(1, 65535)
-                mtu = intent.getIntExtra("mtu", 1280).coerceIn(1280, 1500)
+                mtu = intent.getIntExtra("mtu", 1200).coerceIn(576, 1500)
                 proxyPort = intent.getIntExtra("socks_listen_port", 1080).coerceIn(1024, 65535)
                 transportType = intent.getStringExtra("transport") ?: "udp"
                 createNotificationChannel()
@@ -399,32 +399,79 @@ class DnsttVpnService : VpnService() {
             client.soTimeout = 15000
             val input = client.getInputStream()
             val output = client.getOutputStream()
+
+            // A SOCKS5 greeting is VER, NMETHODS, then exactly NMETHODS method bytes.
             val greeting = readExact(input, 2)
-            if (greeting[0] != 0x05.toByte()) throw java.io.IOException("Unsupported SOCKS version")
-            val methods = readExact(input, greeting[1].toInt() and 0xff)
+            if (greeting[0] != 0x05.toByte()) {
+                val preview = ByteArray(16)
+                greeting.copyInto(preview, 0, 0, greeting.size)
+                var previewLength = greeting.size
+                while (previewLength < preview.size && input.available() > 0) {
+                    val count = input.read(preview, previewLength, minOf(preview.size - previewLength, input.available()))
+                    if (count <= 0) break
+                    previewLength += count
+                }
+                val hex = preview.copyOf(previewLength).joinToString(" ") { "%02X".format(it.toInt() and 0xff) }
+                emitLog("WARN", "Rejected non-SOCKS5 client bytes (first ${previewLength} bytes): $hex")
+                return
+            }
+
+            val methodCount = greeting[1].toInt() and 0xff
+            if (methodCount == 0) {
+                output.write(byteArrayOf(0x05, 0xff.toByte()))
+                output.flush()
+                throw java.io.IOException("SOCKS5 greeting contained zero authentication methods")
+            }
+            val methods = readExact(input, methodCount)
             if (methods.none { it == 0x00.toByte() }) {
-                output.write(byteArrayOf(0x05, 0xff.toByte())); output.flush()
-                throw java.io.IOException("SOCKS client requires unsupported authentication")
+                output.write(byteArrayOf(0x05, 0xff.toByte()))
+                output.flush()
+                throw java.io.IOException("SOCKS5 client did not offer no-authentication")
             }
-            output.write(byteArrayOf(0x05, 0x00)); output.flush()
+            output.write(byteArrayOf(0x05, 0x00))
+            output.flush()
+
+            relayStage = "SOCKS request"
             val request = readExact(input, 4)
-            if (request[0] != 0x05.toByte() || request[1] != 0x01.toByte()) {
-                output.write(byteArrayOf(0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0)); output.flush()
-                throw java.io.IOException("Only SOCKS CONNECT is supported")
+            if (request[0] != 0x05.toByte() || request[2] != 0x00.toByte()) {
+                output.write(byteArrayOf(0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+                output.flush()
+                throw java.io.IOException("Malformed SOCKS5 request header")
             }
+
+            val command = request[1].toInt() and 0xff
+            if (command != 0x01) {
+                val commandName = when (command) {
+                    0x02 -> "BIND"
+                    0x03 -> "UDP_ASSOCIATE"
+                    else -> "UNKNOWN(0x${command.toString(16)})"
+                }
+                output.write(byteArrayOf(0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+                output.flush()
+                emitLog("WARN", "SOCKS5 $commandName request rejected: this SSH direct-tcpip relay currently supports TCP CONNECT only; DNS is configured over TCP")
+                return
+            }
+
             val host = when (request[3].toInt() and 0xff) {
                 0x01 -> InetAddress.getByAddress(readExact(input, 4)).hostAddress
                 0x03 -> {
                     val size = readExact(input, 1)[0].toInt() and 0xff
+                    if (size == 0) throw java.io.IOException("SOCKS5 domain address is empty")
                     String(readExact(input, size), Charsets.US_ASCII)
                 }
                 0x04 -> InetAddress.getByAddress(readExact(input, 16)).hostAddress
-                else -> throw java.io.IOException("Unsupported SOCKS address type")
+                else -> {
+                    output.write(byteArrayOf(0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+                    output.flush()
+                    throw java.io.IOException("Unsupported SOCKS5 address type ${request[3].toInt() and 0xff}")
+                }
             }
             val portBytes = readExact(input, 2)
             val port = ((portBytes[0].toInt() and 0xff) shl 8) or (portBytes[1].toInt() and 0xff)
-            if (!session.isConnected) throw java.io.IOException("SSH session is disconnected")
+            if (port == 0) throw java.io.IOException("SOCKS5 destination port is zero")
             requestedTarget = "$host:$port"
+
+            if (!session.isConnected) throw java.io.IOException("SSH session is disconnected")
             relayStage = "opening SSH direct-tcpip channel"
             channel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
             channel.setHost(host)
@@ -432,23 +479,38 @@ class DnsttVpnService : VpnService() {
             channel.setOrgIPAddress(client.inetAddress.hostAddress ?: "127.0.0.1")
             channel.setOrgPort(client.port)
             channel.connect(45000)
+
             emitLog("INFO", "SSH direct-tcpip channel opened to $requestedTarget")
             recordApplicationChannelSuccess(requestedTarget)
+            output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+            output.flush()
+
             relayStage = "SOCKS5 bidirectional relay"
-            output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0)); output.flush()
             client.soTimeout = 0
             val activeChannel = channel ?: throw java.io.IOException("SSH direct-tcpip channel was not created")
             val remoteInput = activeChannel.inputStream
             val remoteOutput = activeChannel.outputStream
-            val uplink = Thread {
-                try { client.getInputStream().copyTo(remoteOutput); remoteOutput.flush() } catch (_: Exception) {}
-                try { activeChannel.disconnect() } catch (_: Exception) {}
-            }
-            uplink.name = "EtuzaSocksUp"
+            val uplink = Thread({
+                try {
+                    input.copyTo(remoteOutput)
+                    remoteOutput.flush()
+                } catch (e: Exception) {
+                    if (!client.isClosed) emitLog("WARN", "SOCKS uplink ended for $requestedTarget: ${e.message}")
+                } finally {
+                    try { activeChannel.disconnect() } catch (_: Exception) {}
+                }
+            }, "EtuzaSocksUp")
+            uplink.isDaemon = true
             uplink.start()
-            try { remoteInput.copyTo(client.getOutputStream()); client.getOutputStream().flush() } catch (_: Exception) {}
-            try { channel.disconnect() } catch (_: Exception) {}
-            try { uplink.join(1000) } catch (_: Exception) {}
+
+            try {
+                remoteInput.copyTo(output)
+                output.flush()
+            } catch (e: Exception) {
+                if (!client.isClosed) emitLog("WARN", "SOCKS downlink ended for $requestedTarget: ${e.message}")
+            }
+            try { activeChannel.disconnect() } catch (_: Exception) {}
+            try { uplink.join(1000) } catch (_: InterruptedException) {}
         } catch (e: Exception) {
             if (e !is java.io.EOFException && !client.isClosed) {
                 emitLog("WARN", "SOCKS relay failed at '$relayStage' for $requestedTarget (${e.javaClass.simpleName}): ${e.message}")
@@ -553,10 +615,10 @@ class DnsttVpnService : VpnService() {
         // Rust receives a duplicated TUN fd. Android retains the original descriptor.
         val engineFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
         val cliArgs = "tun2proxy-bin --tun-fd $engineFd --close-fd-on-drop false " +
-            "--proxy socks5://$proxyHost:$proxyPort --dns virtual --dns-addr $dnsServer --verbosity info"
+            "--proxy socks5://$proxyHost:$proxyPort --dns over-tcp --dns-addr $dnsServer --verbosity info"
         val worker = Thread({
             try {
-                emitLog("INFO", "Starting Rust tun2proxy: TUN fd=$engineFd MTU=$mtu SOCKS5=127.0.0.1:$proxyPort DNS=virtual")
+                emitLog("INFO", "Starting Rust tun2proxy: TUN fd=$engineFd MTU=$mtu SOCKS5=127.0.0.1:$proxyPort DNS=over-tcp")
                 val result = Tun2proxy.run(cliArgs, mtu.toChar())
                 emitLog(if (result == 0) "INFO" else "ERROR", "Rust tun2proxy exited with code $result")
                 if (shouldRun.get() && result != 0) {
