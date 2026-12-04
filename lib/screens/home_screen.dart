@@ -34,6 +34,8 @@ class HomeScreen extends StatelessWidget {
     final server = vpn.connectedServer ?? servers.selected;
     final connected = vpn.status == VpnStatus.connected;
     final connecting = vpn.isConnecting || vpn.status == VpnStatus.disconnecting;
+    final downloadMbps = vpn.downloadSpeed;
+    final uploadMbps = vpn.uploadSpeed;
     final statusColor = connected ? const Color(0xFF26C289)
         : connecting ? const Color(0xFFEE9800) : const Color(0xFFFF5451);
     final statusText = connected ? 'CONNECTED'
@@ -242,14 +244,16 @@ class HomeScreen extends StatelessWidget {
                 Row(children: [
                   Expanded(child: _MetricCard(
                     icon: Icons.south_rounded, label: 'DOWNLOAD',
-                    value: connected ? '—' : '0.0', unit: 'Mbps',
-                    foot: 'Total: ${_data(stats.totalDownloadMb)}', accent: _cyan,
+                    value: connected ? (downloadMbps < 1 ? (downloadMbps * 1000).toStringAsFixed(0) : downloadMbps.toStringAsFixed(2)) : '0.0',
+                    unit: connected && downloadMbps < 1 ? 'Kbps' : 'Mbps',
+                    foot: 'Total: ${_data(vpn.totalDownloadMb)}', accent: _cyan,
                   )),
                   const SizedBox(width: 12),
                   Expanded(child: _MetricCard(
                     icon: Icons.north_rounded, label: 'UPLOAD',
-                    value: connected ? '—' : '0.0', unit: 'Mbps',
-                    foot: 'Total: ${_data(stats.totalUploadMb)}', accent: _blue,
+                    value: connected ? (uploadMbps < 1 ? (uploadMbps * 1000).toStringAsFixed(0) : uploadMbps.toStringAsFixed(2)) : '0.0',
+                    unit: connected && uploadMbps < 1 ? 'Kbps' : 'Mbps',
+                    foot: 'Total: ${_data(vpn.totalUploadMb)}', accent: _blue,
                   )),
                 ]),
                 const SizedBox(height: 16),
