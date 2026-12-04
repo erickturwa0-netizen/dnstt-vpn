@@ -2,114 +2,333 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/vpn_provider.dart';
 import '../providers/server_provider.dart';
-import '../services/notification_service.dart';
-import '../widgets/connect_button.dart';
-import '../widgets/stats_bar.dart';
-import '../widgets/server_card.dart';
+import '../providers/stats_provider.dart';
 
-class HomeScreen extends StatefulWidget {
+const _bg = Color(0xFF080B12);
+const _panel = Color(0xFF101827);
+const _panelHigh = Color(0xFF182235);
+const _blue = Color(0xFF168BFF);
+const _cyan = Color(0xFF00D5FF);
+const _muted = Color(0xFFA3ABBF);
+const _line = Color(0xFF293041);
+
+class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
-  @override
-  State<HomeScreen> createState() => _HomeScreenState();
-}
 
-class _HomeScreenState extends State<HomeScreen> {
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await NotificationService.requestPermission();
-    });
+  String _duration(Duration d) {
+    final h = d.inHours.toString().padLeft(2, '0');
+    final m = (d.inMinutes % 60).toString().padLeft(2, '0');
+    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
+    return '$h:$m:$s';
   }
+
+  String _data(double mb) => mb >= 1024
+      ? '${(mb / 1024).toStringAsFixed(2)} GB'
+      : '${mb.toStringAsFixed(1)} MB';
 
   @override
   Widget build(BuildContext context) {
     final vpn = context.watch<VpnProvider>();
     final servers = context.watch<ServerProvider>();
+    final stats = context.watch<StatsProvider>();
+    final server = vpn.connectedServer ?? servers.selected;
+    final connected = vpn.status == VpnStatus.connected;
+    final connecting = vpn.isConnecting || vpn.status == VpnStatus.disconnecting;
+    final statusColor = connected ? const Color(0xFF26C289)
+        : connecting ? const Color(0xFFEE9800) : const Color(0xFFFF5451);
+    final statusText = connected ? 'CONNECTED'
+        : connecting ? (vpn.status == VpnStatus.disconnecting ? 'DISCONNECTING' : 'CONNECTING')
+        : 'DISCONNECTED';
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('DNSTT VPN', style: TextStyle(fontWeight: FontWeight.w700)),
-        actions: [
-          IconButton(
-            tooltip: 'Update Servers',
-            icon: servers.loading
-                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.refresh),
-            onPressed: servers.loading ? null : () async {
-              final ok = await servers.updateServers();
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                  content: Text(ok ? 'Servers Updated - ${servers.lastUpdatedCount} server(s) found' : 'Failed to update servers, check internet'),
-                  backgroundColor: ok ? Colors.green : Colors.red,
-                ));
-              }
-            },
-          ),
-        ],
-      ),
+      backgroundColor: _bg,
       body: SafeArea(
-        child: Column(
-          children: [
-            StatsBar(
-              ip: vpn.currentIp,
-              download: vpn.downloadSpeed,
-              upload: vpn.uploadSpeed,
-              ping: vpn.ping,
-              duration: vpn.connectionTime,
-              connected: vpn.isConnected,
-            ),
-            if (vpn.lastError != null)
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: Text(vpn.lastError!, style: const TextStyle(color: Colors.redAccent)),
-              ),
-            Expanded(
-              child: Center(
-                child: ConnectButton(
-                  status: vpn.status,
-                  stage: vpn.stage,
-                  onTap: () async {
-                    if (vpn.isConnected || vpn.isConnecting) {
-                      await vpn.disconnect();
-                    } else {
-                      final s = servers.selected;
-                      if (s == null) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Select a server first')),
-                        );
-                        return;
-                      }
-                      await vpn.connect(s);
-                    }
-                  },
+        bottom: false,
+        child: CustomScrollView(
+          slivers: [
+            SliverToBoxAdapter(
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
+                decoration: const BoxDecoration(
+                  color: _bg,
+                  border: Border(bottom: BorderSide(color: Color(0x601E293B))),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 42, height: 42,
+                      decoration: BoxDecoration(
+                        color: _panel, borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: _blue.withOpacity(.55)),
+                        boxShadow: [BoxShadow(color: _blue.withOpacity(.15), blurRadius: 16)],
+                      ),
+                      child: const Icon(Icons.shield_outlined, color: _cyan, size: 25),
+                    ),
+                    const SizedBox(width: 11),
+                    const Expanded(child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('ETUZA TUNNEL PLUS', style: TextStyle(
+                          color: Colors.white, fontWeight: FontWeight.w800,
+                          fontSize: 14, letterSpacing: .2,
+                        )),
+                        SizedBox(height: 3),
+                        Text('SECURE VPN CONNECTION', style: TextStyle(
+                          color: _cyan, fontSize: 9, letterSpacing: 1.15,
+                          fontFamily: 'monospace',
+                        )),
+                      ],
+                    )),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: _panel, borderRadius: BorderRadius.circular(30),
+                        border: Border.all(color: _line),
+                      ),
+                      child: Row(children: [
+                        Icon(Icons.network_check, color: connected ? const Color(0xFF26C289) : _muted, size: 16),
+                        const SizedBox(width: 5),
+                        Text(connected && vpn.ping > 0 ? '${vpn.ping} ms' : 'NETWORK',
+                          style: const TextStyle(color: Colors.white70, fontSize: 10, fontFamily: 'monospace')),
+                      ]),
+                    ),
+                  ],
                 ),
               ),
             ),
-            if (vpn.stage.isNotEmpty && vpn.isConnecting)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(vpn.stage, style: const TextStyle(color: Colors.orangeAccent)),
-              ),
-            Expanded(
-              child: ListView.builder(
-                padding: const EdgeInsets.all(12),
-                itemCount: servers.servers.length,
-                itemBuilder: (_, i) {
-                  final s = servers.servers[i];
-                  return ServerCard(
-                    server: s,
-                    selected: servers.selected?.name == s.name,
-                    onTap: () {
-                      if (!vpn.isConnected && !vpn.isConnecting) servers.selectServer(s);
-                    },
-                  );
-                },
-              ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 110),
+              sliver: SliverList.list(children: [
+                Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: statusColor.withOpacity(.10),
+                      border: Border.all(color: statusColor.withOpacity(.45)),
+                      borderRadius: BorderRadius.circular(30),
+                    ),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Container(width: 7, height: 7, decoration: BoxDecoration(
+                        color: statusColor, shape: BoxShape.circle,
+                      )),
+                      const SizedBox(width: 8),
+                      Text(statusText, style: TextStyle(
+                        color: statusColor, fontSize: 10, letterSpacing: 1.3,
+                        fontWeight: FontWeight.w700, fontFamily: 'monospace',
+                      )),
+                    ]),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Center(
+                  child: SizedBox(
+                    width: 232, height: 232,
+                    child: Stack(alignment: Alignment.center, children: [
+                      Container(
+                        width: 224, height: 224,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: _line, width: 1.5),
+                        ),
+                      ),
+                      Container(
+                        width: 204, height: 204,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: _blue.withOpacity(.35), width: 2),
+                          boxShadow: connected ? [BoxShadow(color: _blue.withOpacity(.16), blurRadius: 28)] : null,
+                        ),
+                      ),
+                      Container(
+                        width: 150, height: 150,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _panel,
+                          border: Border.all(color: connected ? _blue : connecting ? const Color(0xFFEE9800) : _line, width: 2),
+                          boxShadow: connected ? [BoxShadow(color: _blue.withOpacity(.25), blurRadius: 30)] : null,
+                        ),
+                        child: Material(
+                          color: Colors.transparent,
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: connecting ? null : () async {
+                              if (connected) {
+                                await context.read<VpnProvider>().disconnect();
+                                return;
+                              }
+                              final selected = context.read<ServerProvider>().selected;
+                              if (selected == null) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Chagua server kwanza kwenye Servers.')),
+                                );
+                                return;
+                              }
+                              await context.read<VpnProvider>().connect(selected);
+                            },
+                            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                              Icon(
+                                connecting ? Icons.sync : connected ? Icons.power_settings_new : Icons.power_settings_new,
+                                size: 42,
+                                color: connected ? _cyan : connecting ? const Color(0xFFEE9800) : _muted,
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                connecting ? 'PLEASE WAIT' : connected ? 'DISCONNECT' : 'CONNECT',
+                                style: const TextStyle(color: Colors.white, fontSize: 12,
+                                  fontWeight: FontWeight.w800, letterSpacing: 1.1),
+                              ),
+                              const SizedBox(height: 5),
+                              Text(connected ? _duration(vpn.connectionTime) : connecting ? 'HANDSHAKE...' : 'ETUZA VPN',
+                                style: const TextStyle(color: _cyan, fontSize: 10, fontFamily: 'monospace')),
+                            ]),
+                          ),
+                        ),
+                      ),
+                      Positioned(top: 2, child: Container(width: 7, height: 7,
+                        decoration: const BoxDecoration(color: _cyan, shape: BoxShape.circle))),
+                      Positioned(right: 2, child: Container(width: 6, height: 6,
+                        decoration: const BoxDecoration(color: _blue, shape: BoxShape.circle))),
+                      Positioned(bottom: 2, child: Container(width: 7, height: 7,
+                        decoration: const BoxDecoration(color: _cyan, shape: BoxShape.circle))),
+                    ]),
+                  ),
+                ),
+                if (vpn.stage.isNotEmpty || vpn.lastError != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(color: _panel, borderRadius: BorderRadius.circular(12), border: Border.all(color: _line)),
+                    child: Row(children: [
+                      Icon(vpn.lastError != null ? Icons.error_outline : Icons.info_outline,
+                        color: vpn.lastError != null ? const Color(0xFFFF5451) : _cyan, size: 18),
+                      const SizedBox(width: 9),
+                      Expanded(child: Text(vpn.lastError ?? vpn.stage,
+                        style: TextStyle(color: vpn.lastError != null ? const Color(0xFFFF7777) : _muted, fontSize: 12))),
+                    ]),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                Row(children: [
+                  Expanded(child: _MetricCard(
+                    icon: Icons.south_rounded, label: 'DOWNLOAD',
+                    value: connected ? '—' : '0.0', unit: 'Mbps',
+                    foot: 'Total: ${_data(stats.totalDownloadMb)}', accent: _cyan,
+                  )),
+                  const SizedBox(width: 12),
+                  Expanded(child: _MetricCard(
+                    icon: Icons.north_rounded, label: 'UPLOAD',
+                    value: connected ? '—' : '0.0', unit: 'Mbps',
+                    foot: 'Total: ${_data(stats.totalUploadMb)}', accent: _blue,
+                  )),
+                ]),
+                const SizedBox(height: 16),
+                _InfoCard(
+                  icon: Icons.dns_outlined, eyebrow: 'CURRENT SERVER',
+                  title: server?.name ?? 'No server selected',
+                  subtitle: server == null ? 'Open Servers to choose a server' : server.domain,
+                  trailing: server?.country ?? '—',
+                  onTap: () => ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Tumia kichupo cha Servers kuchagua server.')),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                _InfoCard(
+                  icon: Icons.bolt, eyebrow: 'SELECTED PROTOCOL',
+                  title: server == null ? 'DNSTT + SSH' : '${server.type.toUpperCase()} + SSH',
+                  subtitle: 'DNS transport: ${server?.transport.toUpperCase() ?? 'UDP'}',
+                  trailing: 'TUN',
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(color: _panel.withOpacity(.7), borderRadius: BorderRadius.circular(13), border: Border.all(color: _line)),
+                  child: Row(children: [
+                    const Icon(Icons.verified_user_outlined, color: _cyan, size: 19),
+                    const SizedBox(width: 10),
+                    const Expanded(child: Text('VPN connection status is linked to the Android tunnel service.',
+                      style: TextStyle(color: _muted, fontSize: 11, height: 1.4))),
+                    Text(connected ? 'ACTIVE' : 'IDLE', style: TextStyle(
+                      color: statusColor, fontSize: 9, fontWeight: FontWeight.bold, letterSpacing: 1,
+                    )),
+                  ]),
+                ),
+                const SizedBox(height: 10),
+                if (servers.loading)
+                  const Center(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator(strokeWidth: 2))),
+                if (!servers.loading && servers.error != null)
+                  Text('Server update: ${servers.error}', style: const TextStyle(color: Colors.orangeAccent, fontSize: 11)),
+              ]),
             ),
           ],
         ),
       ),
     );
   }
+}
+
+class _MetricCard extends StatelessWidget {
+  final IconData icon;
+  final String label, value, unit, foot;
+  final Color accent;
+  const _MetricCard({required this.icon, required this.label, required this.value,
+    required this.unit, required this.foot, required this.accent});
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(color: _panel, borderRadius: BorderRadius.circular(14), border: Border.all(color: _line)),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Expanded(child: Text(label, style: const TextStyle(color: _muted, fontSize: 10, letterSpacing: .7))),
+        Icon(icon, size: 17, color: accent),
+      ]),
+      const SizedBox(height: 12),
+      Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
+        Text(value, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700, fontFamily: 'monospace')),
+        const SizedBox(width: 5),
+        Text(unit, style: const TextStyle(color: _muted, fontSize: 9)),
+      ]),
+      const SizedBox(height: 5),
+      Text(foot, style: const TextStyle(color: _muted, fontSize: 10)),
+    ]),
+  );
+}
+
+class _InfoCard extends StatelessWidget {
+  final IconData icon;
+  final String eyebrow, title, subtitle, trailing;
+  final VoidCallback? onTap;
+  const _InfoCard({required this.icon, required this.eyebrow, required this.title,
+    required this.subtitle, required this.trailing, this.onTap});
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: _panel,
+    borderRadius: BorderRadius.circular(14),
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), border: Border.all(color: _line)),
+        child: Row(children: [
+          Container(width: 42, height: 42, decoration: BoxDecoration(
+            color: _blue.withOpacity(.14), borderRadius: BorderRadius.circular(11),
+          ), child: Icon(icon, color: _cyan, size: 22)),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(eyebrow, style: const TextStyle(color: _muted, fontSize: 9, letterSpacing: .9)),
+            const SizedBox(height: 4),
+            Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 14)),
+            const SizedBox(height: 3),
+            Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: _muted, fontSize: 10)),
+          ])),
+          const SizedBox(width: 8),
+          Text(trailing, style: const TextStyle(color: _cyan, fontSize: 10, fontFamily: 'monospace')),
+        ]),
+      ),
+    ),
+  );
 }
