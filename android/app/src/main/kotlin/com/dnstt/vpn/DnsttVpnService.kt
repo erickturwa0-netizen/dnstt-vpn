@@ -380,7 +380,7 @@ class DnsttVpnService : VpnService() {
             channel.connect(20000)
             output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0)); output.flush()
             client.soTimeout = 0
-            val activeChannel = channel
+            val activeChannel = channel ?: throw java.io.IOException("SSH direct-tcpip channel was not created")
             val remoteInput = activeChannel.inputStream
             val remoteOutput = activeChannel.outputStream
             val uplink = Thread {
