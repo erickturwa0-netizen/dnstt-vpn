@@ -25,6 +25,8 @@ class VpnService {
     required String nameserver,
     required String sshUser,
     required String sshPass,
+    required String sshHost,
+    int sshPort = 22,
     String transport = 'udp',
   }) async {
     try {
@@ -40,6 +42,8 @@ class VpnService {
         'nameserver': nameserver,
         'ssh_user': sshUser,
         'ssh_pass': sshPass,
+        'ssh_host': sshHost,
+        'ssh_port': sshPort,
         'dnstt_local': '127.0.0.1:2222',
         'socks_local': '$listenAddress:$listenPort',
         'socks_listen_address': listenAddress,
