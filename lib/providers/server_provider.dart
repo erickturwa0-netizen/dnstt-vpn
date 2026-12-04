@@ -95,6 +95,13 @@ class ServerProvider extends ChangeNotifier {
                   item['ssh_pass'] as String? ??
                   item['sshPass'] as String? ??
                   '').trim();
+          final sshHost = (item['sshHost'] as String? ??
+                  item['ssh_host'] as String? ??
+                  item['sshServer'] as String? ??
+                  item['ssh_server'] as String? ??
+                  '').trim();
+          final sshPort = (item['sshPort'] as num?)?.toInt() ??
+              (item['ssh_port'] as num?)?.toInt() ?? 22;
           var ns = (item['resolver'] as String? ??
                   item['nameserver'] as String? ??
                   '8.8.8.8:53').trim();
@@ -110,7 +117,8 @@ class ServerProvider extends ChangeNotifier {
 
           if (!active) continue;
           if (name.isEmpty || domain.isEmpty || pubkey.isEmpty ||
-              sshUser.isEmpty || sshPass.isEmpty || !ns.endsWith(':53') ||
+              sshUser.isEmpty || sshPass.isEmpty || sshHost.isEmpty ||
+              sshPort < 1 || sshPort > 65535 || !ns.endsWith(':53') ||
               rawTransport != 'udp') {
             throw const FormatException('Invalid DNSTT server configuration');
           }
@@ -128,6 +136,8 @@ class ServerProvider extends ChangeNotifier {
             'isActive': true,
             'ssh_user': sshUser,
             'ssh_pass': sshPass,
+            'ssh_host': sshHost,
+            'ssh_port': sshPort,
           };
           parsed.add(Server.fromJson(normalized));
         }
@@ -211,15 +221,17 @@ class ServerProvider extends ChangeNotifier {
       final pubkey = item['pubkey'] as String? ?? '';
       final sshUser = item['ssh_user'] as String? ?? item['sshUser'] as String? ?? '';
       final sshPass = item['ssh_pass'] as String? ?? item['sshPass'] as String? ?? '';
+      final sshHost = item['ssh_host'] as String? ?? item['sshHost'] as String? ?? '';
+      final sshPort = (item['ssh_port'] as num?)?.toInt() ?? (item['sshPort'] as num?)?.toInt() ?? 22;
       var ns = item['nameserver'] as String? ?? '';
-      if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty) continue;
+      if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty || sshHost.isEmpty) continue;
       if (ns.isNotEmpty && !ns.contains(':')) ns = '$ns:53';
       if (DnsValidator.validate(ns) != null) continue;
       added.add(Server(
         name: name, domain: domain, pubkey: pubkey, nameserver: ns,
         transport: item['transport'] as String? ?? 'udp',
         country: item['country'] as String? ?? 'XX',
-        sshUser: sshUser, sshPass: sshPass, isCustom: true,
+        sshUser: sshUser, sshPass: sshPass, sshHost: sshHost, sshPort: sshPort, isCustom: true,
         id: '${DateTime.now().millisecondsSinceEpoch}_${added.length}',
       ));
     }
