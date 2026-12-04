@@ -37,6 +37,7 @@ class HomeScreen extends StatelessWidget {
     final statusColor = connected ? const Color(0xFF26C289)
         : connecting ? const Color(0xFFEE9800) : const Color(0xFFFF5451);
     final statusText = connected ? 'CONNECTED'
+        : vpn.status == VpnStatus.degraded ? 'DEGRADED'
         : connecting ? (vpn.status == VpnStatus.disconnecting ? 'DISCONNECTING' : 'CONNECTING')
         : 'DISCONNECTED';
 
