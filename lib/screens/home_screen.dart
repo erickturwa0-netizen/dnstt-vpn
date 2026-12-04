@@ -68,10 +68,7 @@ class HomeScreen extends StatelessWidget {
                     const Expanded(child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('ETUZA TUNNEL PLUS', style: TextStyle(
-                          color: Colors.white, fontWeight: FontWeight.w800,
-                          fontSize: 14, letterSpacing: .2,
-                        )),
+                        const _MovingBrandText(),
                         SizedBox(height: 3),
                         Text('SECURE VPN CONNECTION', style: TextStyle(
                           color: _cyan, fontSize: 9, letterSpacing: 1.15,
@@ -208,6 +205,40 @@ class HomeScreen extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(height: 20),
+                if (vpn.logs.isNotEmpty) ...[
+                  Container(
+                    padding: const EdgeInsets.all(13),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF101820),
+                      borderRadius: BorderRadius.circular(13),
+                      border: Border.all(color: vpn.lastError != null
+                          ? const Color(0xFF8F3939) : _line),
+                    ),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Row(children: [
+                        const Icon(Icons.terminal, color: Color(0xFF56D6A5), size: 18),
+                        const SizedBox(width: 8),
+                        const Expanded(child: Text('VPN CONNECTION LOGS',
+                          style: TextStyle(color: Colors.white, fontSize: 11,
+                            fontWeight: FontWeight.w800, letterSpacing: .5))),
+                        Text(vpn.lastError != null ? 'FAILED' : statusText,
+                          style: TextStyle(color: statusColor, fontSize: 10,
+                            fontWeight: FontWeight.bold)),
+                      ]),
+                      const SizedBox(height: 8),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 175),
+                        child: SingleChildScrollView(
+                          reverse: true,
+                          child: SelectableText(vpn.logs.join('\\n'),
+                            style: const TextStyle(color: Color(0xFFB8C3D1),
+                              fontSize: 10, height: 1.4, fontFamily: 'monospace')),
+                        ),
+                      ),
+                    ]),
+                  ),
+                  const SizedBox(height: 18),
+                ],
                 Row(children: [
                   Expanded(child: _MetricCard(
                     icon: Icons.south_rounded, label: 'DOWNLOAD',
@@ -330,5 +361,41 @@ class _InfoCard extends StatelessWidget {
         ]),
       ),
     ),
+  );
+}
+
+class _MovingBrandText extends StatefulWidget {
+  const _MovingBrandText();
+
+  @override
+  State<_MovingBrandText> createState() => _MovingBrandTextState();
+}
+
+class _MovingBrandTextState extends State<_MovingBrandText>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2200),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _controller,
+    builder: (context, child) => Transform.translate(
+      offset: Offset((_controller.value - .5) * 9, 0),
+      child: child,
+    ),
+    child: const Text('ETUZA TUNNEL PLUS', style: TextStyle(
+      color: Colors.white,
+      fontWeight: FontWeight.w800,
+      fontSize: 14,
+      letterSpacing: .7,
+    )),
   );
 }
