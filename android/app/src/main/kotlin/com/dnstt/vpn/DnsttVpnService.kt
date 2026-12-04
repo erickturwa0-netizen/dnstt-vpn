@@ -100,6 +100,9 @@ class DnsttVpnService : VpnService() {
     // Semaphore to limit concurrent SOCKS5 handshakes through the tunnel
     // DNS tunnels have very limited bandwidth - too many concurrent handshakes will stall the tunnel
     private val handshakeSemaphore = Semaphore(3)
+    private val uploadBytes = java.util.concurrent.atomic.AtomicLong(0)
+    private val downloadBytes = java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile private var trafficStatsThread: Thread? = null
 
     // Go-based dnstt client from gomobile library
     private var dnsttClient: mobile.DnsttClient? = null
@@ -424,6 +427,8 @@ class DnsttVpnService : VpnService() {
         if (isRunning.get()) return
         var stage = "DNSTT"
         try {
+            uploadBytes.set(0)
+            downloadBytes.set(0)
             emitLog("INFO", "VPN connection sequence started")
             createNotificationChannel()
             acquireWakeLock()
@@ -475,6 +480,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "HTTPS test passed: DNSTT -> SSH -> SOCKS5")
             emitState("tunnel_started")
             runningThread = Thread { runVpnLoop() }.apply { name = "EtuzaTunPacketLoop"; start() }
+            startTrafficStats()
             emitLog("INFO", "TUN packet forwarding loop started")
         } catch (e: Exception) {
             emitLog("ERROR", "$stage stage failed: ${e.message}")
@@ -589,7 +595,9 @@ class DnsttVpnService : VpnService() {
                             destIp = dstIp,
                             destPort = dstPort,
                             vpnOutput = vpnOutput,
-                            socks5Client = socks5Client
+                            socks5Client = socks5Client,
+                            onUploadBytes = { count -> uploadBytes.addAndGet(count) },
+                            onDownloadBytes = { count -> downloadBytes.addAndGet(count) }
                         )
 
                         if (tcpConnection.handleSyn(clientSeqNum)) {
@@ -699,8 +707,34 @@ class DnsttVpnService : VpnService() {
         }.start()
     }
 
+    private fun startTrafficStats() {
+        trafficStatsThread?.interrupt()
+        trafficStatsThread = Thread {
+            var previousUpload = 0L
+            var previousDownload = 0L
+            while (shouldRun.get()) {
+                try {
+                    Thread.sleep(1000)
+                    val currentUpload = uploadBytes.get()
+                    val currentDownload = downloadBytes.get()
+                    val upDelta = (currentUpload - previousUpload).coerceAtLeast(0)
+                    val downDelta = (currentDownload - previousDownload).coerceAtLeast(0)
+                    previousUpload = currentUpload
+                    previousDownload = currentDownload
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        MainActivity.eventSink?.success("traffic|$upDelta|$downDelta|$currentUpload|$currentDownload")
+                    }
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }.apply { name = "EtuzaTrafficStats"; start() }
+    }
+
     private fun disconnect() {
         shouldRun.set(false)
+        trafficStatsThread?.interrupt()
+        trafficStatsThread = null
         emitLog("INFO", "Stopping TUN, SSH and DNSTT components")
         runningThread?.interrupt()
         runningThread = null
