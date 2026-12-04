@@ -30,7 +30,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import com.jcraft.jsch.ChannelDirectTCPIP
 import mobile.Mobile
-import etuzatun.Tun2SocksEngine
+import com.github.shadowsocks.bg.Tun2proxy
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.UserInfo
 import com.jcraft.jsch.UIKeyboardInteractive
@@ -64,7 +64,7 @@ class DnsttVpnService : VpnService() {
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
-    private var tun2socksEngine: Tun2SocksEngine? = null
+    @Volatile private var tun2proxyThread: Thread? = null
     private var proxyHost: String = "127.0.0.1"
     private var proxyPort: Int = 1080
     private var dnsttPort: Int = 2222
@@ -491,13 +491,6 @@ class DnsttVpnService : VpnService() {
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dnsServer).setMtu(mtu).setBlocking(true)
-            // Keep the configured resolver reachable outside TUN for DNS bootstrap.
-            // TCP application traffic is still carried by the gVisor -> SOCKS5 -> SSH path.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val resolverIp = InetAddress.getByName(dnsServer).hostAddress
-                builder.excludeRoute(IpPrefix(InetAddress.getByName(resolverIp), 32))
-                emitLog("WARN", "DNS resolver $resolverIp is excluded from TUN; DNS queries use the underlying network")
-            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
             vpnInterface = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
             emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$mtu; app sockets excluded")
@@ -544,9 +537,8 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "TUN packet engine started immediately after SSH/SOCKS5; internet verification is running in background")
             emitState("tunnel_degraded")
             startBackgroundTunnelVerification()
-            emitLog("INFO", "gVisor TUN-to-SOCKS5 engine started; TCP forwarding uses a maintained TCP/IP stack")
-            emitLog("WARN", "UDP application traffic still requires SOCKS5 UDP ASSOCIATE; the current SSH relay supports TCP CONNECT only")
-            emitLog("WARN", "Live speed counters are temporarily unavailable with the gVisor engine")
+            emitLog("INFO", "Rust tun2proxy TUN-to-SOCKS5 engine requested; TCP/IP packet handling is in the Rust native library")
+            emitLog("WARN", "The current SSH SOCKS5 relay supports CONNECT only; general UDP app traffic still needs a UDP-capable SSH-side relay")
         } catch (e: Exception) {
             emitLog("ERROR", "$stage stage failed: ${e.message}")
             emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
@@ -556,31 +548,53 @@ class DnsttVpnService : VpnService() {
 
     private fun startTun2Socks() {
         val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
-        // The Go engine owns and closes this duplicated descriptor; Android keeps
-        // the original ParcelFileDescriptor for the lifetime of the VPN service.
+        // Rust receives a duplicated TUN fd. Android retains the original descriptor.
         val engineFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
-        val engine = Tun2SocksEngine()
-        try {
-            engine.start(engineFd.toLong(), "socks5://$proxyHost:$proxyPort", mtu.toLong())
-            tun2socksEngine = engine
-            emitLog("INFO", "gVisor tun2socks started on duplicated TUN fd; SOCKS5=127.0.0.1:$proxyPort")
-        } catch (e: Exception) {
-            emitLog("ERROR", "gVisor tun2socks failed to start: ${e.message}")
-            throw e
+        val cliArgs = "--tun-fd $engineFd --close-fd-on-drop false " +
+            "--proxy socks5://$proxyHost:$proxyPort --dns virtual --dns-addr $dnsServer --verbosity info"
+        val worker = Thread({
+            try {
+                emitLog("INFO", "Starting Rust tun2proxy: TUN fd=$engineFd MTU=$mtu SOCKS5=127.0.0.1:$proxyPort DNS=virtual")
+                val result = Tun2proxy.run(cliArgs, mtu.toChar())
+                emitLog(if (result == 0) "INFO" else "ERROR", "Rust tun2proxy exited with code $result")
+                if (shouldRun.get() && result != 0) {
+                    emitState("tunnel_failed")
+                    disconnect()
+                }
+            } catch (t: Throwable) {
+                emitLog("ERROR", "Rust tun2proxy native start failed: ${t.javaClass.simpleName}: ${t.message}")
+                if (shouldRun.get()) {
+                    emitState("tunnel_failed")
+                    disconnect()
+                }
+            } finally {
+                try { ParcelFileDescriptor.adoptFd(engineFd).close() }
+                catch (e: Exception) { emitLog("WARN", "TUN duplicate fd close failed: ${e.message}") }
+            }
+        }, "EtuzaRustTun2proxy")
+        worker.isDaemon = true
+        tun2proxyThread = worker
+        worker.start()
+        Thread.sleep(300)
+        if (!worker.isAlive) {
+            tun2proxyThread = null
+            throw IllegalStateException("Rust tun2proxy exited during startup; check native logs")
         }
+        emitLog("INFO", "Rust tun2proxy worker is running on duplicated TUN fd")
     }
 
     private fun stopTun2Socks() {
-        val engine = tun2socksEngine ?: return
-        tun2socksEngine = null
+        val worker = tun2proxyThread
+        tun2proxyThread = null
+        if (worker == null) return
         try {
-            engine.stop()
-            emitLog("INFO", "gVisor tun2socks stopped")
-        } catch (e: Exception) {
-            emitLog("WARN", "gVisor tun2socks stop error: ${e.message}")
+            val result = Tun2proxy.stop()
+            emitLog("INFO", "Rust tun2proxy stop requested (code=$result)")
+            if (worker !== Thread.currentThread()) worker.join(2000)
+        } catch (t: Throwable) {
+            emitLog("WARN", "Rust tun2proxy stop error: ${t.message}")
         }
     }
-
     private fun runVpnLoop() {
         val vpnFd = vpnInterface?.fileDescriptor ?: return
         val inputStream = FileInputStream(vpnFd)
