@@ -66,6 +66,8 @@ class DnsttVpnService : VpnService() {
     private var sshPort: Int = 22
     private var sshUsername: String = ""
     private var sshPassword: String = ""
+    private var socksUsername: String? = null
+    private var socksPassword: String? = null
     private var mtu: Int = 1280
     private var transportType: String = "udp"
     private var congestionControl: String = "dcubic"
@@ -146,7 +148,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "Starting Go DNSTT client: resolver=$dnsServer domain=$tunnelDomain local=127.0.0.1:$dnsttPort")
             dnsttClient = Mobile.newClient(dnsServer, tunnelDomain, publicKey, "127.0.0.1:$dnsttPort")
             dnsttClient?.start()
-            if (dnsttClient?.isRunning != true) throw IllegalStateException("Go DNSTT client did not enter running state")
+            if (dnsttClient?.isRunning() != true) throw IllegalStateException("Go DNSTT client did not enter running state")
             if (!verifySocks5Listening(dnsttPort)) throw IllegalStateException("DNSTT SOCKS5 listener did not open")
             emitLog("INFO", "DNSTT client and local SOCKS5 listener are ready")
             emitState("dnstt_started")
@@ -351,7 +353,7 @@ class DnsttVpnService : VpnService() {
             runningThread = Thread { runVpnLoop() }.apply { name = "EtuzaTunPacketLoop"; start() }
             emitLog("INFO", "TUN packet forwarding loop started")
         } catch (e: Exception) {
-            emitLog("ERROR", "$stage stage failed: ${e.message}
+            emitLog("ERROR", "$stage stage failed: ${e.message}")
             emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
             disconnect()
         }
