@@ -40,3 +40,31 @@ Do not label the VPN as fully internet-connected solely because TUN, DNSTT, SSH,
 6. Verify disconnect/reconnect, descriptor cleanup, and resolver behavior on mobile networks.
 
 A successful CI build is not proof of real-world VPN traffic. Do not publish a release as fully working until the device checks above pass.
+
+
+## Planned Go removal — native Rust DNSTT client
+
+The Go-based DNSTT client dependency is currently the gomobile AAR
+(`android/app/libs/dnstt.aar`) and Kotlin calls it through
+`mobile.Mobile.newClient(...)`. The TUN engine is a separate component and
+must remain Rust `tun2proxy`.
+
+Candidate replacement selected for protocol-port work:
+- Upstream: https://github.com/RostamVPN/nooshdaroo
+- License: MIT (retain its LICENSE and attribution when vendoring).
+- Its client implements the DNSTT DNS carrier, KCP, Noise_NK and smux v2
+  protocol stack and documents wire compatibility with the Go dnstt-server.
+- Its default public interface is SOCKS5, which is not the ETUZA requirement.
+  ETUZA must expose a raw local TCP forward at `127.0.0.1:2222` so JSch can
+  authenticate to the configured SSH endpoint without a SOCKS handshake.
+- The Rust adapter must therefore open one smux stream per accepted local TCP
+  connection and bridge bytes transparently to the DNSTT server's configured
+  SSH TCP destination.
+- Android DNS UDP sockets must be passed through `VpnService.protect(fd)` to
+  avoid routing the tunnel's own carrier back into its TUN.
+- Remove the gomobile AAR dependency and `libgojni.so` packaging only after
+  the Rust adapter has passed protocol interoperability and Android device
+  tests. Do not silently fall back to Go.
+
+This section records the intended migration; it is not evidence that the Rust
+client has been integrated or tested yet.
