@@ -108,7 +108,7 @@ class VpnProvider extends ChangeNotifier {
           NotificationService.showConnectedSuccess(name);
           break;
         case 'ssh_failed':
-          _lastError = 'SSH authentication failed. Verify the username, password and SSH server access.';
+          _lastError = 'SSH connection through DNSTT failed. Check the DNSTT-to-SSH route and server access; see Logs for the exact cause.';
           _status = VpnStatus.disconnected;
           _stage = '';
           NotificationService.showError('SSH Failed');
