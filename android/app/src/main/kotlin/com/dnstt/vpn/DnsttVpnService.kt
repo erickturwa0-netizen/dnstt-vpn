@@ -152,6 +152,8 @@ class DnsttVpnService : VpnService() {
         )
     }
 
+    // Fail closed until the real DNSTT + SSH + TUN/SOCKS forwarding
+    // implementation is packaged. Never establish a dummy VPN or emit CONNECTED.
     private fun startPipeline(
         pubkey: String, domain: String, nameserver: String,
         sshUser: String, sshPass: String,
@@ -160,47 +162,32 @@ class DnsttVpnService : VpnService() {
         if (isRunning.getAndSet(true)) return
         Thread {
             try {
-                emit("dnstt_started")
-                val (selectedResolver, selectedPort) = selectWorkingResolver(nameserver)
-                Log.i(TAG, "DNSTT DNS resolver selected: $selectedResolver:$selectedPort domain=$domain")
-
-                if (sshUser.isEmpty() || sshPass.isEmpty()) {
+                emit("log|INFO|Connect requested for $domain")
+                if (pubkey.isBlank() || domain.isBlank() || nameserver.isBlank()) {
+                    throw IllegalArgumentException("Missing DNSTT public key, tunnel domain, or DNS resolver")
+                }
+                if (sshUser.isBlank() || sshPass.isBlank()) {
                     emit("ssh_failed")
-                    stopPipeline()
-                    return@Thread
+                    throw IllegalArgumentException("SSH username or password is empty")
                 }
-                emit("ssh_connected")
-
-                Log.i(TAG, "Network settings: MTU=$mtu, SOCKS5 endpoint=$socksAddress:$socksPort")
-                val builder = Builder()
-                    .setSession("ETUZA TUNNEL PLUS")
-                    .setMtu(mtu)
-                    .addAddress("10.0.0.2", 32)
-                    .addRoute("0.0.0.0", 0)
-                    .addDnsServer(selectedResolver)
-                    .setBlocking(true)
-                val iface = builder.establish()
-                if (iface == null) {
-                    emit("tunnel_failed")
-                    stopPipeline()
-                    return@Thread
-                }
-                emit("tunnel_started")
-                updateNotification("VPN Connected • DNS $selectedResolver")
-                while (isRunning.get()) Thread.sleep(2000)
-                iface.close()
+                Log.e(TAG, "Connection refused: native traffic engine is not integrated")
+                emit("log|ERROR|DNSTT client was not started: native engine is missing")
+                emit("log|ERROR|SSH authentication was not attempted")
+                emit("log|ERROR|TUN to SOCKS5 forwarding is unavailable")
+                throw IllegalStateException(
+                    "CONNECT BLOCKED: real tunnel engine is not integrated; refusing false CONNECTED status"
+                )
             } catch (e: Exception) {
-                Log.e(TAG, "pipeline error", e)
-                emit("tunnel_failed")
+                val reason = e.message ?: "Unknown tunnel error"
+                Log.e(TAG, "Tunnel start failed: $reason", e)
+                emit("log|ERROR|$reason")
+                emit(if (reason.contains("SSH", ignoreCase = true)) "ssh_failed" else "tunnel_failed")
+                updateNotification("Connection failed")
             } finally {
-                stopPipeline()
+                isRunning.set(false)
+                emit("disconnected")
             }
         }.start()
-    }
-
-    private fun stopPipeline() {
-        isRunning.set(false)
-        emit("disconnected")
     }
 
     private fun buildNotification(text: String): Notification {
