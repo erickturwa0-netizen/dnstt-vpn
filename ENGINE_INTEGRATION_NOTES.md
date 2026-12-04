@@ -88,3 +88,18 @@ Therefore a distinct public SSH host field is not necessarily required if ETUZA'
 ETUZA's normal DNSTT profile must default to DNS over UDP (`udp`). The Flutter server model now reads the website's `dnsTransport` field first (falling back to legacy `transport`, then `udp`), preserves it in profile serialization/copy operations, and the VPN provider passes the selected value into the Android MethodChannel start arguments. The Android bridge already defaults a missing transport extra to `udp`.
 
 Important: passing a transport label through the UI/bridge does not by itself make the native client support TCP, DoT, or DoH. The pinned Go DNSTT client uses DNS UDP sockets; alternate DNS transports must not be advertised as working until a compatible resolver/transport adapter is implemented and tested. Keep UDP as the active default for DNSTT and verify that the native Go socket uses UDP and is protected with `VpnService.protect(fd)`.
+
+
+## Smart DNS across all profiles (requested)
+
+Product requirement: provide a global Smart DNS mode that applies to every server profile, not a per-profile-only toggle. Smart mode should:
+- Default to enabled, with a Manual DNS override available to the user.
+- Probe a maintained list of approved public DNS resolvers and select a reachable, responsive resolver; do not assume a resolver is healthy based only on a successful ping.
+- Re-check resolver health when the network changes and when DNS queries fail, then fail over to another healthy resolver with bounded retries and backoff.
+- Keep the selected resolver and its supported transport visible in the profile/status UI; preserve a user-pinned resolver in Manual mode.
+- Use DNS-over-UDP as the default transport for DNSTT. Do not silently label TCP, DoT, or DoH as supported until the native engine has a tested adapter for each.
+- Avoid hard-coding one global resolver into every server profile. The global Smart DNS policy should choose a resolver at connection time and pass the resolved address/port and transport into the native engine.
+- Ensure the DNS socket is protected with Android VpnService.protect(fd) to prevent recursive routing through the VPN TUN.
+- Test resolver selection, failover, captive/blocked DNS networks, IPv4/IPv6 behavior, and real DNS lookups over both DNSTT and Slipstream before release.
+
+This section records the requested behavior only; Smart DNS selection/failover is not yet implemented in the APK.
