@@ -93,7 +93,7 @@ jobs:
                   raise SystemExit(f"Could not find repositories block in {filename}")
               for mirror in mirrors:
                   if mirror not in content:
-                      content = content.replace(anchor, anchor + "\\n        " + mirror, 1)
+                      content = content.replace(anchor, anchor + chr(10) + "        " + mirror, 1)
               path.write_text(content)
           PY
 
