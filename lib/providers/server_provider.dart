@@ -75,9 +75,15 @@ class ServerProvider extends ChangeNotifier {
 
         final parsed = <Server>[];
         for (final item in serverRows) {
-          if (item is! Map<String, dynamic>) {
-            throw const FormatException('Invalid server entry');
-          }
+          if (item is! Map<String, dynamic>) continue;
+
+          // This Android engine currently supports DNSTT + SSH only.
+          // Ignore VLESS profiles rather than letting one unsupported profile
+          // invalidate every usable DNSTT server in the feed.
+          final profileProtocol = (item['protocol'] as String? ??
+                  item['type'] as String? ??
+                  'DNSTT').toUpperCase();
+          if (profileProtocol != 'DNSTT') continue;
 
           final name = (item['name'] as String? ?? '').trim();
           final domain = (item['dnsQuery'] as String? ??
@@ -102,6 +108,7 @@ class ServerProvider extends ChangeNotifier {
                   item['ssh_host'] as String? ??
                   item['sshServer'] as String? ??
                   item['ssh_server'] as String? ??
+                  item['host'] as String? ??
                   '').trim();
           final sshPort = (item['sshPort'] as num?)?.toInt() ??
               (item['ssh_port'] as num?)?.toInt() ?? 22;
@@ -118,22 +125,25 @@ class ServerProvider extends ChangeNotifier {
               item['active'] as bool? ??
               true;
 
-          if (!active) continue;
+          if (!active || rawTransport != 'udp') continue;
           if (name.isEmpty || domain.isEmpty || pubkey.isEmpty ||
               sshUser.isEmpty || sshPass.isEmpty || sshHost.isEmpty ||
-              sshPort < 1 || sshPort > 65535 || !ns.endsWith(':53') ||
-              rawTransport != 'udp') {
-            throw const FormatException('Invalid DNSTT server configuration');
+              sshPort < 1 || sshPort > 65535 || !ns.endsWith(':53')) {
+            debugPrint('ETUZA: skipped invalid DNSTT profile "$name"');
+            continue;
           }
 
           final normalized = <String, dynamic>{
+            'id': item['id'],
             'name': name,
-            'type': (item['protocol'] as String? ??
-                item['type'] as String? ?? 'dnstt').toLowerCase(),
+            'type': 'dnstt',
             'domain': domain,
             'pubkey': pubkey,
             'nameserver': ns,
             'transport': 'udp',
+            'dnsQuerySize': item['dnsQuerySize'] as num? ?? 100,
+            'authoritativeMode': item['authoritativeMode'] as bool? ?? true,
+            'autoTune': item['autoTune'] as bool? ?? true,
             'country': item['countryCode'] as String? ??
                 item['country'] as String? ?? 'XX',
             'isActive': true,
@@ -145,11 +155,17 @@ class ServerProvider extends ChangeNotifier {
           };
           parsed.add(Server.fromJson(normalized));
         }
+        if (parsed.isEmpty && serverRows.isNotEmpty) {
+          throw const FormatException('No compatible active DNSTT + SSH profiles were found in ETUZA Server Manager');
+        }
         _remoteServers = parsed;
         _lastUpdatedCount = parsed.length;
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('servers_json', jsonEncode(parsed.map((s) => s.toJson()).toList()));
-        if (_selected == null && servers.isNotEmpty) _selected = servers.first;
+        if (_selected == null || (_selected!.isCustom == false &&
+            !parsed.any((s) => s.id == _selected!.id))) {
+          _selected = servers.isNotEmpty ? servers.first : null;
+        }
         _error = null;
         _loading = false;
         notifyListeners();
@@ -230,7 +246,7 @@ class ServerProvider extends ChangeNotifier {
       final sshPort = (item['ssh_port'] as num?)?.toInt() ?? (item['sshPort'] as num?)?.toInt() ?? 22;
       var ns = item['nameserver'] as String? ?? '';
       if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty || sshHost.isEmpty) continue;
-      if (ns.isNotEmpty && !ns.contains(':')) ns = '$ns:53';
+      if (ns.isNotEmpty && !ns.contains(':')) ns = '${ns}:53';
       if (DnsValidator.validate(ns) != null) continue;
       added.add(Server(
         name: name, domain: domain, pubkey: pubkey, nameserver: ns,
