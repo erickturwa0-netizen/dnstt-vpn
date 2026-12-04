@@ -76,6 +76,55 @@ jobs:
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "flutter.sdk=$FLUTTER_ROOT" >> android/local.properties
 
+      - name: Fetch pinned upstream Go DNSTT Android library
+        run: |
+          set -e
+          mkdir -p android/app/libs
+          curl --fail --location --retry 3 \
+            https://raw.githubusercontent.com/dnstt-xyz/dnstt_xyz_app/8155cde0353433646aceacca1414913fc9a304a7/android/app/libs/dnstt.aar \
+            -o android/app/libs/dnstt.aar
+          test -s android/app/libs/dnstt.aar
+          unzip -l android/app/libs/dnstt.aar | tee dnstt-aar-contents.txt
+          grep -q 'jni/armeabi-v7a/' dnstt-aar-contents.txt
+          grep -q 'jni/arm64-v8a/' dnstt-aar-contents.txt
+
+      - name: Set up Rust for Rust tun2proxy
+        uses: dtolnay/rust-toolchain@1.90.0
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Build Rust tun2proxy Android libraries (ARMv7 + ARM64)
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -perm -u+x 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          test -x "$SDKMANAGER" || { echo "Android sdkmanager not found under $ANDROID_HOME"; exit 1; }
+          "$SDKMANAGER" --install "ndk;27.2.12479018"
+          NDK_BIN="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -d "$NDK_BIN"
+          git clone --depth 1 --branch v0.8.7 https://github.com/tun2proxy/tun2proxy.git "$RUNNER_TEMP/tun2proxy"
+          cd "$RUNNER_TEMP/tun2proxy"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi24-clang"
+          export CC_armv7_linux_androideabi="$NDK_BIN/armv7a-linux-androideabi24-clang"
+          export AR_armv7_linux_androideabi="$NDK_BIN/llvm-ar"
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+          cargo build --lib --release --no-default-features --features udpgw --target aarch64-linux-android
+          cargo build --lib --release --no-default-features --features udpgw --target armv7-linux-androideabi
+          mkdir -p "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/armeabi-v7a"
+          cp target/aarch64-linux-android/release/libtun2proxy.so "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/"
+          cp target/armv7-linux-androideabi/release/libtun2proxy.so "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/armeabi-v7a/"
+          test -s "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libtun2proxy.so"
+          test -s "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/armeabi-v7a/libtun2proxy.so"
+          file "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/"*/libtun2proxy.so
+          readelf -h "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libtun2proxy.so" | grep -E "Class:|Machine:"
+          readelf -h "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/armeabi-v7a/libtun2proxy.so" | grep -E "Class:|Machine:"
       - name: Configure Maven Central mirror
         run: |
           python3 - <<'PY'
