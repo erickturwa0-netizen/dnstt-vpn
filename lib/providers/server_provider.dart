@@ -95,6 +95,9 @@ class ServerProvider extends ChangeNotifier {
                   item['ssh_pass'] as String? ??
                   item['sshPass'] as String? ??
                   '').trim();
+          final sshAuthMode = (item['sshAuthMode'] as String? ??
+                  item['ssh_auth_mode'] as String? ??
+                  'password').toLowerCase();
           final sshHost = (item['sshHost'] as String? ??
                   item['ssh_host'] as String? ??
                   item['sshServer'] as String? ??
@@ -136,6 +139,7 @@ class ServerProvider extends ChangeNotifier {
             'isActive': true,
             'ssh_user': sshUser,
             'ssh_pass': sshPass,
+            'ssh_auth_mode': sshAuthMode,
             'ssh_host': sshHost,
             'ssh_port': sshPort,
           };
@@ -221,6 +225,7 @@ class ServerProvider extends ChangeNotifier {
       final pubkey = item['pubkey'] as String? ?? '';
       final sshUser = item['ssh_user'] as String? ?? item['sshUser'] as String? ?? '';
       final sshPass = item['ssh_pass'] as String? ?? item['sshPass'] as String? ?? '';
+      final sshAuthMode = (item['ssh_auth_mode'] as String? ?? item['sshAuthMode'] as String? ?? 'password').toLowerCase();
       final sshHost = item['ssh_host'] as String? ?? item['sshHost'] as String? ?? '';
       final sshPort = (item['ssh_port'] as num?)?.toInt() ?? (item['sshPort'] as num?)?.toInt() ?? 22;
       var ns = item['nameserver'] as String? ?? '';
@@ -231,7 +236,8 @@ class ServerProvider extends ChangeNotifier {
         name: name, domain: domain, pubkey: pubkey, nameserver: ns,
         transport: item['transport'] as String? ?? 'udp',
         country: item['country'] as String? ?? 'XX',
-        sshUser: sshUser, sshPass: sshPass, sshHost: sshHost, sshPort: sshPort, isCustom: true,
+        sshUser: sshUser, sshPass: sshPass, sshAuthMode: sshAuthMode,
+        sshHost: sshHost, sshPort: sshPort, isCustom: true,
         id: '${DateTime.now().millisecondsSinceEpoch}_${added.length}',
       ));
     }
