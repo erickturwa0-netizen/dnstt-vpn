@@ -114,6 +114,7 @@ jobs:
           gomobile init
           mkdir -p android/app/libs
           cd android/tun2socks-mobile
+          go get -tool golang.org/x/mobile/cmd/gobind@latest
           go mod download
           gomobile bind -v -target=android -androidapi=24 -o ../app/libs/etuzatun.aar .
           test -s ../app/libs/etuzatun.aar
