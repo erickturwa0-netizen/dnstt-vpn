@@ -156,7 +156,7 @@ class DnsttVpnService : VpnService() {
             emitLog("ERROR", "DNSTT domain/public key is missing")
             return false
         }
-        val candidates = listOf(dnsServer, "169.255.187.58").distinct()
+        val candidates = listOf(dnsServer).distinct()
         var lastError: Exception? = null
         for ((index, resolver) in candidates.withIndex()) {
             try {
@@ -179,7 +179,7 @@ class DnsttVpnService : VpnService() {
                 stopDnsttClient()
             }
         }
-        emitLog("ERROR", "All DNSTT resolvers failed: " + (lastError?.message ?: "unknown error"))
+        emitLog("ERROR", "DNSTT resolver $dnsServer:53 failed: " + (lastError?.message ?: "unknown error"))
         return false
     }
 
