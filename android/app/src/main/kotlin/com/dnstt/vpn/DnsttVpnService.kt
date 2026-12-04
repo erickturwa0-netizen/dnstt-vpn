@@ -836,13 +836,15 @@ class DnsttVpnService : VpnService() {
             if (transportType != "udp" && transportType != "dnstt") {
                 throw IllegalArgumentException("This integrated engine currently supports DNSTT over UDP only; selected transport=$transportType")
             }
+            // Start the outer DNS/UDP transport before establishing TUN so the
+            // selected primary/fallback resolver is applied to Android's VPN DNS config.
+            if (!startDnsttClient()) throw IllegalStateException("DNSTT startup failed")
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dnsServer).setMtu(mtu).setBlocking(true)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
             vpnInterface = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
-            emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$mtu; app sockets excluded")
-            if (!startDnsttClient()) throw IllegalStateException("DNSTT startup failed")
+            emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$mtu DNS=$dnsServer:53; app sockets excluded")
             stage = "SSH"
             emitLog("INFO", "Opening SSH through DNSTT local TCP forward 127.0.0.1:$dnsttPort (profile SSH target: $sshHost:$sshPort)")
             // Mobile.newClient exposes a raw TCP stream listener, not a local SOCKS5
