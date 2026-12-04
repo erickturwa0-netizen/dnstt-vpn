@@ -69,6 +69,13 @@ class VpnProvider extends ChangeNotifier {
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
+        case 'engine_missing':
+          _lastError = 'VPN engine is not integrated yet. No traffic was routed.';
+          _status = VpnStatus.disconnected;
+          _stage = '';
+          _statsTimer?.cancel();
+          NotificationService.showError('VPN engine unavailable');
+          break;
         case 'tunnel_failed':
           _lastError = 'Tunnel Failed';
           _status = VpnStatus.disconnected;

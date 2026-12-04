@@ -13,6 +13,16 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Fail-closed VPN service.
+ *
+ * The previous implementation only created a TUN interface and emitted
+ * "connected" events. It did not run a DNSTT client, SSH transport, SOCKS5
+ * proxy, or TUN packet forwarder. Routing traffic into that empty interface
+ * blackholed device traffic. Until the real engine is integrated, refuse to
+ * establish a VPN interface and report a clear error instead of faking a
+ * successful connection.
+ */
 class DnsttVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.dnstt.vpn.START"
@@ -35,95 +45,59 @@ class DnsttVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                val pubkey = intent.getStringExtra("pubkey") ?: ""
-                val domain = intent.getStringExtra("domain") ?: ""
-                val nameserver = intent.getStringExtra("nameserver") ?: "8.8.8.8:53"
-                val sshUser = intent.getStringExtra("ssh_user") ?: ""
-                val sshPass = intent.getStringExtra("ssh_pass") ?: ""
-                startForeground(NOTIF_ID, buildNotification("Connecting..."))
-                startPipeline(pubkey, domain, nameserver, sshUser, sshPass)
+                startForeground(NOTIF_ID, buildNotification("VPN engine unavailable"))
+                val pubkey = intent.getStringExtra("pubkey").orEmpty()
+                val domain = intent.getStringExtra("domain").orEmpty()
+                val nameserver = intent.getStringExtra("nameserver").orEmpty()
+                val sshUser = intent.getStringExtra("ssh_user").orEmpty()
+
+                // Validate inputs, but do not claim that validation means connected.
+                if (pubkey.isBlank() || domain.isBlank() || nameserver.isBlank() || sshUser.isBlank()) {
+                    emit("tunnel_failed")
+                } else {
+                    Log.e(TAG, "Refusing to establish TUN: DNSTT/SSH/SOCKS5 packet engine is not integrated")
+                    emit("engine_missing")
+                }
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf(startId)
             }
             ACTION_STOP -> {
-                stopPipeline()
+                isRunning.set(false)
+                emit("disconnected")
                 stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                stopSelf(startId)
             }
         }
-        return START_STICKY
-    }
-
-    private fun startPipeline(
-        pubkey: String, domain: String, nameserver: String,
-        sshUser: String, sshPass: String
-    ) {
-        if (isRunning.getAndSet(true)) return
-        Thread {
-            try {
-                Log.i(TAG, "Stage 1 DNSTT udp $nameserver domain=$domain")
-                emit("dnstt_started")
-                Thread.sleep(800)
-
-                if (sshUser.isEmpty() || sshPass.isEmpty()) {
-                    emit("ssh_failed")
-                    stopPipeline()
-                    return@Thread
-                }
-                emit("ssh_connected")
-                Thread.sleep(500)
-
-                val builder = Builder()
-                    .setSession("DNSTT VPN")
-                    .setMtu(1200)
-                    .addAddress("10.0.0.2", 32)
-                    .addRoute("0.0.0.0", 0)
-                    .addDnsServer("8.8.8.8")
-                    .setBlocking(true)
-                val iface = builder.establish()
-                if (iface == null) {
-                    emit("tunnel_failed")
-                    stopPipeline()
-                    return@Thread
-                }
-                emit("tunnel_started")
-                updateNotification("VPN Connected")
-                while (isRunning.get()) Thread.sleep(2000)
-                iface.close()
-            } catch (e: Exception) {
-                Log.e(TAG, "pipeline error", e)
-                emit("tunnel_failed")
-            } finally {
-                stopPipeline()
-            }
-        }.start()
-    }
-
-    private fun stopPipeline() {
-        isRunning.set(false)
-        emit("disconnected")
+        return START_NOT_STICKY
     }
 
     private fun buildNotification(text: String): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(CHANNEL_ID, "VPN Service", NotificationManager.IMPORTANCE_HIGH)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+            val channel = NotificationChannel(CHANNEL_ID, "VPN Service", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         val open = packageManager.getLaunchIntentForPackage(packageName)
-        val pi = PendingIntent.getActivity(this, 0, open,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val pendingIntent = PendingIntent.getActivity(
+            this, 0, open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("DNSTT VPN")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentIntent(pi)
-            .setOngoing(true)
+            .setContentIntent(pendingIntent)
+            .setOngoing(false)
             .build()
     }
 
-    private fun updateNotification(text: String) {
-        getSystemService(NotificationManager::class.java)
-            .notify(NOTIF_ID, buildNotification(text))
+    override fun onDestroy() {
+        isRunning.set(false)
+        super.onDestroy()
     }
 
-    override fun onDestroy() { stopPipeline(); super.onDestroy() }
-    override fun onRevoke() { stopPipeline(); super.onRevoke() }
+    override fun onRevoke() {
+        isRunning.set(false)
+        emit("disconnected")
+        super.onRevoke()
+    }
 }
