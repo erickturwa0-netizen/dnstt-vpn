@@ -30,7 +30,6 @@ import mobile.Mobile
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.UserInfo
 import com.jcraft.jsch.UIKeyboardInteractive
-import com.jcraft.jsch.ProxySOCKS5
 import java.util.Properties
 
 class DnsttVpnService : VpnService() {
@@ -168,7 +167,7 @@ class DnsttVpnService : VpnService() {
                 dnsttClient = Mobile.newClient(resolver, tunnelDomain, publicKey, "127.0.0.1:$dnsttPort")
                 dnsttClient?.start()
                 if (dnsttClient?.isRunning != true) throw IllegalStateException("Go DNSTT client did not enter running state")
-                if (!verifySocks5Listening(dnsttPort)) throw IllegalStateException("DNSTT local stream listener did not open")
+                if (!verifyTcpListener(dnsttPort, "DNSTT local stream")) throw IllegalStateException("DNSTT local TCP stream listener did not open")
                 dnsServer = resolver
                 if (index > 0) emitLog("WARN", "Primary DNS did not connect; switched automatically to $resolver")
                 emitLog("INFO", "DNSTT client and local stream listener are ready")
@@ -184,12 +183,12 @@ class DnsttVpnService : VpnService() {
         return false
     }
 
-    private fun verifySocks5Listening(port: Int): Boolean {
+    private fun verifyTcpListener(port: Int, label: String): Boolean {
         return try {
             java.net.Socket().use { socket -> socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 2000) }
             true
         } catch (e: Exception) {
-            emitLog("WARN", "SOCKS5 listener check failed on port $port: ${e.message}")
+            emitLog("WARN", "$label TCP listener check failed on port $port: ${e.message}")
             false
         }
     }
@@ -457,14 +456,16 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$mtu; app sockets excluded")
             if (!startDnsttClient()) throw IllegalStateException("DNSTT startup failed")
             stage = "SSH"
-            emitLog("INFO", "Opening SSH $sshHost:$sshPort through DNSTT SOCKS5 127.0.0.1:$dnsttPort")
-            val session = JSch().getSession(sshUsername, sshHost, sshPort)
+            emitLog("INFO", "Opening SSH through DNSTT local TCP forward 127.0.0.1:$dnsttPort (profile SSH target: $sshHost:$sshPort)")
+            // Mobile.newClient exposes a raw TCP stream listener, not a local SOCKS5
+            // server. The DNSTT server forwards this stream to its configured SSH target.
+            // Connect JSch directly to the local DNSTT endpoint; do not send a SOCKS5 greeting.
+            val session = JSch().getSession(sshUsername, "127.0.0.1", dnsttPort)
             if (sshAuthMode == "keyboard-interactive") {
                 session.setUserInfo(SinglePasswordKeyboardInteractive(sshPassword))
             } else {
                 session.setPassword(sshPassword)
             }
-            session.setProxy(ProxySOCKS5("127.0.0.1", dnsttPort))
             val config = Properties()
             config.setProperty("StrictHostKeyChecking", "no")
             config.setProperty(
@@ -482,7 +483,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "SSH $sshAuthMode authentication succeeded; starting dynamic SOCKS5 port $proxyPort")
             emitState("ssh_connected")
             startSshSocksProxy(session)
-            if (!verifySocks5Listening(proxyPort)) throw IllegalStateException("SSH SOCKS5 listener did not start")
+            if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
             if (!verifyTunnelConnection(30000)) throw IllegalStateException("HTTPS verification through SSH SOCKS5 failed")
             stage = "TUN"
             shouldRun.set(true)
