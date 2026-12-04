@@ -106,6 +106,7 @@ class VpnProvider extends ChangeNotifier {
         nameserver: server.udpTarget,
         sshUser: server.sshUser,
         sshPass: server.sshPass,
+        transport: server.transport,
       );
     } catch (e) {
       _lastError = 'Connection failed';
