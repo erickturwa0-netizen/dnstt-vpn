@@ -59,7 +59,7 @@ class Socks5Client(
             Log.d(TAG, "SOCKS5 connection established")
 
             // Increase timeout for data phase (handshake is done)
-            socket?.soTimeout = 30000 // 30 sec read timeout for data
+            socket?.soTimeout = 0 // No idle timeout: keep long-lived TCP streams alive
 
             // Start reading from the socket in a background thread
             Thread { readLoop() }.start()
@@ -85,9 +85,8 @@ class Socks5Client(
             outputStream?.flush()
 
             // Receive response
-            val response = ByteArray(2)
-            val bytesRead = inputStream?.read(response) ?: -1
-            if (bytesRead != 2 || response[0] != SOCKS_VERSION.toByte()) {
+            val response = readFully(2)
+            if (response[0] != SOCKS_VERSION.toByte()) {
                 Log.e(TAG, "Invalid SOCKS5 greeting response")
                 return false
             }
@@ -125,8 +124,12 @@ class Socks5Client(
 
     private fun authenticateWithPassword(): Boolean {
         try {
-            val usernameBytes = username!!.toByteArray()
-            val passwordBytes = password!!.toByteArray()
+            val usernameBytes = username!!.toByteArray(Charsets.UTF_8)
+            val passwordBytes = password!!.toByteArray(Charsets.UTF_8)
+            if (usernameBytes.isEmpty() || usernameBytes.size > 255 || passwordBytes.isEmpty() || passwordBytes.size > 255) {
+                Log.e(TAG, "SOCKS5 username/password length must be 1..255 UTF-8 bytes")
+                return false
+            }
 
             // Build auth request: VER(1) | ULEN(1) | UNAME(1-255) | PLEN(1) | PASSWD(1-255)
             val authRequest = ByteArray(3 + usernameBytes.size + passwordBytes.size)
@@ -140,9 +143,8 @@ class Socks5Client(
             outputStream?.flush()
 
             // Read auth response: VER(1) | STATUS(1)
-            val authResponse = ByteArray(2)
-            val bytesRead = inputStream?.read(authResponse) ?: -1
-            if (bytesRead != 2) {
+            val authResponse = readFully(2)
+            if (authResponse[0] != 0x01.toByte()) {
                 Log.e(TAG, "Invalid auth response length")
                 return false
             }
@@ -169,9 +171,14 @@ class Socks5Client(
             request.add(0) // Reserved
 
             // Use domain name for target host
+            val hostBytes = targetHost.toByteArray(Charsets.UTF_8)
+            if (hostBytes.isEmpty() || hostBytes.size > 255) {
+                Log.e(TAG, "SOCKS5 target hostname must be 1..255 UTF-8 bytes")
+                return false
+            }
             request.add(ADDR_TYPE_DOMAIN.toByte())
-            request.add(targetHost.length.toByte())
-            request.addAll(targetHost.toByteArray().toList())
+            request.add(hostBytes.size.toByte())
+            request.addAll(hostBytes.toList())
 
             // Port
             request.add((targetPort shr 8).toByte())
@@ -181,21 +188,43 @@ class Socks5Client(
             outputStream?.flush()
 
             // Receive command response
-            val response = ByteArray(10) // Can be variable size
-            val bytesRead = inputStream?.read(response) ?: -1
-            
-            // Basic validation
-            if (bytesRead < 4 || response[0] != SOCKS_VERSION.toByte() || response[1] != 0.toByte()) {
-                Log.e(TAG, "SOCKS5 command response invalid")
+            val response = readFully(4)
+            if (response[0] != SOCKS_VERSION.toByte() || response[1] != 0.toByte() || response[2] != 0.toByte()) {
+                Log.e(TAG, "SOCKS5 CONNECT rejected: version=" + response[0] + ", reply=" + response[1] + ", reserved=" + response[2])
                 return false
             }
-
+            when (response[3].toInt() and 0xFF) {
+                0x01 -> readFully(6)
+                0x03 -> {
+                    val length = readFully(1)[0].toInt() and 0xFF
+                    readFully(length + 2)
+                }
+                0x04 -> readFully(18)
+                else -> {
+                    Log.e(TAG, "SOCKS5 CONNECT returned invalid address type")
+                    return false
+                }
+            }
             return true
 
         } catch (e: IOException) {
             Log.e(TAG, "Failed to send command", e)
             return false
         }
+    }
+
+    @Throws(IOException::class)
+    private fun readFully(length: Int): ByteArray {
+        val stream = inputStream ?: throw IOException("SOCKS5 input stream is unavailable")
+        val result = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            val count = stream.read(result, offset, length - offset)
+            if (count < 0) throw java.io.EOFException("SOCKS5 peer closed during protocol response")
+            if (count == 0) continue
+            offset += count
+        }
+        return result
     }
 
     fun send(data: ByteArray) {
