@@ -200,15 +200,17 @@ class DnsttVpnService : VpnService() {
     private fun verifyTunnelConnection(timeoutMs: Int = 15000): Boolean {
         var socket: Socket? = null
         var tlsSocket: javax.net.ssl.SSLSocket? = null
+        var probeStage = "initialize"
         return try {
             val targetHost = "api.ipify.org"
+            probeStage = "connect to local SOCKS5 listener"
             socket = Socket()
             socket.soTimeout = timeoutMs
             socket.connect(java.net.InetSocketAddress(proxyHost, proxyPort), 5000)
             val input = socket.getInputStream()
             val output = socket.getOutputStream()
 
-            // SOCKS5 no-auth negotiation.
+            probeStage = "SOCKS5 greeting"
             output.write(byteArrayOf(0x05, 0x01, 0x00))
             output.flush()
             val greeting = readExact(input, 2)
@@ -216,7 +218,7 @@ class DnsttVpnService : VpnService() {
                 throw java.io.IOException("SOCKS5 authentication negotiation failed")
             }
 
-            // CONNECT to a hostname (SOCKS5 remote DNS), not a locally resolved IP.
+            probeStage = "SOCKS5 CONNECT to $targetHost:443"
             val host = targetHost.toByteArray(Charsets.US_ASCII)
             val request = byteArrayOf(0x05, 0x01, 0x00, 0x03, host.size.toByte()) +
                 host + byteArrayOf(0x01, 0xBB.toByte())
@@ -225,7 +227,8 @@ class DnsttVpnService : VpnService() {
 
             val response = readExact(input, 4)
             if (response[0] != 0x05.toByte() || response[1] != 0x00.toByte()) {
-                throw java.io.IOException("SOCKS5 CONNECT failed: ${response[1].toInt() and 0xff}")
+                val reply = response[1].toInt() and 0xff
+                throw java.io.IOException("SOCKS5 CONNECT rejected with reply=$reply")
             }
             when (response[3].toInt() and 0xff) {
                 0x01 -> readExact(input, 6)
@@ -237,27 +240,30 @@ class DnsttVpnService : VpnService() {
                 else -> throw java.io.IOException("Invalid SOCKS5 bound address type")
             }
 
-            // TLS is layered over the already established SOCKS TCP stream.
+            probeStage = "TLS handshake with $targetHost"
             val sslFactory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
             tlsSocket = sslFactory.createSocket(socket, targetHost, 443, true) as javax.net.ssl.SSLSocket
             tlsSocket.soTimeout = timeoutMs
             tlsSocket.startHandshake()
+
+            probeStage = "HTTPS request to $targetHost"
             tlsSocket.outputStream.write(
-                "GET /?format=text HTTP/1.1\r\nHost: $targetHost\r\nConnection: close\r\n\r\n"
+                "GET /?format=text HTTP/1.1\\r\\nHost: $targetHost\\r\\nConnection: close\\r\\n\\r\\n"
                     .toByteArray(Charsets.US_ASCII)
             )
             tlsSocket.outputStream.flush()
 
-            val responseBytes = ByteArray(1024)
+            probeStage = "HTTPS response from $targetHost"
+            val responseBytes = ByteArray(4096)
             val count = tlsSocket.inputStream.read(responseBytes)
             if (count <= 0) throw java.io.IOException("HTTPS probe returned no response")
             val status = String(responseBytes, 0, count, Charsets.US_ASCII)
                 .lineSequence().firstOrNull().orEmpty()
-            if (!status.contains(" 200 ")) throw java.io.IOException("HTTPS probe: ${status.take(100)}")
+            if (!status.contains(" 200 ")) throw java.io.IOException("HTTPS probe status: ${status.take(100)}")
             emitLog("INFO", "HTTPS probe passed through DNSTT -> SSH -> SOCKS5")
             true
         } catch (e: Exception) {
-            emitLog("WARN", "HTTPS probe failed; retaining DNSTT/SSH session: ${e.message}")
+            emitLog("WARN", "HTTPS probe failed at '$probeStage' (${e.javaClass.simpleName}): ${e.message}; retaining DNSTT/SSH session")
             false
         } finally {
             try { tlsSocket?.close() } catch (_: Exception) {}
@@ -330,6 +336,8 @@ class DnsttVpnService : VpnService() {
 
     private fun handleSocksClient(client: Socket, session: com.jcraft.jsch.Session) {
         var channel: ChannelDirectTCPIP? = null
+        var relayStage = "SOCKS greeting"
+        var requestedTarget = "not parsed"
         try {
             client.soTimeout = 15000
             val input = client.getInputStream()
@@ -359,12 +367,16 @@ class DnsttVpnService : VpnService() {
             val portBytes = readExact(input, 2)
             val port = ((portBytes[0].toInt() and 0xff) shl 8) or (portBytes[1].toInt() and 0xff)
             if (!session.isConnected) throw java.io.IOException("SSH session is disconnected")
+            requestedTarget = "$host:$port"
+            relayStage = "opening SSH direct-tcpip channel"
             channel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
             channel.setHost(host)
             channel.setPort(port)
             channel.setOrgIPAddress(client.inetAddress.hostAddress ?: "127.0.0.1")
             channel.setOrgPort(client.port)
             channel.connect(20000)
+            emitLog("INFO", "SSH direct-tcpip channel opened to $requestedTarget")
+            relayStage = "SOCKS5 bidirectional relay"
             output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0)); output.flush()
             client.soTimeout = 0
             val activeChannel = channel ?: throw java.io.IOException("SSH direct-tcpip channel was not created")
@@ -381,7 +393,7 @@ class DnsttVpnService : VpnService() {
             try { uplink.join(1000) } catch (_: Exception) {}
         } catch (e: Exception) {
             if (e !is java.io.EOFException && !client.isClosed) {
-                emitLog("WARN", "SOCKS relay failed: " + e.message)
+                emitLog("WARN", "SOCKS relay failed at '$relayStage' for $requestedTarget (${e.javaClass.simpleName}): ${e.message}")
             }
         } finally {
             try { channel?.disconnect() } catch (_: Exception) {}
