@@ -28,6 +28,8 @@ import java.net.Socket
 import com.jcraft.jsch.ChannelDirectTCPIP
 import mobile.Mobile
 import com.jcraft.jsch.JSch
+import com.jcraft.jsch.UserInfo
+import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.ProxySOCKS5
 import java.util.Properties
 
@@ -69,6 +71,7 @@ class DnsttVpnService : VpnService() {
     private var sshPort: Int = 22
     private var sshUsername: String = ""
     private var sshPassword: String = ""
+    private var sshAuthMode: String = "password"
     private var socksUsername: String? = null
     private var socksPassword: String? = null
     private var mtu: Int = 1280
@@ -110,6 +113,7 @@ class DnsttVpnService : VpnService() {
                 publicKey = intent.getStringExtra("pubkey") ?: ""
                 sshUsername = intent.getStringExtra("ssh_user") ?: ""
                 sshPassword = intent.getStringExtra("ssh_pass") ?: ""
+                sshAuthMode = intent.getStringExtra("ssh_auth_mode")?.lowercase() ?: "password"
                 val dnsttLocal = intent.getStringExtra("dnstt_local") ?: "127.0.0.1:2222"
                 dnsttPort = dnsttLocal.substringAfterLast(':', "2222").toIntOrNull()?.coerceIn(1024, 65535) ?: 2222
                 sshHost = intent.getStringExtra("ssh_host") ?: ""
@@ -439,11 +443,18 @@ class DnsttVpnService : VpnService() {
             stage = "SSH"
             emitLog("INFO", "Opening SSH $sshHost:$sshPort through DNSTT SOCKS5 127.0.0.1:$dnsttPort")
             val session = JSch().getSession(sshUsername, sshHost, sshPort)
-            session.setPassword(sshPassword)
+            if (sshAuthMode == "keyboard-interactive") {
+                session.setUserInfo(SinglePasswordKeyboardInteractive(sshPassword))
+            } else {
+                session.setPassword(sshPassword)
+            }
             session.setProxy(ProxySOCKS5("127.0.0.1", dnsttPort))
             val config = Properties()
             config.setProperty("StrictHostKeyChecking", "no")
-            config.setProperty("PreferredAuthentications", "password,keyboard-interactive")
+            config.setProperty(
+                "PreferredAuthentications",
+                if (sshAuthMode == "keyboard-interactive") "keyboard-interactive" else "password"
+            )
             config.setProperty("compression.s2c", "none")
             config.setProperty("compression.c2s", "none")
             session.setConfig(config)
@@ -452,7 +463,7 @@ class DnsttVpnService : VpnService() {
             session.connect(30000)
             if (!session.isConnected) throw IllegalStateException("SSH authentication failed")
             sshSession = session
-            emitLog("INFO", "SSH authentication succeeded; starting dynamic SOCKS5 port $proxyPort")
+            emitLog("INFO", "SSH $sshAuthMode authentication succeeded; starting dynamic SOCKS5 port $proxyPort")
             emitState("ssh_connected")
             startSshSocksProxy(session)
             if (!verifySocks5Listening(proxyPort)) throw IllegalStateException("SSH SOCKS5 listener did not start")
@@ -842,6 +853,30 @@ class DnsttVpnService : VpnService() {
     override fun onRevoke() {
         disconnect()
         super.onRevoke()
+    }
+}
+
+
+private class SinglePasswordKeyboardInteractive(
+    private val secret: String
+) : UserInfo, UIKeyboardInteractive {
+    override fun getPassphrase(): String? = null
+    override fun getPassword(): String = secret
+    override fun promptPassword(message: String?): Boolean = true
+    override fun promptPassphrase(message: String?): Boolean = false
+    override fun promptYesNo(message: String?): Boolean = true
+    override fun showMessage(message: String?) = Unit
+
+    override fun promptKeyboardInteractive(
+        destination: String?,
+        name: String?,
+        instruction: String?,
+        prompt: Array<String>?,
+        echo: BooleanArray?
+    ): Array<String>? {
+        // This profile stores one secret, so only a single prompt can be answered safely.
+        if (prompt == null || prompt.size != 1) return null
+        return arrayOf(secret)
     }
 }
 
