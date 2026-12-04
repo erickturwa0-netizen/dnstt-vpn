@@ -615,10 +615,10 @@ class DnsttVpnService : VpnService() {
         // Rust receives a duplicated TUN fd. Android retains the original descriptor.
         val engineFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
         val cliArgs = "tun2proxy-bin --tun-fd $engineFd --close-fd-on-drop false " +
-            "--proxy socks5://$proxyHost:$proxyPort --dns over-tcp --dns-addr $dnsServer --verbosity info"
+            "--proxy socks5://$proxyHost:$proxyPort --dns virtual --verbosity info"
         val worker = Thread({
             try {
-                emitLog("INFO", "Starting Rust tun2proxy: TUN fd=$engineFd MTU=$mtu SOCKS5=127.0.0.1:$proxyPort DNS=over-tcp")
+                emitLog("INFO", "Starting Rust tun2proxy: TUN fd=$engineFd MTU=$mtu SOCKS5=127.0.0.1:$proxyPort DNS=virtual")
                 val result = Tun2proxy.run(cliArgs, mtu.toChar())
                 emitLog(if (result == 0) "INFO" else "ERROR", "Rust tun2proxy exited with code $result")
                 if (shouldRun.get() && result != 0) {
