@@ -22,6 +22,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.ServerSocket
@@ -88,6 +90,10 @@ class DnsttVpnService : VpnService() {
 
     private var runningThread: Thread? = null
     private val shouldRun = AtomicBoolean(false)
+    private val directTcpipSuccesses = AtomicInteger(0)
+    private val tunnelPromoted = AtomicBoolean(false)
+    @Volatile private var tunStartedAtMs: Long = 0L
+    private val probeHosts = setOf("api.ipify.org", "google.com", "1.1.1.1", "connectivitycheck.gstatic.com")
 
     // Wake lock to prevent CPU from sleeping
     private var wakeLock: PowerManager.WakeLock? = null
@@ -197,81 +203,127 @@ class DnsttVpnService : VpnService() {
     }
 
     /**
-     * Verifies the tunnel actually works by making an HTTP request through the SOCKS5 proxy.
-     * Returns true if the tunnel is working, false otherwise.
+     * A single public endpoint is not authoritative for tunnel health. Probe several
+     * independent HTTPS destinations in parallel; any successful response confirms
+     * end-to-end TCP/TLS reachability through DNSTT -> SSH -> SOCKS5.
      */
-    private fun verifyTunnelConnection(timeoutMs: Int = 15000): Boolean {
+    private fun startBackgroundTunnelVerification() {
+        val endpoints = listOf(
+            Triple("api.ipify.org", "/", "api.ipify.org"),
+            Triple("google.com", "/", "google.com"),
+            Triple("1.1.1.1", "/", "1.1.1.1"),
+            Triple("connectivitycheck.gstatic.com", "/generate_204", "connectivitycheck.gstatic.com")
+        )
+        emitLog("INFO", "Starting background multi-endpoint HTTPS verification (4 destinations, 2 retries each)")
+        endpoints.forEach { (host, path, hostHeader) ->
+            Thread({
+                var lastError: Exception? = null
+                for (attempt in 0..2) {
+                    if (!shouldRun.get() || tunnelPromoted.get()) return@Thread
+                    try {
+                        if (probeHttpsEndpoint(host, path, hostHeader, 40000)) {
+                            emitLog("INFO", "HTTPS probe passed: $host:443")
+                            promoteTunnelConnected("HTTPS reachability confirmed by $host:443")
+                            return@Thread
+                        }
+                    } catch (e: Exception) {
+                        lastError = e
+                        emitLog("WARN", "Probe $host:443 attempt ${attempt + 1}/3 failed: ${e.javaClass.simpleName}: ${e.message}")
+                    }
+                    if (attempt < 2) {
+                        try { Thread.sleep(if (attempt == 0) 2000L else 4000L) }
+                        catch (_: InterruptedException) { return@Thread }
+                    }
+                }
+                if (!tunnelPromoted.get()) {
+                    emitLog("WARN", "All retries failed for $host:443; other endpoints and live channels remain eligible")
+                }
+            }, "EtuzaProbe-${host.replace('.', '-')}")
+                .apply { isDaemon = true; start() }
+        }
+    }
+
+    private fun probeHttpsEndpoint(host: String, path: String, hostHeader: String, timeoutMs: Int): Boolean {
         var socket: Socket? = null
         var tlsSocket: javax.net.ssl.SSLSocket? = null
-        var probeStage = "initialize"
-        return try {
-            val targetHost = "api.ipify.org"
-            probeStage = "connect to local SOCKS5 listener"
+        var stage = "SOCKS5 connect"
+        try {
             socket = Socket()
             socket.soTimeout = timeoutMs
-            socket.connect(java.net.InetSocketAddress(proxyHost, proxyPort), 5000)
+            socket.tcpNoDelay = true
+            socket.connect(java.net.InetSocketAddress(proxyHost, proxyPort), timeoutMs)
             val input = socket.getInputStream()
             val output = socket.getOutputStream()
 
-            probeStage = "SOCKS5 greeting"
+            stage = "SOCKS5 greeting"
             output.write(byteArrayOf(0x05, 0x01, 0x00))
             output.flush()
             val greeting = readExact(input, 2)
             if (greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
-                throw java.io.IOException("SOCKS5 authentication negotiation failed")
+                throw java.io.IOException("SOCKS5 no-auth negotiation failed")
             }
 
-            probeStage = "SOCKS5 CONNECT to $targetHost:443"
-            val host = targetHost.toByteArray(Charsets.US_ASCII)
-            val request = byteArrayOf(0x05, 0x01, 0x00, 0x03, host.size.toByte()) +
-                host + byteArrayOf(0x01, 0xBB.toByte())
+            stage = "SOCKS5 CONNECT $host:443"
+            val hostBytes = host.toByteArray(Charsets.US_ASCII)
+            val request = byteArrayOf(0x05, 0x01, 0x00, 0x03, hostBytes.size.toByte()) +
+                hostBytes + byteArrayOf(0x01, 0xBB.toByte())
             output.write(request)
             output.flush()
-
             val response = readExact(input, 4)
             if (response[0] != 0x05.toByte() || response[1] != 0x00.toByte()) {
-                val reply = response[1].toInt() and 0xff
-                throw java.io.IOException("SOCKS5 CONNECT rejected with reply=$reply")
+                throw java.io.IOException("SOCKS5 CONNECT rejected with reply=${response[1].toInt() and 0xff}")
             }
             when (response[3].toInt() and 0xff) {
                 0x01 -> readExact(input, 6)
-                0x03 -> {
-                    val size = readExact(input, 1)[0].toInt() and 0xff
-                    readExact(input, size + 2)
-                }
+                0x03 -> readExact(input, (readExact(input, 1)[0].toInt() and 0xff) + 2)
                 0x04 -> readExact(input, 18)
                 else -> throw java.io.IOException("Invalid SOCKS5 bound address type")
             }
 
-            probeStage = "TLS handshake with $targetHost"
+            stage = "TLS handshake $host:443"
             val sslFactory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
-            tlsSocket = sslFactory.createSocket(socket, targetHost, 443, true) as javax.net.ssl.SSLSocket
+            tlsSocket = sslFactory.createSocket(socket, host, 443, true) as javax.net.ssl.SSLSocket
             tlsSocket.soTimeout = timeoutMs
             tlsSocket.startHandshake()
 
-            probeStage = "HTTPS request to $targetHost"
+            stage = "HTTPS response $host"
             tlsSocket.outputStream.write(
-                "GET /?format=text HTTP/1.1\\r\\nHost: $targetHost\\r\\nConnection: close\\r\\n\\r\\n"
+                "GET $path HTTP/1.1\\r\\nHost: $hostHeader\\r\\nUser-Agent: ETUZA-Tunnel-Health/1.0\\r\\nConnection: close\\r\\n\\r\\n"
                     .toByteArray(Charsets.US_ASCII)
             )
             tlsSocket.outputStream.flush()
-
-            probeStage = "HTTPS response from $targetHost"
-            val responseBytes = ByteArray(4096)
-            val count = tlsSocket.inputStream.read(responseBytes)
-            if (count <= 0) throw java.io.IOException("HTTPS probe returned no response")
-            val status = String(responseBytes, 0, count, Charsets.US_ASCII)
-                .lineSequence().firstOrNull().orEmpty()
-            if (!status.contains(" 200 ")) throw java.io.IOException("HTTPS probe status: ${status.take(100)}")
-            emitLog("INFO", "HTTPS probe passed through DNSTT -> SSH -> SOCKS5")
-            true
+            val responseLine = tlsSocket.inputStream.bufferedReader(Charsets.US_ASCII).readLine()
+                ?: throw java.io.IOException("Empty HTTPS response")
+            val statusCode = responseLine.split(" ").getOrNull(1)?.toIntOrNull()
+                ?: throw java.io.IOException("Invalid HTTP status line: $responseLine")
+            if (statusCode !in 200..399) throw java.io.IOException("HTTP status $statusCode")
+            return true
         } catch (e: Exception) {
-            emitLog("WARN", "HTTPS probe failed at '$probeStage' (${e.javaClass.simpleName}): ${e.message}; retaining DNSTT/SSH session")
-            false
+            emitLog("WARN", "HTTPS probe failed at '$stage' for $host: ${e.javaClass.simpleName}: ${e.message}")
+            return false
         } finally {
             try { tlsSocket?.close() } catch (_: Exception) {}
             try { socket?.close() } catch (_: Exception) {}
         }
+    }
+
+    private fun recordApplicationChannelSuccess(target: String) {
+        val host = target.substringBeforeLast(':').removePrefix("[")
+        if (host in probeHosts) return
+        val startedAt = tunStartedAtMs
+        if (startedAt <= 0L || System.currentTimeMillis() - startedAt > 10000L) return
+        val count = directTcpipSuccesses.incrementAndGet()
+        emitLog("INFO", "Application SSH direct-tcpip channel success $count/3: $target")
+        if (count >= 3) {
+            promoteTunnelConnected("3 application direct-tcpip channels opened within 10 seconds")
+        }
+    }
+
+    private fun promoteTunnelConnected(reason: String) {
+        if (!shouldRun.get() || !tunnelPromoted.compareAndSet(false, true)) return
+        emitLog("INFO", "Tunnel status changed: DEGRADED -> CONNECTED ($reason)")
+        updateNotification("connected")
+        emitState("tunnel_started")
     }
 
     private fun stopDnsttClient() {
@@ -377,8 +429,9 @@ class DnsttVpnService : VpnService() {
             channel.setPort(port)
             channel.setOrgIPAddress(client.inetAddress.hostAddress ?: "127.0.0.1")
             channel.setOrgPort(client.port)
-            channel.connect(20000)
+            channel.connect(45000)
             emitLog("INFO", "SSH direct-tcpip channel opened to $requestedTarget")
+            recordApplicationChannelSuccess(requestedTarget)
             relayStage = "SOCKS5 bidirectional relay"
             output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0)); output.flush()
             client.soTimeout = 0
@@ -471,29 +524,26 @@ class DnsttVpnService : VpnService() {
             session.setConfig(config)
             session.setServerAliveInterval(15000)
             session.setServerAliveCountMax(3)
-            session.connect(30000)
+            session.connect(45000)
             if (!session.isConnected) throw IllegalStateException("SSH authentication failed")
             sshSession = session
             emitLog("INFO", "SSH $sshAuthMode authentication succeeded; starting dynamic SOCKS5 port $proxyPort")
             emitState("ssh_connected")
             startSshSocksProxy(session)
             if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
-            val httpsVerified = verifyTunnelConnection(30000)
-            if (!httpsVerified) {
-                emitLog("WARN", "SSH is authenticated but internet reachability is not verified; starting TUN in DEGRADED state")
-            }
             stage = "TUN"
-            startTun2Socks()
+            // Do not wait for a single public HTTPS endpoint. Bring up the packet
+            // engine as soon as SSH/SOCKS5 are ready, then verify asynchronously.
             shouldRun.set(true)
+            startTun2Socks()
+            tunStartedAtMs = System.currentTimeMillis()
+            directTcpipSuccesses.set(0)
+            tunnelPromoted.set(false)
             isRunning.set(true)
-            updateNotification("connected")
-            if (httpsVerified) {
-                emitLog("INFO", "Tunnel verified: DNSTT -> SSH -> SOCKS5 -> gVisor TUN")
-                emitState("tunnel_started")
-            } else {
-                emitLog("WARN", "Tunnel DEGRADED: SSH connected; internet traffic not yet confirmed")
-                emitState("tunnel_degraded")
-            }
+            updateNotification("connecting")
+            emitLog("INFO", "TUN packet engine started immediately after SSH/SOCKS5; internet verification is running in background")
+            emitState("tunnel_degraded")
+            startBackgroundTunnelVerification()
             emitLog("INFO", "gVisor TUN-to-SOCKS5 engine started; TCP forwarding uses a maintained TCP/IP stack")
             emitLog("WARN", "UDP application traffic still requires SOCKS5 UDP ASSOCIATE; the current SSH relay supports TCP CONNECT only")
             emitLog("WARN", "Live speed counters are temporarily unavailable with the gVisor engine")
@@ -775,6 +825,9 @@ class DnsttVpnService : VpnService() {
 
     private fun disconnect() {
         shouldRun.set(false)
+        tunnelPromoted.set(false)
+        tunStartedAtMs = 0L
+        directTcpipSuccesses.set(0)
         trafficStatsThread?.interrupt()
         trafficStatsThread = null
         emitLog("INFO", "Stopping TUN, SSH and DNSTT components")
