@@ -73,9 +73,6 @@ class DnsttVpnService : VpnService() {
     private var gso: Boolean = false
     private var sshSession: com.jcraft.jsch.Session? = null
 
-    // Slipstream bridge for VPN mode
-    private var slipstreamBridge: SlipstreamBridge? = null
-
     private var runningThread: Thread? = null
     private val shouldRun = AtomicBoolean(false)
 
@@ -284,79 +281,6 @@ class DnsttVpnService : VpnService() {
             }
         }
         dnsttClient = null
-    }
-
-    private fun startSlipstreamClient(): Boolean {
-        if (tunnelDomain.isEmpty()) {
-            Log.e(TAG, "Tunnel domain not provided for slipstream")
-            return false
-        }
-
-        if (!SlipstreamBridge.isAvailable()) {
-            Log.e(TAG, "Slipstream library not available")
-            return false
-        }
-
-        try {
-            stopSlipstreamClient()
-
-            if (isPortInUse(proxyPort)) {
-                Log.w(TAG, "Port $proxyPort still in use, waiting...")
-                waitForPortRelease(proxyPort)
-                if (isPortInUse(proxyPort)) {
-                    Log.e(TAG, "Port $proxyPort still in use after waiting")
-                    return false
-                }
-            }
-
-            Log.d(TAG, "Starting Slipstream client")
-            Log.d(TAG, "DNS Server (resolver): $dnsServer, Domain: $tunnelDomain")
-            Log.d(TAG, "Listen address: $proxyHost:$proxyPort")
-
-            slipstreamBridge = SlipstreamBridge()
-            val started = slipstreamBridge!!.startClient(
-                domain = tunnelDomain,
-                dnsServer = dnsServer,
-                congestionControl = congestionControl,
-                keepAliveInterval = keepAliveInterval,
-                port = proxyPort,
-                host = proxyHost,
-                gso = gso
-            )
-
-            if (!started) {
-                Log.e(TAG, "Slipstream client failed to start: ${slipstreamBridge?.lastError}")
-                slipstreamBridge = null
-                return false
-            }
-
-            Thread.sleep(100)
-
-            if (verifySocks5Listening(proxyPort)) {
-                Log.d(TAG, "Slipstream SOCKS5 proxy verified on $proxyHost:$proxyPort")
-                return true
-            } else {
-                Log.w(TAG, "Slipstream SOCKS5 not responding, but bridge reports started")
-                return true
-            }
-
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start slipstream client", e)
-            return false
-        }
-    }
-
-    private fun stopSlipstreamClient() {
-        slipstreamBridge?.let { bridge ->
-            try {
-                bridge.stopClient()
-                Log.d(TAG, "Slipstream client stopped")
-                Thread.sleep(500)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error stopping slipstream client", e)
-            }
-        }
-        slipstreamBridge = null
     }
 
     private fun isPortInUse(port: Int): Boolean {
@@ -717,7 +641,7 @@ class DnsttVpnService : VpnService() {
         )
 
         // Use correct protocol name based on transport type
-        val protocolName = if (transportType == "slipstream") "Slipstream" else "DNSTT"
+        val protocolName = "DNSTT"
 
         val (title, text, icon) = when (state) {
             "connecting" -> Triple(
