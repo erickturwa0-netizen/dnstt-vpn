@@ -68,6 +68,9 @@ class DnsttVpnService : VpnService() {
     private var sshPassword: String = ""
     private var mtu: Int = 1280
     private var transportType: String = "udp"
+    private var congestionControl: String = "dcubic"
+    private var keepAliveInterval: Int = 400
+    private var gso: Boolean = false
     private var sshSession: com.jcraft.jsch.Session? = null
 
     // Slipstream bridge for VPN mode
@@ -151,7 +154,7 @@ class DnsttVpnService : VpnService() {
             emitState("dnstt_started")
             true
         } catch (e: Exception) {
-            emitLog("ERROR", "DNSTT startup failed: undefined")
+            emitLog("ERROR", "DNSTT startup failed: ${e.message}")
             false
         }
     }
@@ -161,7 +164,7 @@ class DnsttVpnService : VpnService() {
             java.net.Socket().use { socket -> socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 2000) }
             true
         } catch (e: Exception) {
-            emitLog("WARN", "SOCKS5 listener check failed on port $port: undefined")
+            emitLog("WARN", "SOCKS5 listener check failed on port $port: ${e.message}")
             false
         }
     }
@@ -328,7 +331,7 @@ class DnsttVpnService : VpnService() {
 
             Thread.sleep(100)
 
-            if (verifySocks5Listening()) {
+            if (verifySocks5Listening(proxyPort)) {
                 Log.d(TAG, "Slipstream SOCKS5 proxy verified on $proxyHost:$proxyPort")
                 return true
             } else {
@@ -654,9 +657,9 @@ class DnsttVpnService : VpnService() {
         synExecutor.shutdownNow()
         tcpConnections.values.forEach { it.close() }
         tcpConnections.clear()
-        try { vpnInterface?.close() } catch (e: Exception) { Log.w(TAG, "TUN close: undefined") }
+        try { vpnInterface?.close() } catch (e: Exception) { Log.w(TAG, "TUN close: ${e.message}") }
         vpnInterface = null
-        try { sshSession?.disconnect() } catch (e: Exception) { Log.w(TAG, "SSH close: undefined") }
+        try { sshSession?.disconnect() } catch (e: Exception) { Log.w(TAG, "SSH close: ${e.message}") }
         sshSession = null
         stopDnsttClient()
         releaseWakeLock()
