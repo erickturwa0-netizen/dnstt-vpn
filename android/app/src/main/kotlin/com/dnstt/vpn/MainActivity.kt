@@ -115,6 +115,7 @@ class MainActivity : FlutterActivity() {
         val intent = Intent(this, DnsttVpnService::class.java)
         intent.action = DnsttVpnService.ACTION_START
         if (args != null) {
+            intent.putExtra("server_name", args["server_name"] as? String ?: "ETUZA server")
             intent.putExtra("pubkey", args["pubkey"] as? String)
             intent.putExtra("domain", args["domain"] as? String)
             intent.putExtra("nameserver", args["nameserver"] as? String)
