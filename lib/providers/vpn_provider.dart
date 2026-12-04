@@ -47,6 +47,16 @@ class VpnProvider extends ChangeNotifier {
   void _listenStatus() {
     _statusSub?.cancel();
     _statusSub = _vpnService.statusStream.listen((event) {
+      if (event.startsWith('log|')) {
+        final parts = event.split('|');
+        final level = parts.length > 1 ? parts[1] : 'INFO';
+        final message = parts.length > 2 ? parts.sublist(2).join('|') : event;
+        _addLog('$level: $message');
+        notifyListeners();
+        return;
+      }
+
+      _addLog('EVENT: $event');
       switch (event) {
         case 'dnstt_started':
           _stage = 'Connecting DNSTT...';
@@ -87,6 +97,12 @@ class VpnProvider extends ChangeNotifier {
           _stage = '';
           break;
       }
+      notifyListeners();
+    }, onError: (Object error) {
+      _lastError = 'VPN status stream error: $error';
+      _addLog('STREAM ERROR: $error');
+      _status = VpnStatus.disconnected;
+      _stage = '';
       notifyListeners();
     });
   }
