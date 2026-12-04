@@ -98,6 +98,8 @@ class DnsttVpnService : VpnService() {
     private var synExecutor = Executors.newFixedThreadPool(16)
 
     // Semaphore to limit concurrent SOCKS5 handshakes through the tunnel
+    // DNS tunnels have very limited bandwidth - too many concurrent handshakes will stall the tunnel
+    private val handshakeSemaphore = Semaphore(3)
     private val uploadBytes = java.util.concurrent.atomic.AtomicLong(0)
     private val downloadBytes = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile private var trafficStatsThread: Thread? = null
@@ -195,77 +197,71 @@ class DnsttVpnService : VpnService() {
      * Verifies the tunnel actually works by making an HTTP request through the SOCKS5 proxy.
      * Returns true if the tunnel is working, false otherwise.
      */
-    /**
-     * Performs a real HTTPS request through SOCKS5. Reads are exact because TCP may
-     * not tear down an authenticated DNSTT + SSH session.
-     */
     private fun verifyTunnelConnection(timeoutMs: Int = 15000): Boolean {
-        var rawSocket: Socket? = null
+        var socket: Socket? = null
         var tlsSocket: javax.net.ssl.SSLSocket? = null
         return try {
             val targetHost = "api.ipify.org"
-            rawSocket = Socket()
-            rawSocket.soTimeout = timeoutMs
-            rawSocket.connect(java.net.InetSocketAddress(proxyHost, proxyPort), 5000)
-            val input = rawSocket.getInputStream()
-            val output = rawSocket.getOutputStream()
+            socket = Socket()
+            socket.soTimeout = timeoutMs
+            socket.connect(java.net.InetSocketAddress(proxyHost, proxyPort), 5000)
+            val input = socket.getInputStream()
+            val output = socket.getOutputStream()
 
+            // SOCKS5 no-auth negotiation.
             output.write(byteArrayOf(0x05, 0x01, 0x00))
             output.flush()
-            val auth = readExact(input, 2)
-            if (auth[0] != 0x05.toByte() || auth[1] != 0x00.toByte()) {
-                throw java.io.IOException("SOCKS5 no-auth negotiation rejected: ${auth.contentToString()}")
+            val greeting = readExact(input, 2)
+            if (greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
+                throw java.io.IOException("SOCKS5 authentication negotiation failed")
             }
 
-            val hostBytes = targetHost.toByteArray(Charsets.US_ASCII)
-            val request = byteArrayOf(
-                0x05, 0x01, 0x00, 0x03, hostBytes.size.toByte()
-            ) + hostBytes + byteArrayOf(0x01, 0xBB.toByte())
+            // CONNECT to a hostname (SOCKS5 remote DNS), not a locally resolved IP.
+            val host = targetHost.toByteArray(Charsets.US_ASCII)
+            val request = byteArrayOf(0x05, 0x01, 0x00, 0x03, host.size.toByte()) +
+                host + byteArrayOf(0x01, 0xBB.toByte())
             output.write(request)
             output.flush()
 
             val response = readExact(input, 4)
             if (response[0] != 0x05.toByte() || response[1] != 0x00.toByte()) {
-                throw java.io.IOException("SOCKS5 CONNECT rejected with reply ${response[1].toInt() and 0xff}")
+                throw java.io.IOException("SOCKS5 CONNECT failed: ${response[1].toInt() and 0xff}")
             }
             when (response[3].toInt() and 0xff) {
                 0x01 -> readExact(input, 6)
                 0x03 -> {
-                    val length = readExact(input, 1)[0].toInt() and 0xff
-                    readExact(input, length + 2)
+                    val size = readExact(input, 1)[0].toInt() and 0xff
+                    readExact(input, size + 2)
                 }
                 0x04 -> readExact(input, 18)
-                else -> throw java.io.IOException("SOCKS5 returned an invalid bound address type")
+                else -> throw java.io.IOException("Invalid SOCKS5 bound address type")
             }
 
-            // Wrap the established SOCKS TCP stream in TLS; default trust and hostname
-            // verification remain enabled by the platform SSLSocket implementation.
+            // TLS is layered over the already established SOCKS TCP stream.
             tlsSocket = javax.net.ssl.SSLSocketFactory.getDefault()
-                .createSocket(rawSocket, targetHost, 443, true) as javax.net.ssl.SSLSocket
+                .createSocket(socket, targetHost, 443, true) as javax.net.ssl.SSLSocket
             tlsSocket.soTimeout = timeoutMs
             tlsSocket.startHandshake()
-            val tlsOut = tlsSocket.outputStream
-            tlsOut.write(
+            tlsSocket.outputStream.write(
                 "GET /?format=text HTTP/1.1\r\nHost: $targetHost\r\nConnection: close\r\n\r\n"
                     .toByteArray(Charsets.US_ASCII)
             )
-            tlsOut.flush()
+            tlsSocket.outputStream.flush()
 
-            val buffer = ByteArray(1024)
-            val count = tlsSocket.inputStream.read(buffer)
-            if (count <= 0) throw java.io.IOException("No HTTPS response received through SOCKS5")
-            val statusLine = String(buffer, 0, count, Charsets.US_ASCII).lineSequence().firstOrNull().orEmpty()
-            if (!statusLine.contains(" 200 ")) {
-                throw java.io.IOException("HTTPS probe returned: ${statusLine.take(100)}")
-            }
+            val responseBytes = ByteArray(1024)
+            val count = tlsSocket.inputStream.read(responseBytes)
+            if (count <= 0) throw java.io.IOException("HTTPS probe returned no response")
+            val status = String(responseBytes, 0, count, Charsets.US_ASCII)
+                .lineSequence().firstOrNull().orEmpty()
+            if (!status.contains(" 200 ")) throw java.io.IOException("HTTPS probe: ${status.take(100)}")
             emitLog("INFO", "HTTPS probe passed through DNSTT -> SSH -> SOCKS5")
             true
         } catch (e: Exception) {
-            emitLog("WARN", "HTTPS connectivity probe failed (session retained): ${e.message}")
+            emitLog("WARN", "HTTPS probe failed; retaining DNSTT/SSH session: ${e.message}")
             false
         } finally {
             try { tlsSocket?.close() } catch (_: Exception) {}
-            try { rawSocket?.close() } catch (_: Exception) {}
+            try { socket?.close() } catch (_: Exception) {}
         }
     }
 
@@ -372,6 +368,7 @@ class DnsttVpnService : VpnService() {
             output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0)); output.flush()
             client.soTimeout = 0
             val activeChannel = channel ?: throw java.io.IOException("SSH direct-tcpip channel was not created")
+            val remoteInput = activeChannel.inputStream
             val remoteOutput = activeChannel.outputStream
             val uplink = Thread {
                 try { client.getInputStream().copyTo(remoteOutput); remoteOutput.flush() } catch (_: Exception) {}
@@ -397,6 +394,7 @@ class DnsttVpnService : VpnService() {
         socksServer = null
         socksAcceptThread?.interrupt()
         socksAcceptThread = null
+    }
 
     private fun connect() {
         if (isRunning.get()) return
@@ -460,17 +458,17 @@ class DnsttVpnService : VpnService() {
             if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
             val httpsVerified = verifyTunnelConnection(30000)
             if (!httpsVerified) {
-                emitLog("WARN", "DNSTT and SSH are authenticated, but end-to-end HTTPS is not verified yet; starting TUN in DEGRADED state for live traffic diagnosis")
+                emitLog("WARN", "SSH is authenticated but internet reachability is not verified; starting TUN in DEGRADED state")
             }
             stage = "TUN"
             shouldRun.set(true)
             isRunning.set(true)
             updateNotification("connected")
             if (httpsVerified) {
-                emitLog("INFO", "Tunnel path verified: DNSTT -> SSH -> SOCKS5 -> HTTPS")
+                emitLog("INFO", "Tunnel verified: DNSTT -> SSH -> SOCKS5 -> HTTPS")
                 emitState("tunnel_started")
             } else {
-                emitLog("WARN", "Tunnel path is DEGRADED: SSH is connected; internet reachability is not confirmed")
+                emitLog("WARN", "Tunnel DEGRADED: SSH connected; internet traffic not yet confirmed")
                 emitState("tunnel_degraded")
             }
             runningThread = Thread { runVpnLoop() }.apply { name = "EtuzaTunPacketLoop"; start() }
@@ -480,6 +478,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "Live speed counters measure relayed TCP payload; UDP/DNS is not included")
         } catch (e: Exception) {
             emitLog("ERROR", "$stage stage failed: ${e.message}")
+            emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
             disconnect()
         }
     }
@@ -496,6 +495,7 @@ class DnsttVpnService : VpnService() {
                 val length = inputStream.channel.read(packet)
                 if (length > 0) {
                     packet.flip()
+                    val packetBytes = ByteArray(length)
                     packet.get(packetBytes)
 
                     val ipHeader = IPv4Header.parse(packetBytes)
@@ -578,6 +578,7 @@ class DnsttVpnService : VpnService() {
                             proxyHost,
                             proxyPort,
                             destHostAddress,
+                            dstPort,
                             socksUsername,
                             socksPassword
                         )
@@ -595,6 +596,7 @@ class DnsttVpnService : VpnService() {
 
                         if (tcpConnection.handleSyn(clientSeqNum)) {
                             tcpConnections[connectionId] = tcpConnection
+                            Log.d(TAG, "New TCP connection: $connectionId")
                         } else {
                             Log.e(TAG, "Failed to establish connection: $connectionId")
                         }
@@ -676,6 +678,7 @@ class DnsttVpnService : VpnService() {
                     ihl = 5,
                     totalLength = 20 + 8 + responseData.size,
                     identification = ipHeader.identification + 1,
+                    flags = 0,
                     fragmentOffset = 0,
                     ttl = 64,
                     protocol = 17, // UDP
@@ -694,6 +697,7 @@ class DnsttVpnService : VpnService() {
 
             } catch (e: Exception) {
                 Log.e(TAG, "DNS forwarding failed", e)
+            }
         }.start()
     }
 
@@ -774,6 +778,7 @@ class DnsttVpnService : VpnService() {
         // Intent to open the app when notification is clicked
         val openAppIntent = PendingIntent.getActivity(
             this,
+            0,
             Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
@@ -793,6 +798,7 @@ class DnsttVpnService : VpnService() {
         // Use correct protocol name based on transport type
         val protocolName = "DNSTT"
 
+        val (title, text, icon) = when (state) {
             "connecting" -> Triple(
                 "$protocolName VPN Connecting...",
                 "Establishing tunnel via $dnsServer",
@@ -872,6 +878,7 @@ class DnsttVpnService : VpnService() {
         wakeLock = null
     }
 
+    override fun onRevoke() {
         disconnect()
         super.onRevoke()
     }
@@ -892,6 +899,7 @@ private class SinglePasswordKeyboardInteractive(
         destination: String?,
         name: String?,
         instruction: String?,
+        prompt: Array<String>?,
         echo: BooleanArray?
     ): Array<String>? {
         // This profile stores one secret, so only a single prompt can be answered safely.
@@ -970,6 +978,7 @@ data class IPv4Header(
         buffer.putShort(0) // Checksum placeholder
         buffer.put(sourceIp.address)
         buffer.put(destinationIp.address)
+
         // Calculate IP header checksum
         val array = buffer.array()
         val checksum = calculateChecksum(array, 0, ipHeaderSize)
@@ -991,6 +1000,7 @@ data class IPv4Header(
 
         buffer.put(sourceIp.address)
         buffer.put(destinationIp.address)
+
         // Calculate checksum
         val array = buffer.array()
         val checksum = calculateChecksum(array, 0, buffer.position())
@@ -1068,6 +1078,7 @@ data class TCPHeader(
         val pseudoHeader = createPseudoHeader(sourceIp, destIp, tcpLength)
         val checksum = calculateChecksum(pseudoHeader + array, 0, pseudoHeader.size + array.size)
         buffer.putShort(16, checksum.toShort())
+
         return array
     }
     
@@ -1090,6 +1101,7 @@ fun calculateChecksum(data: ByteArray, offset: Int, length: Int): Int {
         sum += word
         i += 2
     }
+    if (length % 2 != 0) {
         sum += (data[length - 1].toInt() and 0xFF) shl 8
     }
     while (sum shr 16 > 0) {
