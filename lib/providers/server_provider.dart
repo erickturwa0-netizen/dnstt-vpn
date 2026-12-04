@@ -8,7 +8,7 @@ import '../utils/config_crypto.dart';
 
 class ServerProvider extends ChangeNotifier {
   static const String serversUrl =
-      'https://raw.githubusercontent.com/erickturwa0-netizen/vpn-configs/main/servers.json';
+      'https://etuza.floot.app/_api/public-servers';
 
   List<Server> _remoteServers = [];
   List<Server> _customServers = [];
@@ -62,24 +62,74 @@ class ServerProvider extends ChangeNotifier {
       final res = await http.get(Uri.parse(serversUrl)).timeout(const Duration(seconds: 15));
       if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body);
-        if (decoded is! List) throw const FormatException('Expected a JSON array');
+        // ETUZA website returns { version, updatedAt, servers: [...] }.
+        // Keep accepting the legacy plain JSON array for backwards compatibility.
+        final dynamic serverRows = decoded is List
+            ? decoded
+            : decoded is Map<String, dynamic>
+                ? decoded['servers']
+                : null;
+        if (serverRows is! List) {
+          throw const FormatException('Expected a server list from ETUZA website');
+        }
+
         final parsed = <Server>[];
-        for (final item in decoded) {
-          if (item is! Map<String, dynamic>) throw const FormatException('Invalid server entry');
-          final name = item['name'] as String? ?? '';
-          final domain = item['domain'] as String? ?? '';
-          final pubkey = item['pubkey'] as String? ?? '';
-          final sshUser = item['ssh_user'] as String? ?? '';
-          final sshPass = item['ssh_pass'] as String? ?? '';
-          var ns = item['nameserver'] as String? ?? '';
-          if (ns.isNotEmpty && !ns.contains(':')) ns = '${ns}:53';
-          if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty ||
-              !ns.endsWith(':53') || (item['transport'] != null && item['transport'] != 'udp')) {
-            throw const FormatException('Invalid server configuration');
+        for (final item in serverRows) {
+          if (item is! Map<String, dynamic>) {
+            throw const FormatException('Invalid server entry');
           }
-          final normalized = Map<String, dynamic>.from(item)..['nameserver'] = ns;
-          final server = Server.fromJson(normalized);
-          if (server.isActive) parsed.add(server);
+
+          final name = (item['name'] as String? ?? '').trim();
+          final domain = (item['dnsQuery'] as String? ??
+                  item['domain'] as String? ??
+                  item['host'] as String? ??
+                  '').trim();
+          final pubkey = (item['publicKey'] as String? ??
+                  item['pubkey'] as String? ??
+                  '').trim();
+          final sshUser = (item['sshUsername'] as String? ??
+                  item['ssh_user'] as String? ??
+                  item['sshUser'] as String? ??
+                  '').trim();
+          final sshPass = (item['sshPassword'] as String? ??
+                  item['ssh_pass'] as String? ??
+                  item['sshPass'] as String? ??
+                  '').trim();
+          var ns = (item['resolver'] as String? ??
+                  item['nameserver'] as String? ??
+                  '8.8.8.8:53').trim();
+          if (ns.isNotEmpty && !ns.contains(':')) ns = '${ns}:53';
+
+          final rawTransport = (item['dnsTransport'] as String? ??
+                  item['transport'] as String? ??
+                  'UDP').toLowerCase();
+          final active = item['isActive'] as bool? ??
+              item['enabled'] as bool? ??
+              item['active'] as bool? ??
+              true;
+
+          if (!active) continue;
+          if (name.isEmpty || domain.isEmpty || pubkey.isEmpty ||
+              sshUser.isEmpty || sshPass.isEmpty || !ns.endsWith(':53') ||
+              rawTransport != 'udp') {
+            throw const FormatException('Invalid DNSTT server configuration');
+          }
+
+          final normalized = <String, dynamic>{
+            'name': name,
+            'type': (item['protocol'] as String? ??
+                item['type'] as String? ?? 'dnstt').toLowerCase(),
+            'domain': domain,
+            'pubkey': pubkey,
+            'nameserver': ns,
+            'transport': 'udp',
+            'country': item['countryCode'] as String? ??
+                item['country'] as String? ?? 'XX',
+            'isActive': true,
+            'ssh_user': sshUser,
+            'ssh_pass': sshPass,
+          };
+          parsed.add(Server.fromJson(normalized));
         }
         _remoteServers = parsed;
         _lastUpdatedCount = parsed.length;
