@@ -288,7 +288,7 @@ class DnsttVpnService : VpnService() {
 
             stage = "HTTPS response $host"
             tlsSocket.outputStream.write(
-                "GET $path HTTP/1.1\\r\\nHost: $hostHeader\\r\\nUser-Agent: ETUZA-Tunnel-Health/1.0\\r\\nConnection: close\\r\\n\\r\\n"
+                "GET $path HTTP/1.1\r\nHost: $hostHeader\r\nUser-Agent: ETUZA-Tunnel-Health/1.0\r\nConnection: close\r\n\r\n"
                     .toByteArray(Charsets.US_ASCII)
             )
             tlsSocket.outputStream.flush()
