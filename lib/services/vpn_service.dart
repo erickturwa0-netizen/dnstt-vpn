@@ -28,6 +28,7 @@ class VpnService {
     required String sshHost,
     int sshPort = 22,
     String transport = 'udp',
+    String sshAuthMode = 'password',
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -42,6 +43,7 @@ class VpnService {
         'nameserver': nameserver,
         'ssh_user': sshUser,
         'ssh_pass': sshPass,
+        'ssh_auth_mode': sshAuthMode.trim().toLowerCase(),
         'ssh_host': sshHost,
         'ssh_port': sshPort,
         'dnstt_local': '127.0.0.1:2222',
