@@ -5,7 +5,7 @@ import '../services/notification_service.dart';
 import '../services/vpn_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum VpnStatus { disconnected, connecting, connected, disconnecting }
+enum VpnStatus { disconnected, connecting, degraded, connected, disconnecting }
 
 class VpnProvider extends ChangeNotifier {
   VpnStatus _status = VpnStatus.disconnected;
@@ -41,7 +41,7 @@ class VpnProvider extends ChangeNotifier {
   int get ping => _ping;
   Duration get connectionTime => _connectionTime;
   bool get isConnected => _status == VpnStatus.connected;
-  bool get isConnecting => _status == VpnStatus.connecting;
+  bool get isConnecting => _status == VpnStatus.connecting || _status == VpnStatus.degraded;
   String? get lastError => _lastError;
   String get stage => _stage;
 
@@ -96,6 +96,10 @@ class VpnProvider extends ChangeNotifier {
         case 'ssh_connected':
           _stage = 'SSH authenticated';
           _status = VpnStatus.connecting;
+          break;
+        case 'tunnel_degraded':
+          _stage = 'TUN active; verifying internet reachability';
+          _status = VpnStatus.degraded;
           break;
         case 'tunnel_started':
           _stage = 'Connected';
