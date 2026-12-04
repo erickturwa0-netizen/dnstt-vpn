@@ -42,6 +42,7 @@ class DnsttVpnService : VpnService() {
         const val TAG = "DnsttVpnService"
         const val NOTIFICATION_CHANNEL_ID = "dnstt_vpn_channel_v2"
         const val NOTIFICATION_ID = 1
+        const val UDPGW_REMOTE_PORT = 17300
 
         const val ACTION_START = "com.dnstt.vpn.START"
         const val ACTION_STOP = "com.dnstt.vpn.STOP"
@@ -87,6 +88,8 @@ class DnsttVpnService : VpnService() {
     private var sshSession: com.jcraft.jsch.Session? = null
     private var socksServer: ServerSocket? = null
     private var socksAcceptThread: Thread? = null
+    @Volatile private var udpGatewayForwardedPort: Int? = null
+    @Volatile private var udpGatewayExecChannel: com.jcraft.jsch.ChannelExec? = null
 
     private var runningThread: Thread? = null
     private val shouldRun = AtomicBoolean(false)
@@ -316,8 +319,8 @@ class DnsttVpnService : VpnService() {
         if (startedAt <= 0L || System.currentTimeMillis() - startedAt > 10000L) return
         val count = directTcpipSuccesses.incrementAndGet()
         emitLog("INFO", "Application SSH direct-tcpip channel success $count/3: $target")
-        if (count >= 3) {
-            promoteTunnelConnected("3 application direct-tcpip channels opened within 10 seconds")
+        if (count == 3) {
+            emitLog("INFO", "Three application TCP channels opened; waiting for an end-to-end HTTPS response before reporting CONNECTED")
         }
     }
 
@@ -378,6 +381,178 @@ class DnsttVpnService : VpnService() {
             }
         }.apply { name = "EtuzaSocksAccept"; isDaemon = true; start() }
         emitLog("INFO", "Local SOCKS5 proxy listening on 127.0.0.1:$proxyPort")
+    }
+
+    private fun runRemoteCommand(
+        session: com.jcraft.jsch.Session,
+        command: String,
+        timeoutMs: Long = 45000L
+    ): Pair<Int, String> {
+        val channel = session.openChannel("exec") as com.jcraft.jsch.ChannelExec
+        val output = java.io.ByteArrayOutputStream()
+        channel.setCommand(command)
+        channel.setInputStream(null)
+        channel.setOutputStream(output)
+        channel.setErrStream(output)
+        try {
+            channel.connect(10000)
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (!channel.isClosed && System.currentTimeMillis() < deadline) {
+                Thread.sleep(100)
+            }
+            if (!channel.isClosed) {
+                throw java.io.IOException("Remote UDPGW preparation command timed out")
+            }
+            return channel.exitStatus to output.toString("UTF-8")
+        } finally {
+            channel.disconnect()
+        }
+    }
+
+    private fun findFreeLocalPort(): Int {
+        ServerSocket(0).use { return it.localPort }
+    }
+
+    private fun canConnectToLocalPort(port: Int): Boolean {
+        return try {
+            Socket().use { socket ->
+                socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 700)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Provides real UDP transport for the TUN engine.
+     *
+     * DNSTT carries the SSH TCP session over DNS/UDP. SSH local port forwarding then
+     * carries tun2proxy's UDPGW TCP stream to a small UDP gateway bound to the VPS
+     * loopback. The remote helper is downloaded to the SSH user's home directory
+     * (no sudo) and runs only while this SSH session remains connected.
+     */
+    private fun startUdpGateway(session: com.jcraft.jsch.Session): Int {
+        val bootstrap = """
+            set -eu
+            ROOT="\$HOME/.local/share/etuza-tunnel/tun2proxy-v0.8.7"
+            BIN="\$ROOT/udpgw-server"
+            if [ -x "\$BIN" ]; then
+              printf '%s\\n' "\$BIN"
+              exit 0
+            fi
+            mkdir -p "\$ROOT"
+            TMP="\$(mktemp -d)"
+            trap 'rm -rf "\$TMP"' EXIT
+            ARCH="\$(uname -m)"
+            case "\$ARCH" in
+              x86_64)
+                ASSET="tun2proxy-x86_64-unknown-linux-musl.zip"
+                SHA="e21529ecc39db5e51e048288c53264b14da698aa8c4104bf7b54d81a0b4d9c7f"
+                ;;
+              aarch64|arm64)
+                ASSET="tun2proxy-aarch64-unknown-linux-gnu.zip"
+                SHA="e9d7aaa265ccb4f8fa12c1e6438debee6a20abc36175e304bbf3b7197c63fb33"
+                ;;
+              *)
+                echo "Unsupported VPS CPU architecture: \$ARCH (supported: x86_64, aarch64)" >&2
+                exit 22
+                ;;
+            esac
+            URL="https://github.com/tun2proxy/tun2proxy/releases/download/v0.8.7/\$ASSET"
+            if command -v curl >/dev/null 2>&1; then
+              curl -fsSL --retry 2 --connect-timeout 10 "\$URL" -o "\$TMP/archive.zip"
+            elif command -v wget >/dev/null 2>&1; then
+              wget -q "\$URL" -O "\$TMP/archive.zip"
+            else
+              echo "VPS needs curl or wget to install the UDP gateway" >&2
+              exit 23
+            fi
+            if command -v sha256sum >/dev/null 2>&1; then
+              printf '%s  %s\\n' "\$SHA" "\$TMP/archive.zip" | sha256sum -c - >/dev/null
+            elif command -v shasum >/dev/null 2>&1; then
+              printf '%s  %s\\n' "\$SHA" "\$TMP/archive.zip" | shasum -a 256 -c - >/dev/null
+            else
+              echo "VPS needs sha256sum or shasum to verify the UDP gateway download" >&2
+              exit 24
+            fi
+            mkdir -p "\$TMP/extract"
+            if command -v python3 >/dev/null 2>&1; then
+              python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "\$TMP/archive.zip" "\$TMP/extract"
+            elif command -v unzip >/dev/null 2>&1; then
+              unzip -q "\$TMP/archive.zip" -d "\$TMP/extract"
+            else
+              echo "VPS needs python3 or unzip to unpack the verified UDP gateway" >&2
+              exit 25
+            fi
+            SRC="\$(find "\$TMP/extract" -type f -name udpgw-server -print -quit)"
+            if [ -z "\$SRC" ]; then
+              echo "The official tun2proxy archive did not contain udpgw-server" >&2
+              exit 26
+            fi
+            cp "\$SRC" "\$BIN"
+            chmod 700 "\$BIN"
+            printf '%s\\n' "\$BIN"
+        """.trimIndent()
+
+        val (exitCode, output) = runRemoteCommand(session, bootstrap, 60000L)
+        if (exitCode != 0) {
+            throw IllegalStateException(
+                "Could not prepare remote UDP gateway (exit=$exitCode). SSH account needs shell execution, download tools, and a supported VPS CPU. " +
+                    output.trim().takeLast(700)
+            )
+        }
+        val binary = output.lineSequence().map { it.trim() }.lastOrNull { it.startsWith("/") }
+            ?: throw IllegalStateException("Remote UDP gateway installer did not return its binary path")
+
+        val server = session.openChannel("exec") as com.jcraft.jsch.ChannelExec
+        val sink = object : java.io.OutputStream() {
+            override fun write(value: Int) = Unit
+            override fun write(buffer: ByteArray, offset: Int, length: Int) = Unit
+        }
+        server.setCommand("exec \"$binary\" -l 127.0.0.1:$UDPGW_REMOTE_PORT")
+        server.setInputStream(null)
+        server.setOutputStream(sink)
+        server.setErrStream(sink)
+        server.connect(10000)
+        udpGatewayExecChannel = server
+
+        val localPort = findFreeLocalPort()
+        try {
+            session.setPortForwardingL("127.0.0.1", localPort, "127.0.0.1", UDPGW_REMOTE_PORT)
+        } catch (e: Exception) {
+            server.disconnect()
+            udpGatewayExecChannel = null
+            throw IllegalStateException(
+                "SSH server rejected local TCP forwarding for UDPGW: ${e.message}. Allow SSH TCP forwarding to 127.0.0.1:$UDPGW_REMOTE_PORT."
+            )
+        }
+        udpGatewayForwardedPort = localPort
+
+        val deadline = System.currentTimeMillis() + 10000L
+        while (System.currentTimeMillis() < deadline) {
+            if (canConnectToLocalPort(localPort)) {
+                emitLog("INFO", "UDP gateway is listening on VPS 127.0.0.1:$UDPGW_REMOTE_PORT through SSH local forward 127.0.0.1:$localPort")
+                return localPort
+            }
+            if (server.isClosed) {
+                throw IllegalStateException("Remote UDP gateway exited during startup (exit=${server.exitStatus}); check VPS shell permissions and architecture")
+            }
+            Thread.sleep(250)
+        }
+        throw IllegalStateException("Remote UDP gateway did not accept TCP connections on 127.0.0.1:$UDPGW_REMOTE_PORT")
+    }
+
+    private fun stopUdpGateway() {
+        val session = sshSession
+        val port = udpGatewayForwardedPort
+        if (session != null && session.isConnected && port != null) {
+            try { session.delPortForwardingL(port) }
+            catch (e: Exception) { emitLog("WARN", "UDPGW SSH port-forward cleanup failed: ${e.message}") }
+        }
+        udpGatewayForwardedPort = null
+        try { udpGatewayExecChannel?.disconnect() } catch (_: Exception) {}
+        udpGatewayExecChannel = null
     }
 
     private fun readExact(input: java.io.InputStream, count: Int): ByteArray {
@@ -448,7 +623,7 @@ class DnsttVpnService : VpnService() {
                 }
                 output.write(byteArrayOf(0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
                 output.flush()
-                emitLog("WARN", "SOCKS5 $commandName request rejected: this SSH direct-tcpip relay currently supports TCP CONNECT only; DNS is configured over TCP")
+                emitLog("WARN", "SOCKS5 $commandName request rejected: TCP uses SSH direct-tcpip; UDP uses the separate SSH-forwarded UDPGW stream")
                 return
             }
 
@@ -539,7 +714,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "DNS resolver: $dnsServer:53")
             emitLog("INFO", "Transport: DNSTT over DNS/UDP")
             emitLog("INFO", "DNSTT local endpoint: 127.0.0.1:$dnsttPort")
-            emitLog("INFO", "Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
+            emitLog("INFO", "Tunnel path: outer DNS/UDP -> DNSTT -> SSH; TCP via SOCKS5 and UDP via UDPGW -> Android TUN")
             emitLog("INFO", "SSH user: $sshUsername")
             emitLog("INFO", "SSH password and private key are hidden for security")
             emitLog("INFO", "VPN permission granted by Android")
@@ -588,6 +763,9 @@ class DnsttVpnService : VpnService() {
             emitState("ssh_connected")
             startSshSocksProxy(session)
             if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
+            stage = "UDPGW"
+            val udpGatewayPort = startUdpGateway(session)
+            emitLog("INFO", "UDP data plane ready: tun2proxy UDPGW -> 127.0.0.1:$udpGatewayPort -> SSH -> VPS UDP 127.0.0.1:$UDPGW_REMOTE_PORT")
             stage = "TUN"
             // Do not wait for a single public HTTPS endpoint. Bring up the packet
             // engine as soon as SSH/SOCKS5 are ready, then verify asynchronously.
@@ -601,8 +779,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "TUN packet engine started immediately after SSH/SOCKS5; internet verification is running in background")
             emitState("tunnel_degraded")
             startBackgroundTunnelVerification()
-            emitLog("INFO", "Rust tun2proxy TUN-to-SOCKS5 engine requested; TCP/IP packet handling is in the Rust native library")
-            emitLog("WARN", "The current SSH SOCKS5 relay supports CONNECT only; general UDP app traffic still needs a UDP-capable SSH-side relay")
+            emitLog("INFO", "Rust tun2proxy started with UDPGW enabled; TCP goes through SOCKS5 and UDP/DNS packets use the SSH-forwarded UDP gateway")
         } catch (e: Exception) {
             emitLog("ERROR", "$stage stage failed: ${e.message}")
             emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
@@ -614,11 +791,14 @@ class DnsttVpnService : VpnService() {
         val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
         // Rust receives a duplicated TUN fd. Android retains the original descriptor.
         val engineFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
+        val gatewayPort = udpGatewayForwardedPort
+            ?: throw IllegalStateException("SSH UDP gateway was not prepared")
         val cliArgs = "tun2proxy-bin --tun-fd $engineFd --close-fd-on-drop false " +
-            "--proxy socks5://$proxyHost:$proxyPort --dns virtual --verbosity info"
+            "--proxy socks5://$proxyHost:$proxyPort --dns direct --dns-addr $dnsServer " +
+            "--udpgw-server 127.0.0.1:$gatewayPort --udpgw-connections 5 --udpgw-keepalive 15 --verbosity info"
         val worker = Thread({
             try {
-                emitLog("INFO", "Starting Rust tun2proxy: TUN fd=$engineFd MTU=$mtu SOCKS5=127.0.0.1:$proxyPort DNS=virtual")
+                emitLog("INFO", "Starting Rust tun2proxy: TUN fd=$engineFd MTU=$mtu SOCKS5=127.0.0.1:$proxyPort DNS=direct resolver=$dnsServer:53 UDPGW=127.0.0.1:$gatewayPort")
                 val result = Tun2proxy.run(cliArgs, mtu.toChar())
                 emitLog(if (result == 0) "INFO" else "ERROR", "Rust tun2proxy exited with code $result")
                 if (shouldRun.get() && result != 0) {
@@ -912,6 +1092,7 @@ class DnsttVpnService : VpnService() {
         runningThread?.interrupt()
         runningThread = null
         stopTun2Socks()
+        stopUdpGateway()
         pendingConnections.clear()
         synExecutor.shutdownNow()
         tcpConnections.values.forEach { it.close() }
