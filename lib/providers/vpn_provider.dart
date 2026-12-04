@@ -111,6 +111,8 @@ class VpnProvider extends ChangeNotifier {
     if (_status == VpnStatus.connecting || _status == VpnStatus.connected) return;
     _status = VpnStatus.connecting;
     _connectedServer = server;
+    _logs.clear();
+    _addLog('CONNECT REQUESTED: ${server.name}');
     _lastError = null;
     _stage = 'Connecting DNSTT...';
     notifyListeners();
