@@ -119,8 +119,10 @@ class MainActivity : FlutterActivity() {
             intent.putExtra("ssh_user", args["ssh_user"] as? String)
             intent.putExtra("ssh_pass", args["ssh_pass"] as? String)
             intent.putExtra("dnstt_local", args["dnstt_local"] as? String ?: "127.0.0.1:2222")
-            intent.putExtra("socks_local", args["socks_local"] as? String ?: "127.0.0.1:1080")
-            intent.putExtra("mtu", (args["mtu"] as? Int) ?: 1200)
+            intent.putExtra("socks_local", args["socks_local"] as? String ?: "127.0.0.1:10880")
+            intent.putExtra("socks_listen_address", args["socks_listen_address"] as? String ?: "127.0.0.1")
+            intent.putExtra("socks_listen_port", (args["socks_listen_port"] as? Int) ?: 10880)
+            intent.putExtra("mtu", (args["mtu"] as? Int) ?: 1280)
             intent.putExtra("transport", args["transport"] as? String ?: "udp")
         }
         startForegroundService(intent)
