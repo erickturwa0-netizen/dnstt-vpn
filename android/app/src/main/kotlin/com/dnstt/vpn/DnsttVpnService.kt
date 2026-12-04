@@ -238,8 +238,8 @@ class DnsttVpnService : VpnService() {
             }
 
             // TLS is layered over the already established SOCKS TCP stream.
-            tlsSocket = javax.net.ssl.SSLSocketFactory.getDefault()
-                .createSocket(socket, targetHost, 443, true) as javax.net.ssl.SSLSocket
+            val sslFactory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+            tlsSocket = sslFactory.createSocket(socket, targetHost, 443, true) as javax.net.ssl.SSLSocket
             tlsSocket.soTimeout = timeoutMs
             tlsSocket.startHandshake()
             tlsSocket.outputStream.write(
