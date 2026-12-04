@@ -433,19 +433,1047 @@ class DnsttVpnService : VpnService() {
      * (no sudo) and runs only while this SSH session remains connected.
      */
     private fun startUdpGateway(session: com.jcraft.jsch.Session): Int {
+        val dollar = '
+
+        val (exitCode, output) = runRemoteCommand(session, bootstrap, 60000L)
+        if (exitCode != 0) {
+            throw IllegalStateException(
+                "Could not prepare remote UDP gateway (exit=$exitCode). SSH account needs shell execution, download tools, and a supported VPS CPU. " +
+                    output.trim().takeLast(700)
+            )
+        }
+        val binary = output.lineSequence().map { it.trim() }.lastOrNull { it.startsWith("/") }
+            ?: throw IllegalStateException("Remote UDP gateway installer did not return its binary path")
+
+        val server = session.openChannel("exec") as com.jcraft.jsch.ChannelExec
+        val sink = object : java.io.OutputStream() {
+            override fun write(value: Int) = Unit
+            override fun write(buffer: ByteArray, offset: Int, length: Int) = Unit
+        }
+        server.setCommand("exec \"$binary\" -l 127.0.0.1:$UDPGW_REMOTE_PORT")
+        server.setInputStream(null)
+        server.setOutputStream(sink)
+        server.setErrStream(sink)
+        server.connect(10000)
+        udpGatewayExecChannel = server
+
+        val localPort = findFreeLocalPort()
+        try {
+            session.setPortForwardingL("127.0.0.1", localPort, "127.0.0.1", UDPGW_REMOTE_PORT)
+        } catch (e: Exception) {
+            server.disconnect()
+            udpGatewayExecChannel = null
+            throw IllegalStateException(
+                "SSH server rejected local TCP forwarding for UDPGW: ${e.message}. Allow SSH TCP forwarding to 127.0.0.1:$UDPGW_REMOTE_PORT."
+            )
+        }
+        udpGatewayForwardedPort = localPort
+
+        val deadline = System.currentTimeMillis() + 10000L
+        while (System.currentTimeMillis() < deadline) {
+            if (canConnectToLocalPort(localPort)) {
+                emitLog("INFO", "UDP gateway is listening on VPS 127.0.0.1:$UDPGW_REMOTE_PORT through SSH local forward 127.0.0.1:$localPort")
+                return localPort
+            }
+            if (server.isClosed) {
+                throw IllegalStateException("Remote UDP gateway exited during startup (exit=${server.exitStatus}); check VPS shell permissions and architecture")
+            }
+            Thread.sleep(250)
+        }
+        throw IllegalStateException("Remote UDP gateway did not accept TCP connections on 127.0.0.1:$UDPGW_REMOTE_PORT")
+    }
+
+    private fun stopUdpGateway() {
+        val session = sshSession
+        val port = udpGatewayForwardedPort
+        if (session != null && session.isConnected && port != null) {
+            try { session.delPortForwardingL(port) }
+            catch (e: Exception) { emitLog("WARN", "UDPGW SSH port-forward cleanup failed: ${e.message}") }
+        }
+        udpGatewayForwardedPort = null
+        try { udpGatewayExecChannel?.disconnect() } catch (_: Exception) {}
+        udpGatewayExecChannel = null
+    }
+
+    private fun readExact(input: java.io.InputStream, count: Int): ByteArray {
+        val data = ByteArray(count)
+        var offset = 0
+        while (offset < count) {
+            val read = input.read(data, offset, count - offset)
+            if (read < 0) throw java.io.EOFException("SOCKS client closed during handshake")
+            offset += read
+        }
+        return data
+    }
+
+    private fun handleSocksClient(client: Socket, session: com.jcraft.jsch.Session) {
+        var channel: ChannelDirectTCPIP? = null
+        var relayStage = "SOCKS greeting"
+        var requestedTarget = "not parsed"
+        try {
+            client.soTimeout = 15000
+            val input = client.getInputStream()
+            val output = client.getOutputStream()
+
+            // A SOCKS5 greeting is VER, NMETHODS, then exactly NMETHODS method bytes.
+            val greeting = readExact(input, 2)
+            if (greeting[0] != 0x05.toByte()) {
+                val preview = ByteArray(16)
+                greeting.copyInto(preview, 0, 0, greeting.size)
+                var previewLength = greeting.size
+                while (previewLength < preview.size && input.available() > 0) {
+                    val count = input.read(preview, previewLength, minOf(preview.size - previewLength, input.available()))
+                    if (count <= 0) break
+                    previewLength += count
+                }
+                val hex = preview.copyOf(previewLength).joinToString(" ") { "%02X".format(it.toInt() and 0xff) }
+                emitLog("WARN", "Rejected non-SOCKS5 client bytes (first ${previewLength} bytes): $hex")
+                return
+            }
+
+            val methodCount = greeting[1].toInt() and 0xff
+            if (methodCount == 0) {
+                output.write(byteArrayOf(0x05, 0xff.toByte()))
+                output.flush()
+                throw java.io.IOException("SOCKS5 greeting contained zero authentication methods")
+            }
+            val methods = readExact(input, methodCount)
+            if (methods.none { it == 0x00.toByte() }) {
+                output.write(byteArrayOf(0x05, 0xff.toByte()))
+                output.flush()
+                throw java.io.IOException("SOCKS5 client did not offer no-authentication")
+            }
+            output.write(byteArrayOf(0x05, 0x00))
+            output.flush()
+
+            relayStage = "SOCKS request"
+            val request = readExact(input, 4)
+            if (request[0] != 0x05.toByte() || request[2] != 0x00.toByte()) {
+                output.write(byteArrayOf(0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+                output.flush()
+                throw java.io.IOException("Malformed SOCKS5 request header")
+            }
+
+            val command = request[1].toInt() and 0xff
+            if (command != 0x01) {
+                val commandName = when (command) {
+                    0x02 -> "BIND"
+                    0x03 -> "UDP_ASSOCIATE"
+                    else -> "UNKNOWN(0x${command.toString(16)})"
+                }
+                output.write(byteArrayOf(0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+                output.flush()
+                emitLog("WARN", "SOCKS5 $commandName request rejected: TCP uses SSH direct-tcpip; UDP uses the separate SSH-forwarded UDPGW stream")
+                return
+            }
+
+            val host = when (request[3].toInt() and 0xff) {
+                0x01 -> InetAddress.getByAddress(readExact(input, 4)).hostAddress
+                0x03 -> {
+                    val size = readExact(input, 1)[0].toInt() and 0xff
+                    if (size == 0) throw java.io.IOException("SOCKS5 domain address is empty")
+                    String(readExact(input, size), Charsets.US_ASCII)
+                }
+                0x04 -> InetAddress.getByAddress(readExact(input, 16)).hostAddress
+                else -> {
+                    output.write(byteArrayOf(0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+                    output.flush()
+                    throw java.io.IOException("Unsupported SOCKS5 address type ${request[3].toInt() and 0xff}")
+                }
+            }
+            val portBytes = readExact(input, 2)
+            val port = ((portBytes[0].toInt() and 0xff) shl 8) or (portBytes[1].toInt() and 0xff)
+            if (port == 0) throw java.io.IOException("SOCKS5 destination port is zero")
+            requestedTarget = "$host:$port"
+
+            if (!session.isConnected) throw java.io.IOException("SSH session is disconnected")
+            relayStage = "opening SSH direct-tcpip channel"
+            channel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
+            channel.setHost(host)
+            channel.setPort(port)
+            channel.setOrgIPAddress(client.inetAddress.hostAddress ?: "127.0.0.1")
+            channel.setOrgPort(client.port)
+            channel.connect(45000)
+
+            emitLog("INFO", "SSH direct-tcpip channel opened to $requestedTarget")
+            recordApplicationChannelSuccess(requestedTarget)
+            output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+            output.flush()
+
+            relayStage = "SOCKS5 bidirectional relay"
+            client.soTimeout = 0
+            val activeChannel = channel ?: throw java.io.IOException("SSH direct-tcpip channel was not created")
+            val remoteInput = activeChannel.inputStream
+            val remoteOutput = activeChannel.outputStream
+            val uplink = Thread({
+                try {
+                    input.copyTo(remoteOutput)
+                    remoteOutput.flush()
+                } catch (e: Exception) {
+                    if (!client.isClosed) emitLog("WARN", "SOCKS uplink ended for $requestedTarget: ${e.message}")
+                } finally {
+                    try { activeChannel.disconnect() } catch (_: Exception) {}
+                }
+            }, "EtuzaSocksUp")
+            uplink.isDaemon = true
+            uplink.start()
+
+            try {
+                remoteInput.copyTo(output)
+                output.flush()
+            } catch (e: Exception) {
+                if (!client.isClosed) emitLog("WARN", "SOCKS downlink ended for $requestedTarget: ${e.message}")
+            }
+            try { activeChannel.disconnect() } catch (_: Exception) {}
+            try { uplink.join(1000) } catch (_: InterruptedException) {}
+        } catch (e: Exception) {
+            if (e !is java.io.EOFException && !client.isClosed) {
+                emitLog("WARN", "SOCKS relay failed at '$relayStage' for $requestedTarget (${e.javaClass.simpleName}): ${e.message}")
+            }
+        } finally {
+            try { channel?.disconnect() } catch (_: Exception) {}
+            try { client.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun stopSshSocksProxy() {
+        try { socksServer?.close() } catch (_: Exception) {}
+        socksServer = null
+        socksAcceptThread?.interrupt()
+        socksAcceptThread = null
+    }
+
+    private fun connect() {
+        if (isRunning.get()) return
+        var stage = "DNSTT"
+        try {
+            uploadBytes.set(0)
+            downloadBytes.set(0)
+            emitLog("INFO", "Server: $serverName")
+            emitLog("INFO", "DNSTT domain: $tunnelDomain")
+            emitLog("INFO", "DNS resolver: $dnsServer:53")
+            emitLog("INFO", "Transport: DNSTT over DNS/UDP")
+            emitLog("INFO", "DNSTT local endpoint: 127.0.0.1:$dnsttPort")
+            emitLog("INFO", "Tunnel path: outer DNS/UDP -> DNSTT -> SSH; TCP via SOCKS5 and UDP via UDPGW -> Android TUN")
+            emitLog("INFO", "SSH user: $sshUsername")
+            emitLog("INFO", "SSH password and private key are hidden for security")
+            emitLog("INFO", "VPN permission granted by Android")
+            emitLog("INFO", "VPN connection sequence started")
+            createNotificationChannel()
+            acquireWakeLock()
+            if (sshHost.isBlank() || sshUsername.isBlank() || sshPassword.isBlank()) {
+                throw IllegalArgumentException("SSH host, username and password are required. Set SSH Host in this profile.")
+            }
+            if (transportType != "udp" && transportType != "dnstt") {
+                throw IllegalArgumentException("This integrated engine currently supports DNSTT over UDP only; selected transport=$transportType")
+            }
+            val builder = Builder().setSession("ETUZA TUNNEL PLUS")
+                .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
+                .addDnsServer(dnsServer).setMtu(mtu).setBlocking(true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
+            vpnInterface = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
+            emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$mtu; app sockets excluded")
+            if (!startDnsttClient()) throw IllegalStateException("DNSTT startup failed")
+            stage = "SSH"
+            emitLog("INFO", "Opening SSH through DNSTT local TCP forward 127.0.0.1:$dnsttPort (profile SSH target: $sshHost:$sshPort)")
+            // Mobile.newClient exposes a raw TCP stream listener, not a local SOCKS5
+            // server. The DNSTT server forwards this stream to its configured SSH target.
+            // Connect JSch directly to the local DNSTT endpoint; do not send a SOCKS5 greeting.
+            val session = JSch().getSession(sshUsername, "127.0.0.1", dnsttPort)
+            if (sshAuthMode == "keyboard-interactive") {
+                session.setUserInfo(SinglePasswordKeyboardInteractive(sshPassword))
+            } else {
+                session.setPassword(sshPassword)
+            }
+            val config = Properties()
+            config.setProperty("StrictHostKeyChecking", "no")
+            config.setProperty(
+                "PreferredAuthentications",
+                if (sshAuthMode == "keyboard-interactive") "keyboard-interactive" else "password"
+            )
+            config.setProperty("compression.s2c", "none")
+            config.setProperty("compression.c2s", "none")
+            session.setConfig(config)
+            session.setServerAliveInterval(15000)
+            session.setServerAliveCountMax(3)
+            session.connect(45000)
+            if (!session.isConnected) throw IllegalStateException("SSH authentication failed")
+            sshSession = session
+            emitLog("INFO", "SSH $sshAuthMode authentication succeeded; starting dynamic SOCKS5 port $proxyPort")
+            emitState("ssh_connected")
+            startSshSocksProxy(session)
+            if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
+            stage = "UDPGW"
+            val udpGatewayPort = startUdpGateway(session)
+            emitLog("INFO", "UDP data plane ready: tun2proxy UDPGW -> 127.0.0.1:$udpGatewayPort -> SSH -> VPS UDP 127.0.0.1:$UDPGW_REMOTE_PORT")
+            stage = "TUN"
+            // Do not wait for a single public HTTPS endpoint. Bring up the packet
+            // engine as soon as SSH/SOCKS5 are ready, then verify asynchronously.
+            shouldRun.set(true)
+            startTun2Socks()
+            tunStartedAtMs = System.currentTimeMillis()
+            directTcpipSuccesses.set(0)
+            tunnelPromoted.set(false)
+            isRunning.set(true)
+            updateNotification("connecting")
+            emitLog("INFO", "TUN packet engine started immediately after SSH/SOCKS5; internet verification is running in background")
+            emitState("tunnel_degraded")
+            startBackgroundTunnelVerification()
+            emitLog("INFO", "Rust tun2proxy started with UDPGW enabled; TCP goes through SOCKS5 and UDP/DNS packets use the SSH-forwarded UDP gateway")
+        } catch (e: Exception) {
+            emitLog("ERROR", "$stage stage failed: ${e.message}")
+            emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
+            disconnect()
+        }
+    }
+
+    private fun startTun2Socks() {
+        val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
+        // Rust receives a duplicated TUN fd. Android retains the original descriptor.
+        val engineFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
+        val gatewayPort = udpGatewayForwardedPort
+            ?: throw IllegalStateException("SSH UDP gateway was not prepared")
+        val cliArgs = "tun2proxy-bin --tun-fd $engineFd --close-fd-on-drop false " +
+            "--proxy socks5://$proxyHost:$proxyPort --dns direct --dns-addr $dnsServer " +
+            "--udpgw-server 127.0.0.1:$gatewayPort --udpgw-connections 5 --udpgw-keepalive 15 --verbosity info"
+        val worker = Thread({
+            try {
+                emitLog("INFO", "Starting Rust tun2proxy: TUN fd=$engineFd MTU=$mtu SOCKS5=127.0.0.1:$proxyPort DNS=direct resolver=$dnsServer:53 UDPGW=127.0.0.1:$gatewayPort")
+                val result = Tun2proxy.run(cliArgs, mtu.toChar())
+                emitLog(if (result == 0) "INFO" else "ERROR", "Rust tun2proxy exited with code $result")
+                if (shouldRun.get() && result != 0) {
+                    emitState("tunnel_failed")
+                    disconnect()
+                }
+            } catch (t: Throwable) {
+                emitLog("ERROR", "Rust tun2proxy native start failed: ${t.javaClass.simpleName}: ${t.message}")
+                if (shouldRun.get()) {
+                    emitState("tunnel_failed")
+                    disconnect()
+                }
+            } finally {
+                try { ParcelFileDescriptor.adoptFd(engineFd).close() }
+                catch (e: Exception) { emitLog("WARN", "TUN duplicate fd close failed: ${e.message}") }
+            }
+        }, "EtuzaRustTun2proxy")
+        worker.isDaemon = true
+        tun2proxyThread = worker
+        worker.start()
+        Thread.sleep(300)
+        if (!worker.isAlive) {
+            tun2proxyThread = null
+            throw IllegalStateException("Rust tun2proxy exited during startup; check native logs")
+        }
+        emitLog("INFO", "Rust tun2proxy worker is running on duplicated TUN fd")
+    }
+
+    private fun stopTun2Socks() {
+        val worker = tun2proxyThread
+        tun2proxyThread = null
+        if (worker == null) return
+        try {
+            val result = Tun2proxy.stop()
+            emitLog("INFO", "Rust tun2proxy stop requested (code=$result)")
+            if (worker !== Thread.currentThread()) worker.join(2000)
+        } catch (t: Throwable) {
+            emitLog("WARN", "Rust tun2proxy stop error: ${t.message}")
+        }
+    }
+    private fun runVpnLoop() {
+        val vpnFd = vpnInterface?.fileDescriptor ?: return
+        val inputStream = FileInputStream(vpnFd)
+        val outputStream = FileOutputStream(vpnFd)
+        val packet = ByteBuffer.allocate(32767)
+        var lastCleanup = System.currentTimeMillis()
+
+        try {
+            while (shouldRun.get()) {
+                val length = inputStream.channel.read(packet)
+                if (length > 0) {
+                    packet.flip()
+                    val packetBytes = ByteArray(length)
+                    packet.get(packetBytes)
+
+                    val ipHeader = IPv4Header.parse(packetBytes)
+                    if (ipHeader != null) {
+                        when (ipHeader.protocol) {
+                            6.toByte() -> processTcpPacket(ipHeader, outputStream)
+                            17.toByte() -> processUdpPacket(ipHeader, outputStream)
+                            1.toByte() -> {} // ICMP discarded silently
+                        }
+                    }
+
+                    packet.clear()
+                } else {
+                    Thread.sleep(1)
+                }
+
+                // Periodically clean up closed connections (every 10s)
+                val now = System.currentTimeMillis()
+                if (now - lastCleanup > 10000) {
+                    lastCleanup = now
+                    val closedKeys = tcpConnections.entries
+                        .filter { it.value.state == TcpConnection.State.CLOSED }
+                        .map { it.key }
+                    for (key in closedKeys) {
+                        tcpConnections.remove(key)
+                    }
+                    if (closedKeys.isNotEmpty()) {
+                        Log.d(TAG, "Cleaned up ${closedKeys.size} closed connections, active: ${tcpConnections.size}")
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            if (shouldRun.get()) {
+                Log.e(TAG, "VPN loop error", e)
+            }
+        } finally {
+            try {
+                inputStream.close()
+                outputStream.close()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error closing streams", e)
+            }
+        }
+    }
+
+    private fun processTcpPacket(ipHeader: IPv4Header, vpnOutput: FileOutputStream) {
+        val tcpHeader = TCPHeader.parse(ipHeader.payload) ?: return
+        val connectionId = "${ipHeader.sourceIp}:${tcpHeader.sourcePort}-${ipHeader.destinationIp}:${tcpHeader.destinationPort}"
+
+        if (tcpHeader.isSYN && !tcpHeader.isACK) {
+            // Skip if already being processed or already connected
+            if (tcpConnections.containsKey(connectionId) || !pendingConnections.add(connectionId)) {
+                return
+            }
+
+            val destHostAddress = ipHeader.destinationIp.hostAddress ?: run {
+                pendingConnections.remove(connectionId)
+                return
+            }
+            val clientSeqNum = tcpHeader.sequenceNumber
+
+            // Capture connection parameters for async processing
+            val srcIp = ipHeader.sourceIp
+            val srcPort = tcpHeader.sourcePort
+            val dstIp = ipHeader.destinationIp
+            val dstPort = tcpHeader.destinationPort
+
+            // Process SYN asynchronously to avoid blocking the VPN loop
+            // Uses semaphore to limit concurrent SOCKS5 handshakes through the tunnel
+            synExecutor.submit {
+                try {
+                    // Limit concurrent handshakes to avoid overwhelming the DNS tunnel
+                    if (!handshakeSemaphore.tryAcquire(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                        Log.w(TAG, "Handshake queue full, dropping: $connectionId")
+                        return@submit
+                    }
+
+                    try {
+                        val socks5Client = Socks5Client(
+                            proxyHost,
+                            proxyPort,
+                            destHostAddress,
+                            dstPort,
+                            socksUsername,
+                            socksPassword
+                        )
+
+                        val tcpConnection = TcpConnection(
+                            sourceIp = srcIp,
+                            sourcePort = srcPort,
+                            destIp = dstIp,
+                            destPort = dstPort,
+                            vpnOutput = vpnOutput,
+                            socks5Client = socks5Client,
+                            onUploadBytes = { count -> uploadBytes.addAndGet(count) },
+                            onDownloadBytes = { count -> downloadBytes.addAndGet(count) }
+                        )
+
+                        if (tcpConnection.handleSyn(clientSeqNum)) {
+                            tcpConnections[connectionId] = tcpConnection
+                            Log.d(TAG, "New TCP connection: $connectionId")
+                        } else {
+                            Log.e(TAG, "Failed to establish connection: $connectionId")
+                        }
+                    } finally {
+                        handshakeSemaphore.release()
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error processing SYN for $connectionId", e)
+                } finally {
+                    pendingConnections.remove(connectionId)
+                }
+            }
+        } else if (tcpHeader.isFIN) {
+            tcpConnections[connectionId]?.handleFin(tcpHeader.sequenceNumber)
+            tcpConnections.remove(connectionId)
+        } else if (tcpHeader.isRST) {
+            tcpConnections[connectionId]?.close()
+            tcpConnections.remove(connectionId)
+        } else if (tcpHeader.isACK) {
+            // ACK packet (possibly with data)
+            tcpConnections[connectionId]?.handleAck(
+                tcpHeader.sequenceNumber,
+                tcpHeader.acknowledgmentNumber,
+                tcpHeader.payload
+            )
+        }
+    }
+
+
+    private fun processUdpPacket(ipHeader: IPv4Header, vpnOutput: FileOutputStream) {
+        val udpHeader = UDPHeader.parse(ipHeader.payload) ?: return
+
+        // Only handle DNS queries (port 53)
+        if (udpHeader.destinationPort != 53) {
+            Log.d(TAG, "Non-DNS UDP packet discarded (port ${udpHeader.destinationPort})")
+            return
+        }
+
+        Log.d(TAG, "DNS query from ${ipHeader.sourceIp}:${udpHeader.sourcePort} to ${ipHeader.destinationIp}:53")
+
+        // Forward DNS query to the actual DNS server
+        Thread {
+            try {
+                // Create a protected UDP socket to bypass VPN
+                val dnsSocket = DatagramSocket()
+                protect(dnsSocket)
+
+                // Send DNS query to DNS server
+                val dnsServerAddr = InetAddress.getByName(dnsServer)
+                val queryPacket = DatagramPacket(
+                    udpHeader.payload,
+                    udpHeader.payload.size,
+                    dnsServerAddr,
+                    53
+                )
+                dnsSocket.soTimeout = 5000 // 5 second timeout
+                dnsSocket.send(queryPacket)
+
+                // Receive DNS response
+                val responseBuffer = ByteArray(4096)
+                val responsePacket = DatagramPacket(responseBuffer, responseBuffer.size)
+                dnsSocket.receive(responsePacket)
+                dnsSocket.close()
+
+                val responseData = responseBuffer.copyOf(responsePacket.length)
+                Log.d(TAG, "DNS response received: ${responsePacket.length} bytes")
+
+                // Build response packet
+                val responseUdp = UDPHeader(
+                    sourcePort = 53,
+                    destinationPort = udpHeader.sourcePort,
+                    length = 8 + responseData.size,
+                    checksum = 0,
+                    payload = responseData
+                )
+
+                val responseIp = IPv4Header(
+                    version = 4,
+                    ihl = 5,
+                    totalLength = 20 + 8 + responseData.size,
+                    identification = ipHeader.identification + 1,
+                    flags = 0,
+                    fragmentOffset = 0,
+                    ttl = 64,
+                    protocol = 17, // UDP
+                    headerChecksum = 0,
+                    sourceIp = ipHeader.destinationIp,
+                    destinationIp = ipHeader.sourceIp,
+                    payload = responseUdp.toByteArray(ipHeader.destinationIp, ipHeader.sourceIp)
+                )
+
+                val fullPacket = responseIp.toByteArrayForUdp()
+                synchronized(vpnOutput) {
+                    vpnOutput.write(fullPacket)
+                    vpnOutput.flush()
+                }
+                Log.d(TAG, "DNS response sent back to client")
+
+            } catch (e: Exception) {
+                Log.e(TAG, "DNS forwarding failed", e)
+            }
+        }.start()
+    }
+
+    private fun startTrafficStats() {
+        trafficStatsThread?.interrupt()
+        trafficStatsThread = Thread {
+            var previousUpload = 0L
+            var previousDownload = 0L
+            while (shouldRun.get()) {
+                try {
+                    Thread.sleep(1000)
+                    val currentUpload = uploadBytes.get()
+                    val currentDownload = downloadBytes.get()
+                    val upDelta = (currentUpload - previousUpload).coerceAtLeast(0)
+                    val downDelta = (currentDownload - previousDownload).coerceAtLeast(0)
+                    previousUpload = currentUpload
+                    previousDownload = currentDownload
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        MainActivity.eventSink?.success("traffic|$upDelta|$downDelta|$currentUpload|$currentDownload")
+                    }
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }.apply { name = "EtuzaTrafficStats"; start() }
+    }
+
+    private fun disconnect() {
+        shouldRun.set(false)
+        tunnelPromoted.set(false)
+        tunStartedAtMs = 0L
+        directTcpipSuccesses.set(0)
+        trafficStatsThread?.interrupt()
+        trafficStatsThread = null
+        emitLog("INFO", "Stopping TUN, SSH and DNSTT components")
+        runningThread?.interrupt()
+        runningThread = null
+        stopTun2Socks()
+        stopUdpGateway()
+        pendingConnections.clear()
+        synExecutor.shutdownNow()
+        tcpConnections.values.forEach { it.close() }
+        tcpConnections.clear()
+        try { vpnInterface?.close() } catch (e: Exception) { Log.w(TAG, "TUN close: ${e.message}") }
+        vpnInterface = null
+        stopSshSocksProxy()
+        try { sshSession?.disconnect() } catch (e: Exception) { Log.w(TAG, "SSH close: ${e.message}") }
+        sshSession = null
+        stopDnsttClient()
+        releaseWakeLock()
+        isRunning.set(false)
+        emitState("disconnected")
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        disconnect()
+        super.onDestroy()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                NOTIFICATION_CHANNEL_ID,
+                "DNSTT VPN Connection",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Shows when VPN is connected"
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                enableVibration(false)
+                setSound(null, null)
+            }
+
+            val notificationManager = getSystemService(NotificationManager::class.java)
+            notificationManager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun createNotification(state: String = "connecting"): Notification {
+        // Intent to open the app when notification is clicked
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        // Intent to disconnect VPN
+        val disconnectIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, DnsttVpnService::class.java).apply {
+                action = ACTION_STOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        // Use correct protocol name based on transport type
+        val protocolName = "DNSTT"
+
+        val (title, text, icon) = when (state) {
+            "connecting" -> Triple(
+                "$protocolName VPN Connecting...",
+                "Establishing tunnel via $dnsServer",
+                android.R.drawable.ic_popup_sync
+            )
+            "connected" -> Triple(
+                "$protocolName VPN Connected",
+                "Tunneling via $dnsServer",
+                android.R.drawable.ic_lock_lock
+            )
+            "disconnecting" -> Triple(
+                "$protocolName VPN Disconnecting...",
+                "Closing tunnel",
+                android.R.drawable.ic_popup_sync
+            )
+            else -> Triple(
+                "$protocolName VPN",
+                "Status: $state",
+                android.R.drawable.ic_lock_lock
+            )
+        }
+
+        val builder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSmallIcon(icon)
+            .setContentIntent(openAppIntent)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setShowWhen(false)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(false)
+            .setSilent(true)
+
+        // Add disconnect action only when connected
+        if (state == "connected") {
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Disconnect",
+                disconnectIntent
+            )
+        }
+
+        return builder.build()
+    }
+
+    private fun updateNotification(state: String) {
+        val notificationManager = getSystemService(NotificationManager::class.java)
+        notificationManager.notify(NOTIFICATION_ID, createNotification(state))
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock == null) {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "DnsttVpnService::WakeLock"
+            )
+        }
+        wakeLock?.let {
+            if (!it.isHeld) {
+                it.acquire()
+                Log.d(TAG, "Wake lock acquired")
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let {
+            if (it.isHeld) {
+                it.release()
+                Log.d(TAG, "Wake lock released")
+            }
+        }
+        wakeLock = null
+    }
+
+    override fun onRevoke() {
+        disconnect()
+        super.onRevoke()
+    }
+}
+
+
+private class SinglePasswordKeyboardInteractive(
+    private val secret: String
+) : UserInfo, UIKeyboardInteractive {
+    override fun getPassphrase(): String? = null
+    override fun getPassword(): String = secret
+    override fun promptPassword(message: String?): Boolean = true
+    override fun promptPassphrase(message: String?): Boolean = false
+    override fun promptYesNo(message: String?): Boolean = true
+    override fun showMessage(message: String?) = Unit
+
+    override fun promptKeyboardInteractive(
+        destination: String?,
+        name: String?,
+        instruction: String?,
+        prompt: Array<String>?,
+        echo: BooleanArray?
+    ): Array<String>? {
+        // This profile stores one secret, so only a single prompt can be answered safely.
+        if (prompt == null || prompt.size != 1) return null
+        return arrayOf(secret)
+    }
+}
+
+data class IPv4Header(
+    val version: Int,
+    val ihl: Int,
+    val totalLength: Int,
+    val identification: Int,
+    val flags: Int,
+    val fragmentOffset: Int,
+    val ttl: Int,
+    val protocol: Byte,
+    var headerChecksum: Int,
+    val sourceIp: InetAddress,
+    val destinationIp: InetAddress,
+    val payload: ByteArray
+) {
+    companion object {
+        fun parse(data: ByteArray): IPv4Header? {
+            if (data.size < 20) return null
+            val buffer = ByteBuffer.wrap(data)
+            
+            val versionAndIhl = buffer.get().toInt()
+            val version = versionAndIhl shr 4
+            val ihl = versionAndIhl and 0x0F
+            if (ihl < 5) return null
+
+            buffer.get() // DSCP & ECN
+            val totalLength = buffer.short.toInt() and 0xFFFF
+            val identification = buffer.short.toInt() and 0xFFFF
+            val flagsAndFragment = buffer.short.toInt() and 0xFFFF
+            val flags = flagsAndFragment shr 13
+            val fragmentOffset = flagsAndFragment and 0x1FFF
+            val ttl = buffer.get().toInt() and 0xFF
+            val protocol = buffer.get()
+            val headerChecksum = buffer.short.toInt() and 0xFFFF
+
+            val sourceIpBytes = ByteArray(4)
+            buffer.get(sourceIpBytes)
+            val sourceIp = InetAddress.getByAddress(sourceIpBytes)
+
+            val destIpBytes = ByteArray(4)
+            buffer.get(destIpBytes)
+            val destinationIp = InetAddress.getByAddress(destIpBytes)
+            
+            val payload = data.copyOfRange(ihl * 4, totalLength)
+
+            return IPv4Header(
+                version, ihl, totalLength, identification, flags,
+                fragmentOffset, ttl, protocol, headerChecksum, sourceIp, destinationIp, payload
+            )
+        }
+    }
+    
+    fun buildPacket(tcpHeader: TCPHeader): ByteArray {
+         val ipHeaderBytes = toByteArray()
+         val tcpHeaderBytes = tcpHeader.toByteArray(sourceIp, destinationIp)
+         return ipHeaderBytes + tcpHeaderBytes
+    }
+
+    fun toByteArrayForUdp(): ByteArray {
+        val ipHeaderSize = ihl * 4
+        val buffer = ByteBuffer.allocate(ipHeaderSize)
+        buffer.put(((version shl 4) or ihl).toByte())
+        buffer.put(0) // DSCP & ECN
+        buffer.putShort(totalLength.toShort())
+        buffer.putShort(identification.toShort())
+        buffer.putShort(((flags shl 13) or fragmentOffset).toShort())
+        buffer.put(ttl.toByte())
+        buffer.put(protocol)
+        buffer.putShort(0) // Checksum placeholder
+        buffer.put(sourceIp.address)
+        buffer.put(destinationIp.address)
+
+        // Calculate IP header checksum
+        val array = buffer.array()
+        val checksum = calculateChecksum(array, 0, ipHeaderSize)
+        buffer.putShort(10, checksum.toShort())
+
+        return array + payload
+    }
+
+    private fun toByteArray(): ByteArray {
+        val buffer = ByteBuffer.allocate(ihl * 4)
+        buffer.put(((version shl 4) or ihl).toByte())
+        buffer.put(0) // DSCP & ECN
+        buffer.putShort(totalLength.toShort())
+        buffer.putShort(identification.toShort())
+        buffer.putShort(((flags shl 13) or fragmentOffset).toShort())
+        buffer.put(ttl.toByte())
+        buffer.put(protocol)
+        buffer.putShort(0) // Checksum placeholder
+
+        buffer.put(sourceIp.address)
+        buffer.put(destinationIp.address)
+
+        // Calculate checksum
+        val array = buffer.array()
+        val checksum = calculateChecksum(array, 0, buffer.position())
+        buffer.putShort(10, checksum.toShort())
+
+        return array
+    }
+}
+
+data class TCPHeader(
+    val sourcePort: Int,
+    val destinationPort: Int,
+    val sequenceNumber: Long,
+    val acknowledgmentNumber: Long,
+    val dataOffset: Int,
+    val flags: Int,
+    val windowSize: Int,
+    var checksum: Int,
+    val urgentPointer: Int,
+    val payload: ByteArray
+) {
+    companion object {
+        const val FLAG_FIN = 1
+        const val FLAG_SYN = 2
+        const val FLAG_RST = 4
+        const val FLAG_PSH = 8
+        const val FLAG_ACK = 16
+        const val FLAG_URG = 32
+
+        fun parse(data: ByteArray): TCPHeader? {
+            if (data.size < 20) return null
+            val buffer = ByteBuffer.wrap(data)
+
+            val sourcePort = buffer.short.toInt() and 0xFFFF
+            val destinationPort = buffer.short.toInt() and 0xFFFF
+            val sequenceNumber = buffer.int.toLong() and 0xFFFFFFFF
+            val acknowledgmentNumber = buffer.int.toLong() and 0xFFFFFFFF
+            val dataOffsetAndFlags = buffer.short.toInt() and 0xFFFF
+            val dataOffset = (dataOffsetAndFlags shr 12) and 0xF
+            val flags = dataOffsetAndFlags and 0x1FF
+            val windowSize = buffer.short.toInt() and 0xFFFF
+            val checksum = buffer.short.toInt() and 0xFFFF
+            val urgentPointer = buffer.short.toInt() and 0xFFFF
+
+            val payload = data.copyOfRange(dataOffset * 4, data.size)
+
+            return TCPHeader(
+                sourcePort, destinationPort, sequenceNumber, acknowledgmentNumber,
+                dataOffset, flags, windowSize, checksum, urgentPointer, payload
+            )
+        }
+    }
+    
+    val isFIN: Boolean get() = (flags and FLAG_FIN) != 0
+    val isSYN: Boolean get() = (flags and FLAG_SYN) != 0
+    val isRST: Boolean get() = (flags and FLAG_RST) != 0
+    val isACK: Boolean get() = (flags and FLAG_ACK) != 0
+
+    fun toByteArray(sourceIp: InetAddress, destIp: InetAddress): ByteArray {
+        val tcpLength = (dataOffset * 4) + payload.size
+        val buffer = ByteBuffer.allocate(tcpLength)
+
+        buffer.putShort(sourcePort.toShort())
+        buffer.putShort(destinationPort.toShort())
+        buffer.putInt(sequenceNumber.toInt())
+        buffer.putInt(acknowledgmentNumber.toInt())
+        buffer.putShort(((dataOffset shl 12) or flags).toShort())
+        buffer.putShort(windowSize.toShort())
+        buffer.putShort(0) // Checksum placeholder
+        buffer.putShort(urgentPointer.toShort())
+        buffer.put(payload)
+
+        // Calculate checksum
+        val array = buffer.array()
+        val pseudoHeader = createPseudoHeader(sourceIp, destIp, tcpLength)
+        val checksum = calculateChecksum(pseudoHeader + array, 0, pseudoHeader.size + array.size)
+        buffer.putShort(16, checksum.toShort())
+
+        return array
+    }
+    
+     private fun createPseudoHeader(sourceIp: InetAddress, destIp: InetAddress, tcpLength: Int): ByteArray {
+        val buffer = ByteBuffer.allocate(12)
+        buffer.put(sourceIp.address)
+        buffer.put(destIp.address)
+        buffer.put(0.toByte())
+        buffer.put(6.toByte()) // Protocol TCP
+        buffer.putShort(tcpLength.toShort())
+        return buffer.array()
+    }
+}
+
+fun calculateChecksum(data: ByteArray, offset: Int, length: Int): Int {
+    var sum = 0
+    var i = offset
+    while (i < length - 1) {
+        val word = ((data[i].toInt() and 0xFF) shl 8) or (data[i + 1].toInt() and 0xFF)
+        sum += word
+        i += 2
+    }
+    if (length % 2 != 0) {
+        sum += (data[length - 1].toInt() and 0xFF) shl 8
+    }
+    while (sum shr 16 > 0) {
+        sum = (sum and 0xFFFF) + (sum shr 16)
+    }
+    return sum.inv() and 0xFFFF
+}
+
+data class UDPHeader(
+    val sourcePort: Int,
+    val destinationPort: Int,
+    val length: Int,
+    var checksum: Int,
+    val payload: ByteArray
+) {
+    companion object {
+        fun parse(data: ByteArray): UDPHeader? {
+            if (data.size < 8) return null
+            val buffer = ByteBuffer.wrap(data)
+
+            val sourcePort = buffer.short.toInt() and 0xFFFF
+            val destinationPort = buffer.short.toInt() and 0xFFFF
+            val length = buffer.short.toInt() and 0xFFFF
+            val checksum = buffer.short.toInt() and 0xFFFF
+
+            val payload = if (data.size > 8) data.copyOfRange(8, minOf(length, data.size)) else ByteArray(0)
+
+            return UDPHeader(sourcePort, destinationPort, length, checksum, payload)
+        }
+    }
+
+    fun toByteArray(sourceIp: InetAddress, destIp: InetAddress): ByteArray {
+        val buffer = ByteBuffer.allocate(8 + payload.size)
+        buffer.putShort(sourcePort.toShort())
+        buffer.putShort(destinationPort.toShort())
+        buffer.putShort((8 + payload.size).toShort())
+        buffer.putShort(0) // Checksum placeholder
+        buffer.put(payload)
+
+        // Calculate UDP checksum with pseudo-header
+        val array = buffer.array()
+        val pseudoHeader = createUdpPseudoHeader(sourceIp, destIp, 8 + payload.size)
+        val checksum = calculateChecksum(pseudoHeader + array, 0, pseudoHeader.size + array.size)
+        buffer.putShort(6, checksum.toShort())
+
+        return array
+    }
+
+    private fun createUdpPseudoHeader(sourceIp: InetAddress, destIp: InetAddress, udpLength: Int): ByteArray {
+        val buffer = ByteBuffer.allocate(12)
+        buffer.put(sourceIp.address)
+        buffer.put(destIp.address)
+        buffer.put(0.toByte())
+        buffer.put(17.toByte()) // Protocol UDP
+        buffer.putShort(udpLength.toShort())
+        return buffer.array()
+    }
+}
         val bootstrap = """
             set -eu
-            ROOT="\$HOME/.local/share/etuza-tunnel/tun2proxy-v0.8.7"
-            BIN="\$ROOT/udpgw-server"
-            if [ -x "\$BIN" ]; then
-              printf '%s\\n' "\$BIN"
+            ROOT="${dollar}HOME/.local/share/etuza-tunnel/tun2proxy-v0.8.7"
+            BIN="${dollar}ROOT/udpgw-server"
+            if [ -x "${dollar}BIN" ]; then
+              printf '%s\n' "${dollar}BIN"
               exit 0
             fi
-            mkdir -p "\$ROOT"
-            TMP="\$(mktemp -d)"
-            trap 'rm -rf "\$TMP"' EXIT
-            ARCH="\$(uname -m)"
-            case "\$ARCH" in
+            mkdir -p "${dollar}ROOT"
+            TMP="${dollar}(mktemp -d)"
+            trap 'rm -rf "${dollar}TMP"' EXIT
+            ARCH="${dollar}(uname -m)"
+            case "${dollar}ARCH" in
               x86_64)
                 ASSET="tun2proxy-x86_64-unknown-linux-musl.zip"
                 SHA="e21529ecc39db5e51e048288c53264b14da698aa8c4104bf7b54d81a0b4d9c7f"
@@ -455,44 +1483,44 @@ class DnsttVpnService : VpnService() {
                 SHA="e9d7aaa265ccb4f8fa12c1e6438debee6a20abc36175e304bbf3b7197c63fb33"
                 ;;
               *)
-                echo "Unsupported VPS CPU architecture: \$ARCH (supported: x86_64, aarch64)" >&2
+                echo "Unsupported VPS CPU architecture: ${dollar}ARCH (supported: x86_64, aarch64)" >&2
                 exit 22
                 ;;
             esac
-            URL="https://github.com/tun2proxy/tun2proxy/releases/download/v0.8.7/\$ASSET"
+            URL="https://github.com/tun2proxy/tun2proxy/releases/download/v0.8.7/${dollar}ASSET"
             if command -v curl >/dev/null 2>&1; then
-              curl -fsSL --retry 2 --connect-timeout 10 "\$URL" -o "\$TMP/archive.zip"
+              curl -fsSL --retry 2 --connect-timeout 10 "${dollar}URL" -o "${dollar}TMP/archive.zip"
             elif command -v wget >/dev/null 2>&1; then
-              wget -q "\$URL" -O "\$TMP/archive.zip"
+              wget -q "${dollar}URL" -O "${dollar}TMP/archive.zip"
             else
               echo "VPS needs curl or wget to install the UDP gateway" >&2
               exit 23
             fi
             if command -v sha256sum >/dev/null 2>&1; then
-              printf '%s  %s\\n' "\$SHA" "\$TMP/archive.zip" | sha256sum -c - >/dev/null
+              printf '%s  %s\n' "${dollar}SHA" "${dollar}TMP/archive.zip" | sha256sum -c - >/dev/null
             elif command -v shasum >/dev/null 2>&1; then
-              printf '%s  %s\\n' "\$SHA" "\$TMP/archive.zip" | shasum -a 256 -c - >/dev/null
+              printf '%s  %s\n' "${dollar}SHA" "${dollar}TMP/archive.zip" | shasum -a 256 -c - >/dev/null
             else
               echo "VPS needs sha256sum or shasum to verify the UDP gateway download" >&2
               exit 24
             fi
-            mkdir -p "\$TMP/extract"
+            mkdir -p "${dollar}TMP/extract"
             if command -v python3 >/dev/null 2>&1; then
-              python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "\$TMP/archive.zip" "\$TMP/extract"
+              python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "${dollar}TMP/archive.zip" "${dollar}TMP/extract"
             elif command -v unzip >/dev/null 2>&1; then
-              unzip -q "\$TMP/archive.zip" -d "\$TMP/extract"
+              unzip -q "${dollar}TMP/archive.zip" -d "${dollar}TMP/extract"
             else
               echo "VPS needs python3 or unzip to unpack the verified UDP gateway" >&2
               exit 25
             fi
-            SRC="\$(find "\$TMP/extract" -type f -name udpgw-server -print -quit)"
-            if [ -z "\$SRC" ]; then
+            SRC="${dollar}(find "${dollar}TMP/extract" -type f -name udpgw-server -print -quit)"
+            if [ -z "${dollar}SRC" ]; then
               echo "The official tun2proxy archive did not contain udpgw-server" >&2
               exit 26
             fi
-            cp "\$SRC" "\$BIN"
-            chmod 700 "\$BIN"
-            printf '%s\\n' "\$BIN"
+            cp "${dollar}SRC" "${dollar}BIN"
+            chmod 700 "${dollar}BIN"
+            printf '%s\n' "${dollar}BIN"
         """.trimIndent()
 
         val (exitCode, output) = runRemoteCommand(session, bootstrap, 60000L)
