@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.net.IpPrefix
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
@@ -27,6 +28,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import com.jcraft.jsch.ChannelDirectTCPIP
 import mobile.Mobile
+import etuzatun.Tun2SocksEngine
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.UserInfo
 import com.jcraft.jsch.UIKeyboardInteractive
@@ -60,6 +62,7 @@ class DnsttVpnService : VpnService() {
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
+    private var tun2socksEngine: Tun2SocksEngine? = null
     private var proxyHost: String = "127.0.0.1"
     private var proxyPort: Int = 1080
     private var dnsttPort: Int = 2222
@@ -435,6 +438,13 @@ class DnsttVpnService : VpnService() {
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dnsServer).setMtu(mtu).setBlocking(true)
+            // Keep the configured resolver reachable outside TUN for DNS bootstrap.
+            // TCP application traffic is still carried by the gVisor -> SOCKS5 -> SSH path.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val resolverIp = InetAddress.getByName(dnsServer).hostAddress
+                builder.excludeRoute(IpPrefix("$resolverIp/32"))
+                emitLog("WARN", "DNS resolver $resolverIp is excluded from TUN; DNS queries use the underlying network")
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
             vpnInterface = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
             emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$mtu; app sockets excluded")
@@ -473,25 +483,51 @@ class DnsttVpnService : VpnService() {
                 emitLog("WARN", "SSH is authenticated but internet reachability is not verified; starting TUN in DEGRADED state")
             }
             stage = "TUN"
+            startTun2Socks()
             shouldRun.set(true)
             isRunning.set(true)
             updateNotification("connected")
             if (httpsVerified) {
-                emitLog("INFO", "Tunnel verified: DNSTT -> SSH -> SOCKS5 -> HTTPS")
+                emitLog("INFO", "Tunnel verified: DNSTT -> SSH -> SOCKS5 -> gVisor TUN")
                 emitState("tunnel_started")
             } else {
                 emitLog("WARN", "Tunnel DEGRADED: SSH connected; internet traffic not yet confirmed")
                 emitState("tunnel_degraded")
             }
-            runningThread = Thread { runVpnLoop() }.apply { name = "EtuzaTunPacketLoop"; start() }
-            startTrafficStats()
-            emitLog("INFO", "TUN TCP forwarding loop started through SOCKS5")
-            emitLog("WARN", "UDP support is currently DNS-only; other UDP packets are not forwarded")
-            emitLog("INFO", "Live speed counters measure relayed TCP payload; UDP/DNS is not included")
+            emitLog("INFO", "gVisor TUN-to-SOCKS5 engine started; TCP forwarding uses a maintained TCP/IP stack")
+            emitLog("WARN", "UDP application traffic still requires SOCKS5 UDP ASSOCIATE; the current SSH relay supports TCP CONNECT only")
+            emitLog("WARN", "Live speed counters are temporarily unavailable with the gVisor engine")
         } catch (e: Exception) {
             emitLog("ERROR", "$stage stage failed: ${e.message}")
             emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
             disconnect()
+        }
+    }
+
+    private fun startTun2Socks() {
+        val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
+        // The Go engine owns and closes this duplicated descriptor; Android keeps
+        // the original ParcelFileDescriptor for the lifetime of the VPN service.
+        val engineFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
+        val engine = Tun2SocksEngine()
+        try {
+            engine.start(engineFd, "socks5://$proxyHost:$proxyPort", mtu)
+            tun2socksEngine = engine
+            emitLog("INFO", "gVisor tun2socks started on duplicated TUN fd; SOCKS5=127.0.0.1:$proxyPort")
+        } catch (e: Exception) {
+            emitLog("ERROR", "gVisor tun2socks failed to start: ${e.message}")
+            throw e
+        }
+    }
+
+    private fun stopTun2Socks() {
+        val engine = tun2socksEngine ?: return
+        tun2socksEngine = null
+        try {
+            engine.stop()
+            emitLog("INFO", "gVisor tun2socks stopped")
+        } catch (e: Exception) {
+            emitLog("WARN", "gVisor tun2socks stop error: ${e.message}")
         }
     }
 
@@ -744,6 +780,7 @@ class DnsttVpnService : VpnService() {
         emitLog("INFO", "Stopping TUN, SSH and DNSTT components")
         runningThread?.interrupt()
         runningThread = null
+        stopTun2Socks()
         pendingConnections.clear()
         synExecutor.shutdownNow()
         tcpConnections.values.forEach { it.close() }
