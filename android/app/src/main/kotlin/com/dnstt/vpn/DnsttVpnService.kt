@@ -165,30 +165,32 @@ class DnsttVpnService : VpnService() {
             emitLog("ERROR", "DNSTT domain/public key is missing")
             return false
         }
-        val candidates = listOf(dnsServer).distinct()
+        // Try the profile's primary resolver first, then the requested mobile-network fallback.
+        // Keep the port explicit so both attempts use DNS/UDP port 53.
+        val candidates = listOf(dnsServer, "169.255.187.58").distinct()
         var lastError: Exception? = null
         for ((index, resolver) in candidates.withIndex()) {
             try {
                 stopDnsttClient()
                 if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
                 if (isPortInUse(dnsttPort)) throw IllegalStateException("DNSTT local port $dnsttPort is occupied")
-                emitLog("INFO", "Starting Go DNSTT client: resolver=$resolver domain=$tunnelDomain local=127.0.0.1:$dnsttPort")
-                dnsttClient = Mobile.newClient(resolver, tunnelDomain, publicKey, "127.0.0.1:$dnsttPort")
+                emitLog("INFO", "Starting DNSTT client: resolver=$resolver:53 domain=$tunnelDomain local=127.0.0.1:$dnsttPort")
+                dnsttClient = Mobile.newClient("$resolver:53", tunnelDomain, publicKey, "127.0.0.1:$dnsttPort")
                 dnsttClient?.start()
-                if (dnsttClient?.isRunning != true) throw IllegalStateException("Go DNSTT client did not enter running state")
+                if (dnsttClient?.isRunning != true) throw IllegalStateException("DNSTT client did not enter running state")
                 if (!verifyTcpListener(dnsttPort, "DNSTT local stream")) throw IllegalStateException("DNSTT local TCP stream listener did not open")
                 dnsServer = resolver
-                if (index > 0) emitLog("WARN", "Primary DNS did not connect; switched automatically to $resolver")
-                emitLog("INFO", "DNSTT client and local stream listener are ready")
+                if (index > 0) emitLog("WARN", "Primary DNS 8.8.8.8:53 failed; switched to fallback DNS $resolver:53")
+                emitLog("INFO", "DNSTT client and local stream listener are ready via $resolver:53")
                 emitState("dnstt_started")
                 return true
             } catch (e: Exception) {
                 lastError = e
-                emitLog("WARN", "DNSTT resolver $resolver failed: " + e.message)
+                emitLog("WARN", "DNSTT resolver $resolver:53 failed: " + e.message)
                 stopDnsttClient()
             }
         }
-        emitLog("ERROR", "DNSTT resolver $dnsServer:53 failed: " + (lastError?.message ?: "unknown error"))
+        emitLog("ERROR", "Both DNS resolvers failed (8.8.8.8:53, 169.255.187.58:53): " + (lastError?.message ?: "unknown error"))
         return false
     }
 
