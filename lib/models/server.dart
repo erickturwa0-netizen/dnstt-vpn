@@ -6,6 +6,9 @@ class Server {
   final String nameserver;
   // DNSTT's default transport is DNS over UDP.
   final String transport;
+  final int dnsQuerySize;
+  final bool authoritativeMode;
+  final bool autoTune;
   final String country;
   final bool isActive;
   final String sshUser;
@@ -22,6 +25,9 @@ class Server {
     required this.pubkey,
     required this.nameserver,
     this.transport = 'udp',
+    this.dnsQuerySize = 100,
+    this.authoritativeMode = true,
+    this.autoTune = true,
     this.country = 'XX',
     this.isActive = true,
     required this.sshUser,
@@ -48,6 +54,9 @@ class Server {
       pubkey: json['publicKey'] as String? ?? json['pubkey'] as String? ?? '',
       nameserver: ns,
       transport: normalizedTransport.isEmpty ? 'udp' : normalizedTransport,
+      dnsQuerySize: (json['dnsQuerySize'] as num?)?.toInt() ?? 100,
+      authoritativeMode: json['authoritativeMode'] as bool? ?? true,
+      autoTune: json['autoTune'] as bool? ?? true,
       country: json['countryCode'] as String? ?? json['country'] as String? ?? 'XX',
       isActive: json['isActive'] as bool? ?? true,
       sshUser: json['ssh_username'] as String? ??
@@ -56,8 +65,11 @@ class Server {
       sshPass: json['ssh_password'] as String? ??
           json['ssh_pass'] as String? ??
           json['sshPass'] as String? ?? '',
-      sshHost: json['ssh_host'] as String? ?? json['sshHost'] as String? ?? json['sshServer'] as String? ?? '',
-      sshPort: (json['ssh_port'] as num?)?.toInt() ?? (json['sshPort'] as num?)?.toInt() ?? 22,
+      sshHost: json['ssh_host'] as String? ??
+          json['sshHost'] as String? ??
+          json['sshServer'] as String? ?? '',
+      sshPort: (json['ssh_port'] as num?)?.toInt() ??
+          (json['sshPort'] as num?)?.toInt() ?? 22,
       isCustom: custom || (json['isCustom'] as bool? ?? false),
       id: json['id'] as String?,
     );
@@ -71,6 +83,9 @@ class Server {
         'nameserver': nameserver,
         'transport': transport,
         'dnsTransport': transport,
+        'dnsQuerySize': dnsQuerySize,
+        'authoritativeMode': authoritativeMode,
+        'autoTune': autoTune,
         'country': country,
         'isActive': isActive,
         'ssh_user': sshUser,
@@ -92,6 +107,9 @@ class Server {
     int? sshPort,
     String? country,
     String? transport,
+    int? dnsQuerySize,
+    bool? authoritativeMode,
+    bool? autoTune,
     bool? isCustom,
     String? id,
   }) {
@@ -106,6 +124,9 @@ class Server {
       sshPort: sshPort ?? this.sshPort,
       country: country ?? this.country,
       transport: transport ?? this.transport,
+      dnsQuerySize: dnsQuerySize ?? this.dnsQuerySize,
+      authoritativeMode: authoritativeMode ?? this.authoritativeMode,
+      autoTune: autoTune ?? this.autoTune,
       isCustom: isCustom ?? this.isCustom,
       id: id ?? this.id,
       type: type,
