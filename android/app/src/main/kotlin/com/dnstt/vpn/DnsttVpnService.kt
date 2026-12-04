@@ -272,6 +272,7 @@ class DnsttVpnService : VpnService() {
     private fun stopDnsttClient() {
         dnsttClient?.let { client ->
             try {
+                client.stop()
                 Log.d(TAG, "DNSTT client stopped")
                 // Wait for port to be released
                 Thread.sleep(500)
@@ -296,6 +297,7 @@ class DnsttVpnService : VpnService() {
         val startTime = System.currentTimeMillis()
         while (isPortInUse(port) && (System.currentTimeMillis() - startTime) < maxWaitMs) {
             Log.d(TAG, "Waiting for port $port to be released...")
+            Thread.sleep(200)
         }
     }
 
