@@ -550,7 +550,7 @@ class DnsttVpnService : VpnService() {
         val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
         // Rust receives a duplicated TUN fd. Android retains the original descriptor.
         val engineFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
-        val cliArgs = "--tun-fd $engineFd --close-fd-on-drop false " +
+        val cliArgs = "tun2proxy-bin --tun-fd $engineFd --close-fd-on-drop false " +
             "--proxy socks5://$proxyHost:$proxyPort --dns virtual --dns-addr $dnsServer --verbosity info"
         val worker = Thread({
             try {
