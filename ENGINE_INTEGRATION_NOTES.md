@@ -1,0 +1,53 @@
+# ETUZA native tunnel engine integration notes
+
+Status: investigation / porting preparation only. This branch is not yet a working engine and must not be released as an APK.
+
+## Pinned upstream source
+
+- Repository: https://github.com/dnstt-xyz/dnstt_xyz_app
+- Revision: 8155cde0353433646aceacca1414913fc9a304a7
+- Main repository license: CC0-1.0
+- Slipstream submodule: https://github.com/Mygod/slipstream-rust
+- Slipstream revision: bc772dd07d9a136dbd7553b0da575526de207847
+- Slipstream license: Apache-2.0
+
+## ETUZA v575 findings
+
+The current ETUZA `DnsttVpnService.kt` only establishes a TUN interface and emits status events. It does not start a DNSTT client, authenticate SSH, read packets from the TUN file descriptor, or forward application traffic. A Connected status from this implementation is therefore not proof of working internet traffic.
+
+The Flutter contract currently uses:
+- Method channel: `com.dnstt.vpn/engine`
+- Event channel: `vpn_status`
+- Start extras: `pubkey`, `domain`, `nameserver`, `ssh_user`, `ssh_pass`, `dnstt_local`, `socks_local`, `mtu`, `transport`
+- Existing status events include `dnstt_started`, `ssh_connected`, `tunnel_started`, `tunnel_failed`, `ssh_failed`, `disconnected`
+
+## Upstream engine components
+
+The pinned upstream implementation contains:
+- Go gomobile DNSTT client exposed as `mobile.Mobile.newClient(...)`
+- Kotlin VPN packet loop with IPv4/TCP/UDP processing
+- SOCKS5 client and TCP connection state machine
+- Rust Slipstream client launched as an Android subprocess named `libslipstream_client.so`
+- SSH client based on JSch
+
+Slipstream is a subprocess, not a JNI library. DNSTT uses the generated gomobile AAR.
+
+## Integration blockers that must be resolved before activation
+
+1. Port the upstream VPN packet loop and its packet/header helper classes into ETUZA's `com.dnstt.vpn` package, preserving the existing Flutter channels and status event contract.
+2. Build the Go gomobile AAR for both Android ARM ABIs and add it to Gradle dependencies.
+3. Build the pinned Slipstream submodule for `armeabi-v7a` and `arm64-v8a`; verify the produced executable filename and runtime extraction permissions.
+4. The upstream SSH helper hard-codes local forwarding ports. Verify the DNSTT local SOCKS endpoint and SSH target mapping before reuse; do not assume ETUZA's current `127.0.0.1:2222` and `127.0.0.1:1080` extras match it.
+5. The upstream VPN service's SSH mode assumes a SOCKS proxy already exists. ETUZA must explicitly orchestrate DNSTT/Slipstream -> SSH -> final SOCKS proxy and verify each hop.
+6. Confirm the website profile schema supplies the actual SSH host/port and protocol-specific values needed by the engine. Do not treat SSH username/password alone as a complete server endpoint.
+7. Add packet-level and end-to-end traffic tests. A successful TUN establish or local SOCKS listener is insufficient; verify a real HTTPS request through the tunnel and test DNS, WhatsApp, and Telegram traffic on a device.
+
+## Release gate
+
+Do not merge or publish until:
+- Both ARM ABIs build and package correctly.
+- DNSTT and Slipstream each pass a real proxied HTTPS connectivity check.
+- SSH chaining is authenticated and tested independently over both transports.
+- Disconnect reliably closes the TUN, native client, SSH session, sockets, and subprocess.
+- Existing ETUZA signing key and updater compatibility are preserved.
+- No Hev / hevTun2Socks dependency is introduced.
