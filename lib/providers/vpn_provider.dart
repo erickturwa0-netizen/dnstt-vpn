@@ -63,7 +63,7 @@ class VpnProvider extends ChangeNotifier {
           _status = VpnStatus.connecting;
           break;
         case 'ssh_connected':
-          _stage = 'Connecting SSH...';
+          _stage = 'SSH authenticated';
           _status = VpnStatus.connecting;
           break;
         case 'tunnel_started':
@@ -132,6 +132,8 @@ class VpnProvider extends ChangeNotifier {
         nameserver: server.udpTarget,
         sshUser: server.sshUser,
         sshPass: server.sshPass,
+        sshHost: server.sshHost,
+        sshPort: server.sshPort,
         transport: server.transport,
       );
     } catch (e) {
