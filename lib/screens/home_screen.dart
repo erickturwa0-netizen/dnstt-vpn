@@ -230,7 +230,7 @@ class HomeScreen extends StatelessWidget {
                         constraints: const BoxConstraints(maxHeight: 175),
                         child: SingleChildScrollView(
                           reverse: true,
-                          child: SelectableText(vpn.logs.join('\\n'),
+                          child: SelectableText(vpn.logs.join('\n'),
                             style: const TextStyle(color: Color(0xFFB8C3D1),
                               fontSize: 10, height: 1.4, fontFamily: 'monospace')),
                         ),
