@@ -51,3 +51,19 @@ Do not merge or publish until:
 - Disconnect reliably closes the TUN, native client, SSH session, sockets, and subprocess.
 - Existing ETUZA signing key and updater compatibility are preserved.
 - No Hev / hevTun2Socks dependency is introduced.
+
+
+## Follow-up audit (2026-12-04)
+
+Additional files inspected:
+- ETUZA `MainActivity.kt`, `Server` model and `VpnService` Dart bridge.
+- Upstream `DnsttVpnService.kt`, `SlipstreamBridge.kt`, `Socks5Client.kt`, `AndroidManifest.xml`, and Go `mobile/mobile.go`.
+
+Confirmed details:
+- ETUZA's existing MethodChannel/EventChannel can be preserved; the current Android bridge sends the profile values as intent extras to the service.
+- ETUZA's `Server` model currently has no separate SSH host or SSH port. It has only the tunnel domain, resolver, public key, and SSH credentials. This means a distinct SSH endpoint cannot be selected from the current profile data without a schema change.
+- The upstream Go DNSTT client supports a socket-protection callback. It must call Android `VpnService.protect(fd)` for the DNS UDP socket to prevent recursive routing into the TUN.
+- The upstream Slipstream bridge starts `libslipstream_client.so` using ProcessBuilder. Its current resolver argument construction adds `:53`, so ETUZA must normalize resolver values that may already include a port.
+- The upstream VPN service expects a SOCKS endpoint for packet forwarding. SSH mode is not itself an SSH login implementation; SSH session startup and readiness must be completed separately before the VPN data plane is marked connected.
+
+Current status remains preparation/audit. No native engine source has yet been ported, no Go AAR or Rust binaries have been built, and no new APK has been generated.
