@@ -10,6 +10,8 @@ class Server {
   final bool isActive;
   final String sshUser;
   final String sshPass;
+  final String sshHost;
+  final int sshPort;
   final bool isCustom;
   final String? id;
 
@@ -24,6 +26,8 @@ class Server {
     this.isActive = true,
     required this.sshUser,
     required this.sshPass,
+    this.sshHost = '',
+    this.sshPort = 22,
     this.isCustom = false,
     this.id,
   });
@@ -52,6 +56,8 @@ class Server {
       sshPass: json['ssh_password'] as String? ??
           json['ssh_pass'] as String? ??
           json['sshPass'] as String? ?? '',
+      sshHost: json['ssh_host'] as String? ?? json['sshHost'] as String? ?? json['sshServer'] as String? ?? '',
+      sshPort: (json['ssh_port'] as num?)?.toInt() ?? (json['sshPort'] as num?)?.toInt() ?? 22,
       isCustom: custom || (json['isCustom'] as bool? ?? false),
       id: json['id'] as String?,
     );
@@ -69,6 +75,8 @@ class Server {
         'isActive': isActive,
         'ssh_user': sshUser,
         'ssh_pass': sshPass,
+        'ssh_host': sshHost,
+        'ssh_port': sshPort,
         'isCustom': isCustom,
         if (id != null) 'id': id,
       };
@@ -80,6 +88,8 @@ class Server {
     String? nameserver,
     String? sshUser,
     String? sshPass,
+    String? sshHost,
+    int? sshPort,
     String? country,
     String? transport,
     bool? isCustom,
@@ -92,6 +102,8 @@ class Server {
       nameserver: nameserver ?? this.nameserver,
       sshUser: sshUser ?? this.sshUser,
       sshPass: sshPass ?? this.sshPass,
+      sshHost: sshHost ?? this.sshHost,
+      sshPort: sshPort ?? this.sshPort,
       country: country ?? this.country,
       transport: transport ?? this.transport,
       isCustom: isCustom ?? this.isCustom,
