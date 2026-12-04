@@ -495,7 +495,7 @@ class DnsttVpnService : VpnService() {
             // TCP application traffic is still carried by the gVisor -> SOCKS5 -> SSH path.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val resolverIp = InetAddress.getByName(dnsServer).hostAddress
-                builder.excludeRoute(IpPrefix("$resolverIp/32"))
+                builder.excludeRoute(IpPrefix(InetAddress.getByName(resolverIp), 32))
                 emitLog("WARN", "DNS resolver $resolverIp is excluded from TUN; DNS queries use the underlying network")
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
@@ -561,7 +561,7 @@ class DnsttVpnService : VpnService() {
         val engineFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
         val engine = Tun2SocksEngine()
         try {
-            engine.start(engineFd, "socks5://$proxyHost:$proxyPort", mtu)
+            engine.start(engineFd.toLong(), "socks5://$proxyHost:$proxyPort", mtu.toLong())
             tun2socksEngine = engine
             emitLog("INFO", "gVisor tun2socks started on duplicated TUN fd; SOCKS5=127.0.0.1:$proxyPort")
         } catch (e: Exception) {
