@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'home_screen.dart';
 import 'config_screen.dart';
 import 'profile_screen.dart';
+import 'settings_screen.dart';
+import 'logs_screen.dart';
 
 class MainShell extends StatefulWidget {
   const MainShell({super.key});
@@ -17,36 +19,29 @@ class _MainShellState extends State<MainShell> {
     HomeScreen(),
     ConfigScreen(),
     ProfileScreen(),
+    LogsScreen(),
+    SettingsScreen(),
   ];
 
   @override
   Widget build(BuildContext context) {
+    const bg = Color(0xFF101827);
+    const blue = Color(0xFF168BFF);
     return Scaffold(
-      body: IndexedStack(
-        index: _index,
-        children: _pages,
-      ),
+      backgroundColor: const Color(0xFF080B12),
+      body: IndexedStack(index: _index, children: _pages),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: (i) => setState(() => _index = i),
-        backgroundColor: const Color(0xFF0D1117),
-        indicatorColor: const Color(0xFF00C853).withOpacity(0.2),
+        backgroundColor: bg,
+        indicatorColor: blue.withOpacity(.16),
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
         destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home, color: Color(0xFF00C853)),
-            label: 'Home',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.dns_outlined),
-            selectedIcon: Icon(Icons.dns, color: Color(0xFF00C853)),
-            label: 'Config',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline),
-            selectedIcon: Icon(Icons.person, color: Color(0xFF00C853)),
-            label: 'Profile',
-          ),
+          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home, color: blue), label: 'Home'),
+          NavigationDestination(icon: Icon(Icons.dns_outlined), selectedIcon: Icon(Icons.dns, color: blue), label: 'Servers'),
+          NavigationDestination(icon: Icon(Icons.folder_copy_outlined), selectedIcon: Icon(Icons.folder_copy, color: blue), label: 'Profiles'),
+          NavigationDestination(icon: Icon(Icons.terminal_outlined), selectedIcon: Icon(Icons.terminal, color: blue), label: 'Logs'),
+          NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings, color: blue), label: 'Settings'),
         ],
       ),
     );
