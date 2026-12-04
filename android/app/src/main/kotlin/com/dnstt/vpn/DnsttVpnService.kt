@@ -98,7 +98,6 @@ class DnsttVpnService : VpnService() {
     private var synExecutor = Executors.newFixedThreadPool(16)
 
     // Semaphore to limit concurrent SOCKS5 handshakes through the tunnel
-    private val handshakeSemaphore = Semaphore(3)
     private val uploadBytes = java.util.concurrent.atomic.AtomicLong(0)
     private val downloadBytes = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile private var trafficStatsThread: Thread? = null
@@ -198,7 +197,6 @@ class DnsttVpnService : VpnService() {
      */
     /**
      * Performs a real HTTPS request through SOCKS5. Reads are exact because TCP may
-     * return fewer bytes than requested. A failed probe is diagnostic only: it must
      * not tear down an authenticated DNSTT + SSH session.
      */
     private fun verifyTunnelConnection(timeoutMs: Int = 15000): Boolean {
@@ -248,7 +246,7 @@ class DnsttVpnService : VpnService() {
             tlsSocket.startHandshake()
             val tlsOut = tlsSocket.outputStream
             tlsOut.write(
-                "GET /?format=text HTTP/1.1\\r\\nHost: $targetHost\\r\\nConnection: close\\r\\n\\r\\n"
+                "GET /?format=text HTTP/1.1\r\nHost: $targetHost\r\nConnection: close\r\n\r\n"
                     .toByteArray(Charsets.US_ASCII)
             )
             tlsOut.flush()
@@ -298,7 +296,6 @@ class DnsttVpnService : VpnService() {
         val startTime = System.currentTimeMillis()
         while (isPortInUse(port) && (System.currentTimeMillis() - startTime) < maxWaitMs) {
             Log.d(TAG, "Waiting for port $port to be released...")
-            Thread.sleep(200)
         }
     }
 
@@ -398,7 +395,6 @@ class DnsttVpnService : VpnService() {
         socksServer = null
         socksAcceptThread?.interrupt()
         socksAcceptThread = null
-    }
 
     private fun connect() {
         if (isRunning.get()) return
@@ -498,7 +494,6 @@ class DnsttVpnService : VpnService() {
                 val length = inputStream.channel.read(packet)
                 if (length > 0) {
                     packet.flip()
-                    val packetBytes = ByteArray(length)
                     packet.get(packetBytes)
 
                     val ipHeader = IPv4Header.parse(packetBytes)
@@ -598,7 +593,6 @@ class DnsttVpnService : VpnService() {
 
                         if (tcpConnection.handleSyn(clientSeqNum)) {
                             tcpConnections[connectionId] = tcpConnection
-                            Log.d(TAG, "New TCP connection: $connectionId")
                         } else {
                             Log.e(TAG, "Failed to establish connection: $connectionId")
                         }
@@ -698,7 +692,6 @@ class DnsttVpnService : VpnService() {
 
             } catch (e: Exception) {
                 Log.e(TAG, "DNS forwarding failed", e)
-            }
         }.start()
     }
 
@@ -798,7 +791,6 @@ class DnsttVpnService : VpnService() {
         // Use correct protocol name based on transport type
         val protocolName = "DNSTT"
 
-        val (title, text, icon) = when (state) {
             "connecting" -> Triple(
                 "$protocolName VPN Connecting...",
                 "Establishing tunnel via $dnsServer",
@@ -898,7 +890,6 @@ private class SinglePasswordKeyboardInteractive(
         destination: String?,
         name: String?,
         instruction: String?,
-        prompt: Array<String>?,
         echo: BooleanArray?
     ): Array<String>? {
         // This profile stores one secret, so only a single prompt can be answered safely.
@@ -998,7 +989,6 @@ data class IPv4Header(
 
         buffer.put(sourceIp.address)
         buffer.put(destinationIp.address)
-
         // Calculate checksum
         val array = buffer.array()
         val checksum = calculateChecksum(array, 0, buffer.position())
@@ -1098,7 +1088,6 @@ fun calculateChecksum(data: ByteArray, offset: Int, length: Int): Int {
         sum += word
         i += 2
     }
-    if (length % 2 != 0) {
         sum += (data[length - 1].toInt() and 0xFF) shl 8
     }
     while (sum shr 16 > 0) {
