@@ -60,8 +60,6 @@ class VpnProvider extends ChangeNotifier {
     if (parts.length < 5) return;
     final up = int.tryParse(parts[1]) ?? 0;
     final down = int.tryParse(parts[2]) ?? 0;
-    final totalUp = int.tryParse(parts[3]) ?? _totalUploadBytes;
-    final totalDown = int.tryParse(parts[4]) ?? _totalDownloadBytes;
     _uploadSpeed = up * 8 / 1000000;
     _downloadSpeed = down * 8 / 1000000;
     _totalUploadBytes += up;
