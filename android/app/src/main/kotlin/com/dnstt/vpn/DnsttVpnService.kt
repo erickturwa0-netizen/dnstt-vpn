@@ -45,8 +45,13 @@ class DnsttVpnService : VpnService() {
                 val nameserver = intent.getStringExtra("nameserver") ?: "8.8.8.8:53"
                 val sshUser = intent.getStringExtra("ssh_user") ?: ""
                 val sshPass = intent.getStringExtra("ssh_pass") ?: ""
+                val requestedMtu = intent.getIntExtra("mtu", 1280)
+                val mtu = if (requestedMtu in 1280..1500) requestedMtu else 1280
+                val socksAddress = intent.getStringExtra("socks_listen_address") ?: "127.0.0.1"
+                val socksPort = intent.getIntExtra("socks_listen_port", 10880)
+                    .takeIf { it in 1024..65535 } ?: 10880
                 startForeground(NOTIF_ID, buildNotification("Connecting..."))
-                startPipeline(pubkey, domain, nameserver, sshUser, sshPass)
+                startPipeline(pubkey, domain, nameserver, sshUser, sshPass, mtu, socksAddress, socksPort)
             }
             ACTION_STOP -> {
                 stopPipeline()
@@ -149,7 +154,8 @@ class DnsttVpnService : VpnService() {
 
     private fun startPipeline(
         pubkey: String, domain: String, nameserver: String,
-        sshUser: String, sshPass: String
+        sshUser: String, sshPass: String,
+        mtu: Int, socksAddress: String, socksPort: Int
     ) {
         if (isRunning.getAndSet(true)) return
         Thread {
@@ -165,9 +171,10 @@ class DnsttVpnService : VpnService() {
                 }
                 emit("ssh_connected")
 
+                Log.i(TAG, "Network settings: MTU=$mtu, SOCKS5 endpoint=$socksAddress:$socksPort")
                 val builder = Builder()
                     .setSession("ETUZA TUNNEL PLUS")
-                    .setMtu(1200)
+                    .setMtu(mtu)
                     .addAddress("10.0.0.2", 32)
                     .addRoute("0.0.0.0", 0)
                     .addDnsServer(selectedResolver)
