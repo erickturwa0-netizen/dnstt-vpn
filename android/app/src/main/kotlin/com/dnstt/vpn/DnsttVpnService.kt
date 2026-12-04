@@ -111,6 +111,7 @@ class DnsttVpnService : VpnService() {
                 mtu = intent.getIntExtra("mtu", 1280).coerceIn(1280, 1500)
                 proxyPort = intent.getIntExtra("socks_listen_port", 1080).coerceIn(1024, 65535)
                 transportType = intent.getStringExtra("transport") ?: "udp"
+                createNotificationChannel()
                 startForeground(NOTIFICATION_ID, createNotification("connecting"))
                 Thread { connect() }.start()
                 return START_STICKY
@@ -426,7 +427,7 @@ class DnsttVpnService : VpnService() {
             runningThread = Thread { runVpnLoop() }.apply { name = "EtuzaTunPacketLoop"; start() }
             emitLog("INFO", "TUN packet forwarding loop started")
         } catch (e: Exception) {
-            emitLog("ERROR", "$stage stage failed: undefined")
+            emitLog("ERROR", "$stage stage failed: ${e.message}
             emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
             disconnect()
         }
