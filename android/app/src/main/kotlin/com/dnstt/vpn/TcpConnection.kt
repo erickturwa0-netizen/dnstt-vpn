@@ -14,7 +14,9 @@ class TcpConnection(
     val destIp: InetAddress,
     val destPort: Int,
     private val vpnOutput: FileOutputStream,
-    private val socks5Client: Socks5Client
+    private val socks5Client: Socks5Client,
+    private val onUploadBytes: (Long) -> Unit = {},
+    private val onDownloadBytes: (Long) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "TcpConnection"
@@ -72,6 +74,7 @@ class TcpConnection(
                 if (payload.isNotEmpty()) {
                     // Forward data to SOCKS5 proxy
                     socks5Client.send(payload)
+                    onUploadBytes(payload.size.toLong())
 
                     // Update expected client sequence
                     clientSeq = seqNum + payload.size
@@ -147,6 +150,7 @@ class TcpConnection(
         )
 
         sendTcpPacket(tcpHeader, data)
+        onDownloadBytes(data.size.toLong())
 
         // Update our sequence number
         ourSeq.addAndGet(data.size.toLong())
