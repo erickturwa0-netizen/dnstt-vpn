@@ -97,7 +97,7 @@ class DnsttVpnService : VpnService() {
     // Track SYN packets being processed asynchronously to avoid duplicate handling
     private val pendingConnections: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
-    // Thread pool for async SYN processing (slipstream SOCKS5 handshake goes through tunnel)
+    // Legacy packet-loop executor retained for compatibility; the active TUN data plane uses gVisor.
     private var synExecutor = Executors.newFixedThreadPool(16)
 
     // Semaphore to limit concurrent SOCKS5 handshakes through the tunnel
