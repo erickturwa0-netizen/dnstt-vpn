@@ -454,6 +454,10 @@ class DnsttVpnService : VpnService() {
                 ASSET="tun2proxy-aarch64-unknown-linux-gnu.zip"
                 SHA="e9d7aaa265ccb4f8fa12c1e6438debee6a20abc36175e304bbf3b7197c63fb33"
                 ;;
+              armv7l|armv7)
+                ASSET="tun2proxy-armv7-unknown-linux-musleabihf.zip"
+                SHA="0faf2384052bc6202e0a2b37f4b4c78cb5c0549aa0f99411d5b84cc2ed575053"
+                ;;
               *)
                 echo "Unsupported VPS CPU architecture: ${dollar}ARCH (supported: x86_64, aarch64)" >&2
                 exit 22
@@ -507,14 +511,11 @@ class DnsttVpnService : VpnService() {
             ?: throw IllegalStateException("Remote UDP gateway installer did not return its binary path")
 
         val server = session.openChannel("exec") as com.jcraft.jsch.ChannelExec
-        val sink = object : java.io.OutputStream() {
-            override fun write(value: Int) = Unit
-            override fun write(buffer: ByteArray, offset: Int, length: Int) = Unit
-        }
+        val serverOutput = java.io.ByteArrayOutputStream()
         server.setCommand("exec \"$binary\" -l 127.0.0.1:$UDPGW_REMOTE_PORT")
         server.setInputStream(null)
-        server.setOutputStream(sink)
-        server.setErrStream(sink)
+        server.setOutputStream(serverOutput)
+        server.setErrStream(serverOutput)
         server.connect(10000)
         udpGatewayExecChannel = server
 
@@ -532,7 +533,8 @@ class DnsttVpnService : VpnService() {
                 return UDPGW_REMOTE_PORT
             } catch (e: Exception) {
                 if (server.isClosed) {
-                    throw IllegalStateException("Remote UDP gateway exited during startup (exit=${server.exitStatus}); check VPS shell permissions and architecture")
+                    val details = serverOutput.toString("UTF-8").trim().takeLast(500)
+                    throw IllegalStateException("Remote UDP gateway exited during startup (exit=${server.exitStatus}); check VPS shell permissions, CPU architecture and port $UDPGW_REMOTE_PORT. ${details}")
                 }
                 Thread.sleep(250)
             } finally {
@@ -872,7 +874,7 @@ class DnsttVpnService : VpnService() {
             if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
             stage = "UDPGW"
             val udpGatewayPort = startUdpGateway(session)
-            emitLog("INFO", "UDP data plane ready: tun2proxy UDPGW -> SOCKS5 -> SSH direct-tcpip -> VPS 127.0.0.1:$UDPGW_REMOTE_PORT")
+            emitLog("INFO", "UDP data plane ready: tun2proxy UDPGW -> SOCKS5 -> SSH direct-tcpip -> VPS 127.0.0.1:$udpGatewayPort")
             if (!probeUdpGatewayDns()) throw IllegalStateException("UDPGW DNS/UDP egress probe failed; check VPS outbound UDP port 53 and resolver $dnsServer")
             stage = "TUN"
             // Do not wait for a single public HTTPS endpoint. Bring up the packet
