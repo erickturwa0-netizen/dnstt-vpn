@@ -43,9 +43,9 @@ func (e *Tun2SocksEngine) Start(tunFD int, proxyAddress string, mtu int) error {
 		TCPReceiveBufferSize:     "4MB",
 	}
 	engine.Insert(key)
-	if err := engine.Start(); err != nil {
-		return err
-	}
+	// upstream engine.Start() has no error return; startup failures are logged
+	// by the engine itself. Validate all caller-controlled inputs above.
+	engine.Start()
 	e.running = true
 	return nil
 }
@@ -57,7 +57,7 @@ func (e *Tun2SocksEngine) Stop() error {
 	if !e.running {
 		return nil
 	}
-	err := engine.Stop()
+	engine.Stop()
 	e.running = false
-	return err
+	return nil
 }
