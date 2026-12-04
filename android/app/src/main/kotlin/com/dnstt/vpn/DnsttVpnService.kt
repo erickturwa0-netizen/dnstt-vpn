@@ -659,6 +659,27 @@ class DnsttVpnService : VpnService() {
         return true
     }
 
+    private fun selectUdpGatewayDns() {
+        val candidates = listOf(dnsServer, "169.255.187.58", "8.8.8.8").distinct()
+        var lastError: Exception? = null
+        for (resolver in candidates) {
+            dnsServer = resolver
+            try {
+                probeUdpGatewayDns()
+                if (resolver != candidates.first()) {
+                    emitLog("WARN", "Primary resolver UDP test failed; selected working DNS/UDP resolver $resolver:53")
+                }
+                return
+            } catch (e: Exception) {
+                lastError = e
+                emitLog("WARN", "UDPGW DNS/UDP probe failed via $resolver:53: ${e.message}")
+            }
+        }
+        throw IllegalStateException(
+            "No configured UDP DNS resolver answered through SSH UDPGW (tried ${candidates.joinToString()}); ${lastError?.message}"
+        )
+    }
+
     private fun stopUdpGateway() {
         try { udpGatewayExecChannel?.disconnect() } catch (_: Exception) {}
         udpGatewayExecChannel = null
@@ -836,15 +857,9 @@ class DnsttVpnService : VpnService() {
             if (transportType != "udp" && transportType != "dnstt") {
                 throw IllegalArgumentException("This integrated engine currently supports DNSTT over UDP only; selected transport=$transportType")
             }
-            // Start the outer DNS/UDP transport before establishing TUN so the
-            // selected primary/fallback resolver is applied to Android's VPN DNS config.
+            // Start DNSTT while the device's ordinary network is still active.
+            // Android TUN is established later with the resolver that passes the UDPGW probe.
             if (!startDnsttClient()) throw IllegalStateException("DNSTT startup failed")
-            val builder = Builder().setSession("ETUZA TUNNEL PLUS")
-                .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
-                .addDnsServer(dnsServer).setMtu(mtu).setBlocking(true)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
-            vpnInterface = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
-            emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$mtu DNS=$dnsServer:53; app sockets excluded")
             stage = "SSH"
             emitLog("INFO", "Opening SSH through DNSTT local TCP forward 127.0.0.1:$dnsttPort (profile SSH target: $sshHost:$sshPort)")
             // Mobile.newClient exposes a raw TCP stream listener, not a local SOCKS5
@@ -877,8 +892,14 @@ class DnsttVpnService : VpnService() {
             stage = "UDPGW"
             val udpGatewayPort = startUdpGateway(session)
             emitLog("INFO", "UDP data plane ready: tun2proxy UDPGW -> SOCKS5 -> SSH direct-tcpip -> VPS 127.0.0.1:$udpGatewayPort")
-            if (!probeUdpGatewayDns()) throw IllegalStateException("UDPGW DNS/UDP egress probe failed; check VPS outbound UDP port 53 and resolver $dnsServer")
+            selectUdpGatewayDns()
             stage = "TUN"
+            val builder = Builder().setSession("ETUZA TUNNEL PLUS")
+                .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
+                .addDnsServer(dnsServer).setMtu(mtu).setBlocking(true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
+            vpnInterface = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
+            emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$mtu DNS=$dnsServer:53; app sockets excluded")
             // Do not wait for a single public HTTPS endpoint. Bring up the packet
             // engine as soon as SSH/SOCKS5 are ready, then verify asynchronously.
             shouldRun.set(true)
