@@ -5,6 +5,11 @@ plugins {
 }
 
 android {
+    packagingOptions {
+        jniLibs {
+            pickFirsts += ["**/libgojni.so"]
+        }
+    }
     namespace = "com.dnstt.vpn"
     compileSdk = 34
 
