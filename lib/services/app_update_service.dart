@@ -10,8 +10,11 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'notification_service.dart';
 
 class AppUpdateService with WidgetsBindingObserver {
-  AppUpdateService(this.navigatorKey);
+  AppUpdateService(this.navigatorKey) {
+    instance = this;
+  }
 
+  static AppUpdateService? instance;
   final GlobalKey<NavigatorState> navigatorKey;
   static const MethodChannel _native = MethodChannel('com.dnstt.vpn/updater');
   static const String _releaseApi =
@@ -25,7 +28,10 @@ class AppUpdateService with WidgetsBindingObserver {
     unawaited(check(silent: true));
   }
 
-  void dispose() => WidgetsBinding.instance.removeObserver(this);
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (identical(instance, this)) instance = null;
+  }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -34,7 +40,7 @@ class AppUpdateService with WidgetsBindingObserver {
     }
   }
 
-  Future<void> check({bool silent = false}) async {
+  Future<void> check({bool silent = false, bool forcePrompt = false}) async {
     if (_checking) return;
     _checking = true;
     try {
@@ -50,6 +56,7 @@ class AppUpdateService with WidgetsBindingObserver {
       final release = jsonDecode(response.body) as Map<String, dynamic>;
       final tag = (release['tag_name'] ?? '').toString();
       final latest = tag.startsWith('v') ? tag.substring(1) : tag;
+      final notes = (release['body'] ?? '').toString().trim();
       final packageInfo = await PackageInfo.fromPlatform();
       final current = packageInfo.version;
       if (_compare(latest, current) <= 0) {
@@ -76,9 +83,12 @@ class AppUpdateService with WidgetsBindingObserver {
         await NotificationService.showUpdateAvailable(latest);
         await prefs.setString('last_update_notice', latest);
       }
-      if (_promptedVersion != latest && !_dialogVisible) {
+      final wasDeferred = prefs.getString('last_update_later') == latest;
+      if (_promptedVersion != latest &&
+          !_dialogVisible &&
+          (forcePrompt || !wasDeferred)) {
         _promptedVersion = latest;
-        _showUpdateDialog(latest, url);
+        _showUpdateDialog(latest, url, notes);
       }
     } catch (_) {
       if (!silent) _showMessage('Update check failed',
@@ -88,19 +98,38 @@ class AppUpdateService with WidgetsBindingObserver {
     }
   }
 
-  void _showUpdateDialog(String version, String url) {
+  void _showUpdateDialog(String version, String url, String notes) {
     final context = navigatorKey.currentState?.overlay?.context;
     if (context == null || _dialogVisible) return;
     _dialogVisible = true;
+    final whatsNew = notes.isEmpty ? 'Bug fixes and improvements.' : notes;
     showDialog<void>(
       context: context,
       barrierDismissible: true,
       builder: (dialogContext) => AlertDialog(
         title: const Text('UPDATE AVAILABLE'),
-        content: Text('A new version ($version) of ETUZA TUNNEL PLUS is ready. Download it now? The download continues even if you close the app.'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('ETUZA TUNNEL PLUS $version'),
+              const SizedBox(height: 12),
+              const Text('WHAT’S NEW', style: TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 6),
+              SelectableText(whatsNew),
+              const SizedBox(height: 12),
+              const Text('The download continues in the background and can resume after a connection interruption.'),
+            ],
+          ),
+        ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
+            onPressed: () async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString('last_update_later', version);
+              if (dialogContext.mounted) Navigator.pop(dialogContext);
+            },
             child: const Text('LATER'),
           ),
           FilledButton(
@@ -108,7 +137,7 @@ class AppUpdateService with WidgetsBindingObserver {
               Navigator.pop(dialogContext);
               await _download(url, version);
             },
-            child: const Text('DOWNLOAD UPDATE'),
+            child: const Text('UPDATE NOW'),
           ),
         ],
       ),
