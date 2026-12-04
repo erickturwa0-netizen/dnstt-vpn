@@ -67,6 +67,7 @@ class DnsttVpnService : VpnService() {
     private var dnsServer: String = "8.8.8.8"
     private var tunnelDomain: String = ""
     private var publicKey: String = ""
+    private var serverName: String = "ETUZA server"
     private var sshHost: String = ""
     private var sshPort: Int = 22
     private var sshUsername: String = ""
@@ -119,6 +120,7 @@ class DnsttVpnService : VpnService() {
                 sshAuthMode = intent.getStringExtra("ssh_auth_mode")?.lowercase() ?: "password"
                 val dnsttLocal = intent.getStringExtra("dnstt_local") ?: "127.0.0.1:2222"
                 dnsttPort = dnsttLocal.substringAfterLast(':', "2222").toIntOrNull()?.coerceIn(1024, 65535) ?: 2222
+                serverName = intent.getStringExtra("server_name") ?: "ETUZA server"
                 sshHost = intent.getStringExtra("ssh_host") ?: ""
                 sshPort = intent.getIntExtra("ssh_port", 22).coerceIn(1, 65535)
                 mtu = intent.getIntExtra("mtu", 1280).coerceIn(1280, 1500)
@@ -429,6 +431,15 @@ class DnsttVpnService : VpnService() {
         try {
             uploadBytes.set(0)
             downloadBytes.set(0)
+            emitLog("INFO", "Server: $serverName")
+            emitLog("INFO", "DNSTT domain: $tunnelDomain")
+            emitLog("INFO", "DNS resolver: $dnsServer:53")
+            emitLog("INFO", "Transport: DNSTT over DNS/UDP")
+            emitLog("INFO", "DNSTT local endpoint: 127.0.0.1:$dnsttPort")
+            emitLog("INFO", "Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
+            emitLog("INFO", "SSH user: $sshUsername")
+            emitLog("INFO", "SSH password and private key are hidden for security")
+            emitLog("INFO", "VPN permission granted by Android")
             emitLog("INFO", "VPN connection sequence started")
             createNotificationChannel()
             acquireWakeLock()
@@ -481,7 +492,9 @@ class DnsttVpnService : VpnService() {
             emitState("tunnel_started")
             runningThread = Thread { runVpnLoop() }.apply { name = "EtuzaTunPacketLoop"; start() }
             startTrafficStats()
-            emitLog("INFO", "TUN packet forwarding loop started")
+            emitLog("INFO", "TUN TCP forwarding loop started through SOCKS5")
+            emitLog("WARN", "UDP support is currently DNS-only; other UDP packets are not forwarded")
+            emitLog("INFO", "Live speed counters measure relayed TCP payload; UDP/DNS is not included")
         } catch (e: Exception) {
             emitLog("ERROR", "$stage stage failed: ${e.message}")
             emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
