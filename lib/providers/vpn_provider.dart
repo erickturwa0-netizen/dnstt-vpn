@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../models/server.dart';
 import '../services/notification_service.dart';
 import '../services/vpn_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 enum VpnStatus { disconnected, connecting, connected, disconnecting }
 
@@ -12,6 +13,10 @@ class VpnProvider extends ChangeNotifier {
   String _currentIp = '—';
   double _downloadSpeed = 0;
   double _uploadSpeed = 0;
+  int _totalDownloadBytes = 0;
+  int _totalUploadBytes = 0;
+  double get totalDownloadMb => _totalDownloadBytes / (1024 * 1024);
+  double get totalUploadMb => _totalUploadBytes / (1024 * 1024);
   int _ping = 0;
   Duration _connectionTime = Duration.zero;
   Timer? _statsTimer;
@@ -42,11 +47,39 @@ class VpnProvider extends ChangeNotifier {
 
   final VpnService _vpnService = VpnService();
 
-  VpnProvider() { _listenStatus(); }
+  VpnProvider() { _loadTrafficTotals(); _listenStatus(); }
+
+  Future<void> _loadTrafficTotals() async {
+    final prefs = await SharedPreferences.getInstance();
+    _totalDownloadBytes = prefs.getInt('vpn_total_download_bytes') ?? 0;
+    _totalUploadBytes = prefs.getInt('vpn_total_upload_bytes') ?? 0;
+    notifyListeners();
+  }
+
+  void _handleTraffic(List<String> parts) {
+    if (parts.length < 5) return;
+    final up = int.tryParse(parts[1]) ?? 0;
+    final down = int.tryParse(parts[2]) ?? 0;
+    final totalUp = int.tryParse(parts[3]) ?? _totalUploadBytes;
+    final totalDown = int.tryParse(parts[4]) ?? _totalDownloadBytes;
+    _uploadSpeed = up * 8 / 1000000;
+    _downloadSpeed = down * 8 / 1000000;
+    _totalUploadBytes += up;
+    _totalDownloadBytes += down;
+    SharedPreferences.getInstance().then((prefs) {
+      prefs.setInt('vpn_total_upload_bytes', _totalUploadBytes);
+      prefs.setInt('vpn_total_download_bytes', _totalDownloadBytes);
+    });
+    notifyListeners();
+  }
 
   void _listenStatus() {
     _statusSub?.cancel();
     _statusSub = _vpnService.statusStream.listen((event) {
+      if (event.startsWith('traffic|')) {
+        _handleTraffic(event.split('|'));
+        return;
+      }
       if (event.startsWith('log|')) {
         final parts = event.split('|');
         final level = parts.length > 1 ? parts[1] : 'INFO';
@@ -110,6 +143,8 @@ class VpnProvider extends ChangeNotifier {
   Future<void> connect(Server server) async {
     if (_status == VpnStatus.connecting || _status == VpnStatus.connected) return;
     _status = VpnStatus.connecting;
+    _downloadSpeed = 0;
+    _uploadSpeed = 0;
     _connectedServer = server;
     _logs.clear();
     _addLog('CONNECT REQUESTED: ${server.name}');
@@ -152,6 +187,8 @@ class VpnProvider extends ChangeNotifier {
     notifyListeners();
     try { await _vpnService.stop(); } catch (_) {}
     _statsTimer?.cancel();
+    _downloadSpeed = 0;
+    _uploadSpeed = 0;
     _status = VpnStatus.disconnected;
     _connectedServer = null;
     _stage = '';
