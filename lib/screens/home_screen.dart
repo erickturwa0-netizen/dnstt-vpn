@@ -3,13 +3,13 @@ import 'package:provider/provider.dart';
 import '../providers/vpn_provider.dart';
 import '../providers/server_provider.dart';
 
-const _bg = Color(0xFF080B12);
-const _panel = Color(0xFF101827);
-const _panelHigh = Color(0xFF182235);
-const _blue = Color(0xFF168BFF);
-const _cyan = Color(0xFF00D5FF);
+const _bg = Color(0xFF050D09);
+const _panel = Color(0xFF0D1D17);
+const _panelHigh = Color(0xFF142A20);
+const _blue = Color(0xFF16C784);
+const _cyan = Color(0xFF35E6A0);
 const _muted = Color(0xFFA3ABBF);
-const _line = Color(0xFF293041);
+const _line = Color(0xFF1E4532);
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -116,6 +116,25 @@ class HomeScreen extends StatelessWidget {
                       )),
                     ]),
                   ),
+                ),
+                const SizedBox(height: 9),
+                Center(
+                  child: Column(children: [
+                    Text(
+                      connected ? 'Your connection is protected' : connecting ? 'Securing your connection' : 'Your connection is not protected',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: connected ? const Color(0xFF35E6A0) : connecting ? const Color(0xFFEE9800) : Colors.white70,
+                        fontSize: 17, fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      connected ? 'All tunnel checks passed' : connecting ? 'Checking DNSTT, SSH and UDP gateway' : 'Choose a server and tap the connect button.',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: _muted, fontSize: 11),
+                    ),
+                  ]),
                 ),
                 const SizedBox(height: 18),
                 Center(
