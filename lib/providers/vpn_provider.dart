@@ -18,6 +18,14 @@ class VpnProvider extends ChangeNotifier {
   DateTime? _connectedAt;
   String? _lastError;
   String _stage = '';
+  final List<String> _logs = <String>[];
+  List<String> get logs => List.unmodifiable(_logs);
+
+  void _addLog(String message) {
+    final stamp = DateTime.now().toIso8601String().substring(11, 19);
+    _logs.add('[$stamp] $message');
+    if (_logs.length > 150) _logs.removeAt(0);
+  }
   StreamSubscription? _statusSub;
 
   VpnStatus get status => _status;
@@ -59,18 +67,18 @@ class VpnProvider extends ChangeNotifier {
           NotificationService.showConnectedSuccess(name);
           break;
         case 'ssh_failed':
-          _lastError = 'SSH Failed';
+          _lastError = 'SSH authentication failed. Verify the username, password and SSH server access.';
           _status = VpnStatus.disconnected;
           _stage = '';
           NotificationService.showError('SSH Failed');
           break;
         case 'dnstt_failed':
-          _lastError = 'DNSTT Failed';
+          _lastError = 'DNSTT failed to start. Verify the domain, public key, resolver and DNSTT logs.';
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
         case 'tunnel_failed':
-          _lastError = 'Tunnel Failed';
+          _lastError = 'Tunnel failed. Review the VPN connection logs for the exact cause.';
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
@@ -109,7 +117,7 @@ class VpnProvider extends ChangeNotifier {
         transport: server.transport,
       );
     } catch (e) {
-      _lastError = 'Connection failed';
+      _lastError = 'Connection failed: $e';\n      _addLog('CONNECT FAILED: $e');
       _status = VpnStatus.disconnected;
       _stage = '';
       notifyListeners();
@@ -117,7 +125,7 @@ class VpnProvider extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
-    _status = VpnStatus.disconnecting;
+    _addLog('DISCONNECT REQUESTED');\n    _status = VpnStatus.disconnecting;
     notifyListeners();
     try { await _vpnService.stop(); } catch (_) {}
     _statsTimer?.cancel();
