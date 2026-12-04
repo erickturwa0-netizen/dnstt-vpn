@@ -63,6 +63,10 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           const SizedBox(height: 12),
           TextField(controller: _user, decoration: const InputDecoration(labelText: 'Username (SSH)'), onChanged: (_) => setState(() {})),
           const SizedBox(height: 12),
+          TextField(controller: _sshHost, decoration: const InputDecoration(labelText: 'SSH Server Host', hintText: 'e.g. ssh.example.com'), onChanged: (_) => setState(() {})),
+          const SizedBox(height: 12),
+          TextField(controller: _sshPort, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'SSH Port', hintText: '22'), onChanged: (_) => setState(() {})),
+          const SizedBox(height: 12),
           TextField(
             controller: _pass, obscureText: _obscure,
             decoration: InputDecoration(
