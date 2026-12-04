@@ -23,6 +23,9 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.ServerSocket
+import java.net.Socket
+import com.jcraft.jsch.ChannelDirectTCPIP
 import mobile.Mobile
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.ProxySOCKS5
@@ -74,6 +77,8 @@ class DnsttVpnService : VpnService() {
     private var keepAliveInterval: Int = 400
     private var gso: Boolean = false
     private var sshSession: com.jcraft.jsch.Session? = null
+    private var socksServer: ServerSocket? = null
+    private var socksAcceptThread: Thread? = null
 
     private var runningThread: Thread? = null
     private val shouldRun = AtomicBoolean(false)
@@ -303,6 +308,102 @@ class DnsttVpnService : VpnService() {
         }
     }
 
+    private fun startSshSocksProxy(session: com.jcraft.jsch.Session) {
+        socksServer?.close()
+        val server = ServerSocket()
+        server.reuseAddress = true
+        server.bind(java.net.InetSocketAddress("127.0.0.1", proxyPort))
+        socksServer = server
+        socksAcceptThread = Thread {
+            while (!server.isClosed && !Thread.currentThread().isInterrupted) {
+                try {
+                    val client = server.accept()
+                    Thread({ handleSocksClient(client, session) }, "EtuzaSocksClient").start()
+                } catch (e: Exception) {
+                    if (!server.isClosed) emitLog("WARN", "SOCKS accept failed: " + e.message)
+                    break
+                }
+            }
+        }.apply { name = "EtuzaSocksAccept"; isDaemon = true; start() }
+        emitLog("INFO", "Local SOCKS5 proxy listening on 127.0.0.1:$proxyPort")
+    }
+
+    private fun readExact(input: java.io.InputStream, count: Int): ByteArray {
+        val data = ByteArray(count)
+        var offset = 0
+        while (offset < count) {
+            val read = input.read(data, offset, count - offset)
+            if (read < 0) throw java.io.EOFException("SOCKS client closed during handshake")
+            offset += read
+        }
+        return data
+    }
+
+    private fun handleSocksClient(client: Socket, session: com.jcraft.jsch.Session) {
+        var channel: ChannelDirectTCPIP? = null
+        try {
+            client.soTimeout = 15000
+            val input = client.getInputStream()
+            val output = client.getOutputStream()
+            val greeting = readExact(input, 2)
+            if (greeting[0] != 0x05.toByte()) throw java.io.IOException("Unsupported SOCKS version")
+            val methods = readExact(input, greeting[1].toInt() and 0xff)
+            if (methods.none { it == 0x00.toByte() }) {
+                output.write(byteArrayOf(0x05, 0xff.toByte())); output.flush()
+                throw java.io.IOException("SOCKS client requires unsupported authentication")
+            }
+            output.write(byteArrayOf(0x05, 0x00)); output.flush()
+            val request = readExact(input, 4)
+            if (request[0] != 0x05.toByte() || request[1] != 0x01.toByte()) {
+                output.write(byteArrayOf(0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0)); output.flush()
+                throw java.io.IOException("Only SOCKS CONNECT is supported")
+            }
+            val host = when (request[3].toInt() and 0xff) {
+                0x01 -> InetAddress.getByAddress(readExact(input, 4)).hostAddress
+                0x03 -> {
+                    val size = readExact(input, 1)[0].toInt() and 0xff
+                    String(readExact(input, size), Charsets.US_ASCII)
+                }
+                0x04 -> InetAddress.getByAddress(readExact(input, 16)).hostAddress
+                else -> throw java.io.IOException("Unsupported SOCKS address type")
+            }
+            val portBytes = readExact(input, 2)
+            val port = ((portBytes[0].toInt() and 0xff) shl 8) or (portBytes[1].toInt() and 0xff)
+            if (!session.isConnected) throw java.io.IOException("SSH session is disconnected")
+            channel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
+            channel.setHost(host)
+            channel.setPort(port)
+            channel.setOrgIPAddress(client.inetAddress.hostAddress ?: "127.0.0.1")
+            channel.setOrgPort(client.port)
+            channel.connect(20000)
+            output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0)); output.flush()
+            client.soTimeout = 0
+            val remoteInput = channel.inputStream
+            val remoteOutput = channel.outputStream
+            val uplink = Thread {
+                try { client.getInputStream().copyTo(remoteOutput); remoteOutput.flush() } catch (_: Exception) {}
+                try { channel.disconnect() } catch (_: Exception) {}
+            }
+            uplink.name = "EtuzaSocksUp"
+            uplink.start()
+            try { remoteInput.copyTo(client.getOutputStream()); client.getOutputStream().flush() } catch (_: Exception) {}
+            try { channel.disconnect() } catch (_: Exception) {}
+            try { uplink.join(1000) } catch (_: Exception) {}
+        } catch (e: Exception) {
+            emitLog("WARN", "SOCKS relay failed: " + e.message)
+        } finally {
+            try { channel?.disconnect() } catch (_: Exception) {}
+            try { client.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun stopSshSocksProxy() {
+        try { socksServer?.close() } catch (_: Exception) {}
+        socksServer = null
+        socksAcceptThread?.interrupt()
+        socksAcceptThread = null
+    }
+
     private fun connect() {
         if (isRunning.get()) return
         var stage = "DNSTT"
@@ -341,7 +442,7 @@ class DnsttVpnService : VpnService() {
             sshSession = session
             emitLog("INFO", "SSH authentication succeeded; starting dynamic SOCKS5 port $proxyPort")
             emitState("ssh_connected")
-            session.setPortForwardingD(proxyPort)
+            startSshSocksProxy(session)
             if (!verifySocks5Listening(proxyPort)) throw IllegalStateException("SSH SOCKS5 listener did not start")
             if (!verifyTunnelConnection(30000)) throw IllegalStateException("HTTPS verification through SSH SOCKS5 failed")
             stage = "TUN"
@@ -586,6 +687,7 @@ class DnsttVpnService : VpnService() {
         tcpConnections.clear()
         try { vpnInterface?.close() } catch (e: Exception) { Log.w(TAG, "TUN close: ${e.message}") }
         vpnInterface = null
+        stopSshSocksProxy()
         try { sshSession?.disconnect() } catch (e: Exception) { Log.w(TAG, "SSH close: ${e.message}") }
         sshSession = null
         stopDnsttClient()
