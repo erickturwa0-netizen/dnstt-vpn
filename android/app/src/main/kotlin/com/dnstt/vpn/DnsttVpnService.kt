@@ -542,6 +542,121 @@ class DnsttVpnService : VpnService() {
         throw IllegalStateException("Remote UDP gateway did not accept SSH direct-tcpip connections on 127.0.0.1:$UDPGW_REMOTE_PORT")
     }
 
+    /**
+     * Sends a real DNS query as an UDPGW DATA frame through the local SOCKS5
+     * listener. This verifies UDP egress and the return path, not just that
+     * the remote TCP listener accepts connections.
+     */
+    private fun probeUdpGatewayDns(): Boolean {
+        val dnsAddress = InetAddress.getByName(dnsServer)
+        val addressBytes = dnsAddress.address
+        val addressType = if (addressBytes.size == 4) 0x01 else 0x04
+        val connectionId = 0x4554
+
+        val qname = java.io.ByteArrayOutputStream().apply {
+            for (label in listOf("example", "com")) {
+                val bytes = label.toByteArray(Charsets.US_ASCII)
+                write(bytes.size)
+                write(bytes)
+            }
+            write(0)
+        }.toByteArray()
+        val dnsQuery = byteArrayOf(
+            0x45, 0x54, 0x01, 0x00, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        ) + qname + byteArrayOf(0x00, 0x01, 0x00, 0x01)
+
+        val payload = java.io.ByteArrayOutputStream().apply {
+            write(0x02) // UDPGW DATA flag
+            write((connectionId shr 8) and 0xff)
+            write(connectionId and 0xff)
+            write(addressType)
+            write(addressBytes)
+            write(0x00)
+            write(0x35) // UDP port 53
+            write(dnsQuery)
+        }.toByteArray()
+        if (payload.size > 0xffff) throw java.io.IOException("UDPGW probe frame is too large")
+        val frame = byteArrayOf((payload.size shr 8).toByte(), payload.size.toByte()) + payload
+
+        Socket().use { socket ->
+            socket.tcpNoDelay = true
+            socket.soTimeout = 8000
+            socket.connect(java.net.InetSocketAddress(proxyHost, proxyPort), 5000)
+            val input = socket.getInputStream()
+            val output = socket.getOutputStream()
+
+            output.write(byteArrayOf(0x05, 0x01, 0x00))
+            output.flush()
+            val greeting = readExact(input, 2)
+            if (greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
+                throw java.io.IOException("UDP probe SOCKS5 authentication negotiation failed")
+            }
+
+            output.write(
+                byteArrayOf(
+                    0x05, 0x01, 0x00, 0x01,
+                    127, 0, 0, 1, 0x43, 0x94.toByte()
+                )
+            )
+            output.flush()
+            val connectReply = readExact(input, 4)
+            if (connectReply[0] != 0x05.toByte() || connectReply[1] != 0x00.toByte()) {
+                throw java.io.IOException("SOCKS CONNECT to VPS UDPGW failed (reply=${connectReply[1].toInt() and 0xff})")
+            }
+            when (connectReply[3].toInt() and 0xff) {
+                0x01 -> readExact(input, 6)
+                0x03 -> readExact(input, (readExact(input, 1)[0].toInt() and 0xff) + 2)
+                0x04 -> readExact(input, 18)
+                else -> throw java.io.IOException("UDPGW probe received an invalid SOCKS bound address")
+            }
+
+            output.write(frame)
+            output.flush()
+            val lengthBytes = readExact(input, 2)
+            val responseLength = ((lengthBytes[0].toInt() and 0xff) shl 8) or
+                (lengthBytes[1].toInt() and 0xff)
+            if (responseLength < 3) throw java.io.IOException("UDPGW probe returned a short frame")
+            val response = readExact(input, responseLength)
+            val responseFlags = response[0].toInt() and 0xff
+            val responseConnectionId = ((response[1].toInt() and 0xff) shl 8) or
+                (response[2].toInt() and 0xff)
+            if (responseConnectionId != connectionId) {
+                throw java.io.IOException("UDPGW probe connection ID mismatch")
+            }
+            if (responseFlags == 0x20) throw java.io.IOException("VPS UDP gateway returned an UDPGW error frame")
+            if (responseFlags != 0x02) {
+                throw java.io.IOException("VPS UDP gateway returned unexpected flags 0x${responseFlags.toString(16)}")
+            }
+
+            var offset = 3
+            if (offset >= response.size) throw java.io.IOException("UDPGW response has no destination address")
+            when (response[offset++].toInt() and 0xff) {
+                0x01 -> offset += 4
+                0x03 -> {
+                    if (offset >= response.size) throw java.io.IOException("UDPGW response has a truncated domain address")
+                    offset += 1 + (response[offset].toInt() and 0xff)
+                }
+                0x04 -> offset += 16
+                else -> throw java.io.IOException("UDPGW response has an unsupported address type")
+            }
+            offset += 2 // destination port
+            if (offset + 12 > response.size) throw java.io.IOException("UDPGW response does not contain a DNS message")
+            val dnsResponse = response.copyOfRange(offset, response.size)
+            if (dnsResponse[0] != dnsQuery[0] || dnsResponse[1] != dnsQuery[1]) {
+                throw java.io.IOException("DNS probe transaction ID mismatch")
+            }
+            val dnsFlags = ((dnsResponse[2].toInt() and 0xff) shl 8) or
+                (dnsResponse[3].toInt() and 0xff)
+            if ((dnsFlags and 0x8000) == 0) throw java.io.IOException("DNS resolver did not return a response")
+            if ((dnsFlags and 0x000f) != 0) {
+                throw java.io.IOException("DNS resolver returned RCODE=${dnsFlags and 0x000f}")
+            }
+        }
+        emitLog("INFO", "UDP egress probe passed: DNS/UDP to $dnsServer:53 via SSH -> UDPGW; reply received")
+        return true
+    }
+
     private fun stopUdpGateway() {
         try { udpGatewayExecChannel?.disconnect() } catch (_: Exception) {}
         udpGatewayExecChannel = null
@@ -758,6 +873,7 @@ class DnsttVpnService : VpnService() {
             stage = "UDPGW"
             val udpGatewayPort = startUdpGateway(session)
             emitLog("INFO", "UDP data plane ready: tun2proxy UDPGW -> SOCKS5 -> SSH direct-tcpip -> VPS 127.0.0.1:$UDPGW_REMOTE_PORT")
+            if (!probeUdpGatewayDns()) throw IllegalStateException("UDPGW DNS/UDP egress probe failed; check VPS outbound UDP port 53 and resolver $dnsServer")
             stage = "TUN"
             // Do not wait for a single public HTTPS endpoint. Bring up the packet
             // engine as soon as SSH/SOCKS5 are ready, then verify asynchronously.
