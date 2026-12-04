@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/vpn_provider.dart';
 import '../providers/server_provider.dart';
-import '../providers/stats_provider.dart';
 
 const _bg = Color(0xFF080B12);
 const _panel = Color(0xFF101827);
@@ -30,7 +29,6 @@ class HomeScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final vpn = context.watch<VpnProvider>();
     final servers = context.watch<ServerProvider>();
-    final stats = context.watch<StatsProvider>();
     final server = vpn.connectedServer ?? servers.selected;
     final connected = vpn.status == VpnStatus.connected;
     final connecting = vpn.isConnecting || vpn.status == VpnStatus.disconnecting;
