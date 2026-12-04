@@ -469,9 +469,9 @@ class DnsttVpnService : VpnService() {
               exit 23
             fi
             if command -v sha256sum >/dev/null 2>&1; then
-              printf '%s  %s\\n' "${dollar}SHA" "${dollar}TMP/archive.zip" | sha256sum -c - >/dev/null
+              printf '%s  %s\n' "${dollar}SHA" "${dollar}TMP/archive.zip" | sha256sum -c - >/dev/null
             elif command -v shasum >/dev/null 2>&1; then
-              printf '%s  %s\\n' "${dollar}SHA" "${dollar}TMP/archive.zip" | shasum -a 256 -c - >/dev/null
+              printf '%s  %s\n' "${dollar}SHA" "${dollar}TMP/archive.zip" | shasum -a 256 -c - >/dev/null
             else
               echo "VPS needs sha256sum or shasum to verify the UDP gateway download" >&2
               exit 24
