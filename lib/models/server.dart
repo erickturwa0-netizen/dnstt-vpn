@@ -13,6 +13,7 @@ class Server {
   final bool isActive;
   final String sshUser;
   final String sshPass;
+  final String sshAuthMode;
   final String sshHost;
   final int sshPort;
   final bool isCustom;
@@ -32,6 +33,7 @@ class Server {
     this.isActive = true,
     required this.sshUser,
     required this.sshPass,
+    this.sshAuthMode = 'password',
     this.sshHost = '',
     this.sshPort = 22,
     this.isCustom = false,
@@ -65,6 +67,7 @@ class Server {
       sshPass: json['ssh_password'] as String? ??
           json['ssh_pass'] as String? ??
           json['sshPass'] as String? ?? '',
+      sshAuthMode: (json['ssh_auth_mode'] as String? ?? json['sshAuthMode'] as String? ?? 'password').toLowerCase(),
       sshHost: json['ssh_host'] as String? ??
           json['sshHost'] as String? ??
           json['sshServer'] as String? ?? '',
@@ -90,6 +93,7 @@ class Server {
         'isActive': isActive,
         'ssh_user': sshUser,
         'ssh_pass': sshPass,
+        'ssh_auth_mode': sshAuthMode,
         'ssh_host': sshHost,
         'ssh_port': sshPort,
         'isCustom': isCustom,
@@ -103,6 +107,7 @@ class Server {
     String? nameserver,
     String? sshUser,
     String? sshPass,
+    String? sshAuthMode,
     String? sshHost,
     int? sshPort,
     String? country,
@@ -120,6 +125,7 @@ class Server {
       nameserver: nameserver ?? this.nameserver,
       sshUser: sshUser ?? this.sshUser,
       sshPass: sshPass ?? this.sshPass,
+      sshAuthMode: sshAuthMode ?? this.sshAuthMode,
       sshHost: sshHost ?? this.sshHost,
       sshPort: sshPort ?? this.sshPort,
       country: country ?? this.country,
