@@ -20,6 +20,7 @@ class VpnService {
   }
 
   Future<void> start({
+    required String serverName,
     required String pubkey,
     required String domain,
     required String nameserver,
@@ -38,6 +39,7 @@ class VpnService {
       final selectedTransport = transport.trim().toLowerCase();
 
       await _method.invokeMethod('start', {
+        'server_name': serverName,
         'pubkey': pubkey,
         'domain': domain,
         'nameserver': nameserver,
