@@ -190,6 +190,11 @@ class DnsttVpnService : VpnService() {
         }.start()
     }
 
+    private fun stopPipeline() {
+        isRunning.set(false)
+        emit("disconnected")
+    }
+
     private fun buildNotification(text: String): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(CHANNEL_ID, "VPN Service", NotificationManager.IMPORTANCE_HIGH)
