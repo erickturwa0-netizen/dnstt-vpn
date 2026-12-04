@@ -12,31 +12,25 @@ import 'services/app_update_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.light,
   ));
-
   await NotificationService.initialize();
   await NotificationService.requestPermission();
-
-  runApp(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider(create: (_) => ServerProvider()..loadServers()),
-        ChangeNotifierProvider(create: (_) => SettingsProvider()..load()),
-        ChangeNotifierProvider(create: (_) => StatsProvider()..load()),
-        ChangeNotifierProvider(create: (_) => VpnProvider()),
-      ],
-      child: const DnsttVpnApp(),
-    ),
-  );
+  runApp(MultiProvider(
+    providers: [
+      ChangeNotifierProvider(create: (_) => ServerProvider()..loadServers()),
+      ChangeNotifierProvider(create: (_) => SettingsProvider()..load()),
+      ChangeNotifierProvider(create: (_) => StatsProvider()..load()),
+      ChangeNotifierProvider(create: (_) => VpnProvider()),
+    ],
+    child: const DnsttVpnApp(),
+  ));
 }
 
 class DnsttVpnApp extends StatefulWidget {
   const DnsttVpnApp({super.key});
-
   @override
   State<DnsttVpnApp> createState() => _DnsttVpnAppState();
 }
@@ -59,29 +53,24 @@ class _DnsttVpnAppState extends State<DnsttVpnApp> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: _navigatorKey,
-      title: 'ETUZA TUNNEL PLUS',
-      debugShowCheckedModeBanner: false,
-      themeMode: ThemeMode.dark,
-      darkTheme: ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.dark,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF00C853),
-          brightness: Brightness.dark,
-          primary: const Color(0xFF00C853),
-          surface: const Color(0xFF0D1117),
-        ),
-        scaffoldBackgroundColor: const Color(0xFF0D1117),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFF0D1117),
-          elevation: 0,
-          centerTitle: true,
-        ),
+  Widget build(BuildContext context) => MaterialApp(
+    navigatorKey: _navigatorKey,
+    title: 'ETUZA TUNNEL PLUS',
+    debugShowCheckedModeBanner: false,
+    themeMode: ThemeMode.dark,
+    theme: ThemeData(
+      useMaterial3: true,
+      brightness: Brightness.dark,
+      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF168BFF), brightness: Brightness.dark,
+        primary: const Color(0xFF168BFF), secondary: const Color(0xFF00D5FF), surface: const Color(0xFF101827)),
+      scaffoldBackgroundColor: const Color(0xFF080B12),
+      appBarTheme: const AppBarTheme(backgroundColor: Color(0xFF080B12), elevation: 0, centerTitle: true),
+      navigationBarTheme: const NavigationBarThemeData(
+        backgroundColor: Color(0xFF101827),
+        indicatorColor: Color(0x33168BFF),
+        labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 10, fontWeight: FontWeight.w500)),
       ),
-      home: const MainShell(),
-    );
-  }
+    ),
+    home: const MainShell(),
+  );
 }
