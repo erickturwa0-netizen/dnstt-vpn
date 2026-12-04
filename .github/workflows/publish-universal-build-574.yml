@@ -26,6 +26,8 @@ jobs:
 
       - name: Prepare Android signing tools
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Sign APK with existing ETUZA release key
         env:
