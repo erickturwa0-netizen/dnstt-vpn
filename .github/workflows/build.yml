@@ -88,6 +88,33 @@ jobs:
           grep -q 'jni/armeabi-v7a/' dnstt-aar-contents.txt
           grep -q 'jni/arm64-v8a/' dnstt-aar-contents.txt
 
+      - name: Set up Go for gVisor tun2socks
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.3'
+          cache: true
+          cache-dependency-path: android/tun2socks-mobile/go.mod
+
+      - name: Build Android tun2socks AAR (gVisor; no Hev)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+        run: |
+          set -euo pipefail
+          sdkmanager "ndk;27.2.12479018"
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          gomobile init
+          mkdir -p android/app/libs
+          cd android/tun2socks-mobile
+          go mod download
+          gomobile bind -v -target=android -androidapi=24 -o ../app/libs/etuzatun.aar .
+          test -s ../app/libs/etuzatun.aar
+          unzip -l ../app/libs/etuzatun.aar | tee ../../tun2socks-aar-contents.txt
+          grep -q 'jni/armeabi-v7a/' ../../tun2socks-aar-contents.txt
+          grep -q 'jni/arm64-v8a/' ../../tun2socks-aar-contents.txt
+
       - name: Configure Maven Central mirror
         run: |
           python3 - <<'PY'
