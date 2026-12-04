@@ -148,22 +148,31 @@ class DnsttVpnService : VpnService() {
             emitLog("ERROR", "DNSTT domain/public key is missing")
             return false
         }
-        return try {
-            stopDnsttClient()
-            if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
-            if (isPortInUse(dnsttPort)) throw IllegalStateException("DNSTT local port $dnsttPort is occupied")
-            emitLog("INFO", "Starting Go DNSTT client: resolver=$dnsServer domain=$tunnelDomain local=127.0.0.1:$dnsttPort")
-            dnsttClient = Mobile.newClient(dnsServer, tunnelDomain, publicKey, "127.0.0.1:$dnsttPort")
-            dnsttClient?.start()
-            if (dnsttClient?.isRunning != true) throw IllegalStateException("Go DNSTT client did not enter running state")
-            if (!verifySocks5Listening(dnsttPort)) throw IllegalStateException("DNSTT SOCKS5 listener did not open")
-            emitLog("INFO", "DNSTT client and local SOCKS5 listener are ready")
-            emitState("dnstt_started")
-            true
-        } catch (e: Exception) {
-            emitLog("ERROR", "DNSTT startup failed: ${e.message}")
-            false
+        val candidates = listOf(dnsServer, "169.255.187.58").distinct()
+        var lastError: Exception? = null
+        for ((index, resolver) in candidates.withIndex()) {
+            try {
+                stopDnsttClient()
+                if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
+                if (isPortInUse(dnsttPort)) throw IllegalStateException("DNSTT local port $dnsttPort is occupied")
+                emitLog("INFO", "Starting Go DNSTT client: resolver=$resolver domain=$tunnelDomain local=127.0.0.1:$dnsttPort")
+                dnsttClient = Mobile.newClient(resolver, tunnelDomain, publicKey, "127.0.0.1:$dnsttPort")
+                dnsttClient?.start()
+                if (dnsttClient?.isRunning != true) throw IllegalStateException("Go DNSTT client did not enter running state")
+                if (!verifySocks5Listening(dnsttPort)) throw IllegalStateException("DNSTT local stream listener did not open")
+                dnsServer = resolver
+                if (index > 0) emitLog("WARN", "Primary DNS did not connect; switched automatically to $resolver")
+                emitLog("INFO", "DNSTT client and local stream listener are ready")
+                emitState("dnstt_started")
+                return true
+            } catch (e: Exception) {
+                lastError = e
+                emitLog("WARN", "DNSTT resolver $resolver failed: " + e.message)
+                stopDnsttClient()
+            }
         }
+        emitLog("ERROR", "All DNSTT resolvers failed: " + (lastError?.message ?: "unknown error"))
+        return false
     }
 
     private fun verifySocks5Listening(port: Int): Boolean {
@@ -422,7 +431,7 @@ class DnsttVpnService : VpnService() {
             }
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
-                .addDnsServer("8.8.8.8").setMtu(mtu).setBlocking(true)
+                .addDnsServer(dnsServer).setMtu(mtu).setBlocking(true)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
             vpnInterface = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
             emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$mtu; app sockets excluded")
