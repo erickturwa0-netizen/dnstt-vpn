@@ -88,7 +88,6 @@ class DnsttVpnService : VpnService() {
     private var sshSession: com.jcraft.jsch.Session? = null
     private var socksServer: ServerSocket? = null
     private var socksAcceptThread: Thread? = null
-    @Volatile private var udpGatewayForwardedPort: Int? = null
     @Volatile private var udpGatewayExecChannel: com.jcraft.jsch.ChannelExec? = null
 
     private var runningThread: Thread? = null
@@ -519,40 +518,31 @@ class DnsttVpnService : VpnService() {
         server.connect(10000)
         udpGatewayExecChannel = server
 
-        val localPort = findFreeLocalPort()
-        try {
-            session.setPortForwardingL("127.0.0.1", localPort, "127.0.0.1", UDPGW_REMOTE_PORT)
-        } catch (e: Exception) {
-            server.disconnect()
-            udpGatewayExecChannel = null
-            throw IllegalStateException(
-                "SSH server rejected local TCP forwarding for UDPGW: ${e.message}. Allow SSH TCP forwarding to 127.0.0.1:$UDPGW_REMOTE_PORT."
-            )
-        }
-        udpGatewayForwardedPort = localPort
-
         val deadline = System.currentTimeMillis() + 10000L
         while (System.currentTimeMillis() < deadline) {
-            if (canConnectToLocalPort(localPort)) {
-                emitLog("INFO", "UDP gateway is listening on VPS 127.0.0.1:$UDPGW_REMOTE_PORT through SSH local forward 127.0.0.1:$localPort")
-                return localPort
+            var probe: ChannelDirectTCPIP? = null
+            try {
+                probe = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                probe.setHost("127.0.0.1")
+                probe.setPort(UDPGW_REMOTE_PORT)
+                probe.setOrgIPAddress("127.0.0.1")
+                probe.setOrgPort(0)
+                probe.connect(2000)
+                emitLog("INFO", "VPS UDP gateway is reachable at 127.0.0.1:$UDPGW_REMOTE_PORT through SSH direct-tcpip")
+                return UDPGW_REMOTE_PORT
+            } catch (e: Exception) {
+                if (server.isClosed) {
+                    throw IllegalStateException("Remote UDP gateway exited during startup (exit=${server.exitStatus}); check VPS shell permissions and architecture")
+                }
+                Thread.sleep(250)
+            } finally {
+                try { probe?.disconnect() } catch (_: Exception) {}
             }
-            if (server.isClosed) {
-                throw IllegalStateException("Remote UDP gateway exited during startup (exit=${server.exitStatus}); check VPS shell permissions and architecture")
-            }
-            Thread.sleep(250)
         }
-        throw IllegalStateException("Remote UDP gateway did not accept TCP connections on 127.0.0.1:$UDPGW_REMOTE_PORT")
+        throw IllegalStateException("Remote UDP gateway did not accept SSH direct-tcpip connections on 127.0.0.1:$UDPGW_REMOTE_PORT")
     }
 
     private fun stopUdpGateway() {
-        val session = sshSession
-        val port = udpGatewayForwardedPort
-        if (session != null && session.isConnected && port != null) {
-            try { session.delPortForwardingL(port) }
-            catch (e: Exception) { emitLog("WARN", "UDPGW SSH port-forward cleanup failed: ${e.message}") }
-        }
-        udpGatewayForwardedPort = null
         try { udpGatewayExecChannel?.disconnect() } catch (_: Exception) {}
         udpGatewayExecChannel = null
     }
@@ -767,7 +757,7 @@ class DnsttVpnService : VpnService() {
             if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
             stage = "UDPGW"
             val udpGatewayPort = startUdpGateway(session)
-            emitLog("INFO", "UDP data plane ready: tun2proxy UDPGW -> 127.0.0.1:$udpGatewayPort -> SSH -> VPS UDP 127.0.0.1:$UDPGW_REMOTE_PORT")
+            emitLog("INFO", "UDP data plane ready: tun2proxy UDPGW -> SOCKS5 -> SSH direct-tcpip -> VPS 127.0.0.1:$UDPGW_REMOTE_PORT")
             stage = "TUN"
             // Do not wait for a single public HTTPS endpoint. Bring up the packet
             // engine as soon as SSH/SOCKS5 are ready, then verify asynchronously.
@@ -793,14 +783,13 @@ class DnsttVpnService : VpnService() {
         val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
         // Rust receives a duplicated TUN fd. Android retains the original descriptor.
         val engineFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
-        val gatewayPort = udpGatewayForwardedPort
-            ?: throw IllegalStateException("SSH UDP gateway was not prepared")
+        val gatewayPort = UDPGW_REMOTE_PORT
         val cliArgs = "tun2proxy-bin --tun-fd $engineFd --close-fd-on-drop false " +
             "--proxy socks5://$proxyHost:$proxyPort --dns direct --dns-addr $dnsServer " +
             "--udpgw-server 127.0.0.1:$gatewayPort --udpgw-connections 5 --udpgw-keepalive 15 --verbosity info"
         val worker = Thread({
             try {
-                emitLog("INFO", "Starting Rust tun2proxy: TUN fd=$engineFd MTU=$mtu SOCKS5=127.0.0.1:$proxyPort DNS=direct resolver=$dnsServer:53 UDPGW=127.0.0.1:$gatewayPort")
+                emitLog("INFO", "Starting Rust tun2proxy: TUN fd=$engineFd MTU=$mtu SOCKS5=127.0.0.1:$proxyPort DNS=direct resolver=$dnsServer:53 UDPGW=VPS-loopback:$gatewayPort via SSH")
                 val result = Tun2proxy.run(cliArgs, mtu.toChar())
                 emitLog(if (result == 0) "INFO" else "ERROR", "Rust tun2proxy exited with code $result")
                 if (shouldRun.get() && result != 0) {
