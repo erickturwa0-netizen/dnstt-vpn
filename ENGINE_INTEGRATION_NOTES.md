@@ -81,3 +81,10 @@ Important integration checks before reusing this helper:
 - The helper's current SOCKS request parsing uses single reads for protocol messages; production integration should use exact-length reads to handle fragmented TCP input safely.
 
 Therefore a distinct public SSH host field is not necessarily required if ETUZA's DNSTT endpoint already forwards the SSH server to a local port. The required missing piece is to verify and configure the local forwarding hop and remote SSH port in the selected server profile/backend.
+
+
+## DNS transport selection requirement
+
+ETUZA's normal DNSTT profile must default to DNS over UDP (`udp`). The Flutter server model now reads the website's `dnsTransport` field first (falling back to legacy `transport`, then `udp`), preserves it in profile serialization/copy operations, and the VPN provider passes the selected value into the Android MethodChannel start arguments. The Android bridge already defaults a missing transport extra to `udp`.
+
+Important: passing a transport label through the UI/bridge does not by itself make the native client support TCP, DoT, or DoH. The pinned Go DNSTT client uses DNS UDP sockets; alternate DNS transports must not be advertised as working until a compatible resolver/transport adapter is implemented and tested. Keep UDP as the active default for DNSTT and verify that the native Go socket uses UDP and is protected with `VpnService.protect(fd)`.
