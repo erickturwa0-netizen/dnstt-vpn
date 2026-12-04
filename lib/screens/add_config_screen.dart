@@ -35,6 +35,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   );
 
   bool _obscure = true;
+  String _sshAuthMode = 'password';
   bool _authoritativeMode = true;
   bool _autoTune = true;
   bool _scanning = false;
@@ -52,6 +53,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     _authoritativeMode = widget.edit?.authoritativeMode ?? true;
     _autoTune = widget.edit?.autoTune ?? true;
     _querySize = widget.edit?.dnsQuerySize ?? 100;
+    _sshAuthMode = widget.edit?.sshAuthMode ?? 'password';
   }
 
   @override
@@ -339,6 +341,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       autoTune: _autoTune,
       sshUser: _user.text.trim(),
       sshPass: _pass.text,
+      sshAuthMode: _sshAuthMode,
       sshHost: sshHost,
       sshPort: int.parse(_sshPort.text),
       isCustom: true,
@@ -517,36 +520,56 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           const SizedBox(height: 18),
           _field(_user, 'SSH Username', suggestions: false),
           const SizedBox(height: 18),
-          Row(
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
             children: [
-              Expanded(
-                child: ChoiceChip(
-                  label: const SizedBox(width: double.infinity, child: Text('Password', textAlign: TextAlign.center)),
-                  selected: true,
-                  onSelected: null,
-                  showCheckmark: false,
-                  selectedColor: _accent,
-                  labelStyle: const TextStyle(color: Color(0xFF111827), fontWeight: FontWeight.w600),
+              ChoiceChip(
+                label: const Text('Password'),
+                selected: _sshAuthMode == 'password',
+                onSelected: (_) => setState(() => _sshAuthMode = 'password'),
+                showCheckmark: false,
+                selectedColor: _accent,
+                labelStyle: TextStyle(
+                  color: _sshAuthMode == 'password' ? const Color(0xFF111827) : Colors.white,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: ChoiceChip(
-                  label: const SizedBox(width: double.infinity, child: Text('Key', textAlign: TextAlign.center)),
-                  selected: false,
-                  onSelected: (_) => _notSupported('SSH private-key authentication'),
-                  showCheckmark: false,
-                  backgroundColor: _panel,
-                  side: const BorderSide(color: Color(0xFF777B88)),
-                  labelStyle: const TextStyle(color: _muted, fontWeight: FontWeight.w600),
+              ChoiceChip(
+                label: const Text('Keyboard Interactive'),
+                selected: _sshAuthMode == 'keyboard-interactive',
+                onSelected: (_) => setState(() => _sshAuthMode = 'keyboard-interactive'),
+                showCheckmark: false,
+                selectedColor: _accent,
+                backgroundColor: _panel,
+                labelStyle: TextStyle(
+                  color: _sshAuthMode == 'keyboard-interactive' ? const Color(0xFF111827) : Colors.white,
+                  fontWeight: FontWeight.w600,
                 ),
+              ),
+              ChoiceChip(
+                label: const Text('Key'),
+                selected: false,
+                onSelected: (_) => _notSupported('SSH private-key authentication'),
+                showCheckmark: false,
+                backgroundColor: _panel,
+                side: const BorderSide(color: Color(0xFF777B88)),
+                labelStyle: const TextStyle(color: _muted, fontWeight: FontWeight.w600),
               ),
             ],
           ),
+          if (_sshAuthMode == 'keyboard-interactive')
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text(
+                'Uses the saved password for a single SSH keyboard-interactive prompt. One-time-code or multi-prompt challenges are not supported yet.',
+                style: TextStyle(color: _muted, fontSize: 12),
+              ),
+            ),
           const SizedBox(height: 18),
           _field(
             _pass,
-            'SSH Password',
+            _sshAuthMode == 'keyboard-interactive' ? 'Keyboard Interactive Response' : 'SSH Password',
             obscure: _obscure,
             suggestions: false,
             keyboardType: TextInputType.visiblePassword,
