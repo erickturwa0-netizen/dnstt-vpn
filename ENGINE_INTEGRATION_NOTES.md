@@ -67,3 +67,17 @@ Confirmed details:
 - The upstream VPN service expects a SOCKS endpoint for packet forwarding. SSH mode is not itself an SSH login implementation; SSH session startup and readiness must be completed separately before the VPN data plane is marked connected.
 
 Current status remains preparation/audit. No native engine source has yet been ported, no Go AAR or Rust binaries have been built, and no new APK has been generated.
+
+
+## SSH helper inspection
+
+The pinned upstream tree also contains `SshTunnelClient.kt` (JSch). Its documented topology is DNSTT local forward -> SSH session -> local SOCKS5 listener. The helper connects its SSH session to `127.0.0.1:7001` and opens the local SOCKS5 proxy on port `1080`. This indicates that the SSH server is expected to be reachable through a local port exposed by the DNSTT proxy service; it is not simply an external SSH host field.
+
+Important integration checks before reusing this helper:
+- Verify which upstream proxy service binds local port 7001 and how it forwards to the SSH server's port 22.
+- Do not point the SSH helper at the DNSTT SOCKS listener by assumption; the port 7001 hop is a separate local forwarding endpoint.
+- The current ETUZA extras use `127.0.0.1:2222` and `127.0.0.1:1080`, which differ from upstream's hard-coded SSH hop (7001). Replace hard-coded values with explicit configuration only after the actual port-forward topology is confirmed.
+- The helper implements a local SOCKS5 server itself. Avoid starting a second SOCKS listener on the same port.
+- The helper's current SOCKS request parsing uses single reads for protocol messages; production integration should use exact-length reads to handle fragmented TCP input safely.
+
+Therefore a distinct public SSH host field is not necessarily required if ETUZA's DNSTT endpoint already forwards the SSH server to a local port. The required missing piece is to verify and configure the local forwarding hop and remote SSH port in the selected server profile/backend.
