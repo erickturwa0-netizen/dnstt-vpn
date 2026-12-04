@@ -61,7 +61,7 @@ class DnsttVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
     private var proxyHost: String = "127.0.0.1"
     private var proxyPort: Int = 1080
-    private var dnsttPort: Int = 7000
+    private var dnsttPort: Int = 2222
     private var dnsServer: String = "8.8.8.8"
     private var tunnelDomain: String = ""
     private var publicKey: String = ""
@@ -110,6 +110,8 @@ class DnsttVpnService : VpnService() {
                 publicKey = intent.getStringExtra("pubkey") ?: ""
                 sshUsername = intent.getStringExtra("ssh_user") ?: ""
                 sshPassword = intent.getStringExtra("ssh_pass") ?: ""
+                val dnsttLocal = intent.getStringExtra("dnstt_local") ?: "127.0.0.1:2222"
+                dnsttPort = dnsttLocal.substringAfterLast(':', "2222").toIntOrNull()?.coerceIn(1024, 65535) ?: 2222
                 sshHost = intent.getStringExtra("ssh_host") ?: ""
                 sshPort = intent.getIntExtra("ssh_port", 22).coerceIn(1, 65535)
                 mtu = intent.getIntExtra("mtu", 1280).coerceIn(1280, 1500)
@@ -153,7 +155,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "Starting Go DNSTT client: resolver=$dnsServer domain=$tunnelDomain local=127.0.0.1:$dnsttPort")
             dnsttClient = Mobile.newClient(dnsServer, tunnelDomain, publicKey, "127.0.0.1:$dnsttPort")
             dnsttClient?.start()
-            if (dnsttClient?.isRunning() != true) throw IllegalStateException("Go DNSTT client did not enter running state")
+            if (dnsttClient?.isRunning != true) throw IllegalStateException("Go DNSTT client did not enter running state")
             if (!verifySocks5Listening(dnsttPort)) throw IllegalStateException("DNSTT SOCKS5 listener did not open")
             emitLog("INFO", "DNSTT client and local SOCKS5 listener are ready")
             emitState("dnstt_started")
@@ -378,11 +380,12 @@ class DnsttVpnService : VpnService() {
             channel.connect(20000)
             output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0)); output.flush()
             client.soTimeout = 0
-            val remoteInput = channel.inputStream
-            val remoteOutput = channel.outputStream
+            val activeChannel = channel
+            val remoteInput = activeChannel.inputStream
+            val remoteOutput = activeChannel.outputStream
             val uplink = Thread {
                 try { client.getInputStream().copyTo(remoteOutput); remoteOutput.flush() } catch (_: Exception) {}
-                try { channel.disconnect() } catch (_: Exception) {}
+                try { activeChannel.disconnect() } catch (_: Exception) {}
             }
             uplink.name = "EtuzaSocksUp"
             uplink.start()
