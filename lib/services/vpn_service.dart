@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class VpnService {
   static const MethodChannel _method = MethodChannel('com.dnstt.vpn/engine');
@@ -27,7 +28,12 @@ class VpnService {
     String transport = 'udp',
   }) async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final mtu = prefs.getInt('vpn_mtu') ?? 1280;
+      final listenAddress = prefs.getString('socks_listen_address') ?? '127.0.0.1';
+      final listenPort = prefs.getInt('socks_listen_port') ?? 10880;
       final selectedTransport = transport.trim().toLowerCase();
+
       await _method.invokeMethod('start', {
         'pubkey': pubkey,
         'domain': domain,
@@ -35,11 +41,11 @@ class VpnService {
         'ssh_user': sshUser,
         'ssh_pass': sshPass,
         'dnstt_local': '127.0.0.1:2222',
-        'socks_local': '127.0.0.1:1080',
-        // Keep DNS-over-UDP as the default and pass the profile value
-        // through to Android instead of silently hard-coding it here.
+        'socks_local': '$listenAddress:$listenPort',
+        'socks_listen_address': listenAddress,
+        'socks_listen_port': listenPort,
         'transport': selectedTransport.isEmpty ? 'udp' : selectedTransport,
-        'mtu': 1200,
+        'mtu': [1280, 1350, 1400, 1500].contains(mtu) ? mtu : 1280,
       });
     } on PlatformException catch (e) {
       debugPrint('VPN start failed: ${e.message}');
