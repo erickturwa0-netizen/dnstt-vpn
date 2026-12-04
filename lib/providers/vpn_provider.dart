@@ -160,6 +160,7 @@ class VpnProvider extends ChangeNotifier {
       }
       await NotificationService.showConnecting(server.name);
       await _vpnService.start(
+        serverName: server.name,
         pubkey: server.pubkey,
         domain: server.domain,
         nameserver: server.udpTarget,
