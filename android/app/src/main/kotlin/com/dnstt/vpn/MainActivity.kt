@@ -120,6 +120,7 @@ class MainActivity : FlutterActivity() {
             intent.putExtra("nameserver", args["nameserver"] as? String)
             intent.putExtra("ssh_user", args["ssh_user"] as? String)
             intent.putExtra("ssh_pass", args["ssh_pass"] as? String)
+            intent.putExtra("ssh_auth_mode", args["ssh_auth_mode"] as? String ?: "password")
             intent.putExtra("ssh_host", args["ssh_host"] as? String)
             intent.putExtra("ssh_port", (args["ssh_port"] as? Int) ?: 22)
             intent.putExtra("dnstt_local", args["dnstt_local"] as? String ?: "127.0.0.1:2222")
