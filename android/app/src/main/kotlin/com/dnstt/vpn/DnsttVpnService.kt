@@ -508,7 +508,7 @@ class DnsttVpnService : VpnService() {
             throw IllegalStateException("Rust tun2proxy exited during startup; check native logs")
         }
         startTrafficStats()
-        emitLog("INFO", "Rust tun2proxy worker is running; DNS-over-TCP uses SOCKS5 CONNECT; non-DNS UDP is not relayed")
+        emitLog("INFO", "Rust tun2proxy worker is running; app DNS is accepted as UDP and forwarded over SOCKS5/SSH TCP; non-DNS UDP is not relayed")
     }
 
     private fun stopTun2Socks() {
