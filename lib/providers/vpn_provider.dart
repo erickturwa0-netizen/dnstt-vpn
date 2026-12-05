@@ -123,7 +123,7 @@ class VpnProvider extends ChangeNotifier {
     if (!tcpOnly) {
       NotificationService.showConnectedSuccess(name);
     } else {
-      _addLog('WARN: TCP path verified; UDP traffic is not confirmed and may not work for this SSH account');
+      _addLog('INFO: DNSTT, SSH, SOCKS5 and TUN started; UDP relay is unavailable for this SSH account');
     }
   }
 
