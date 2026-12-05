@@ -1,4 +1,4 @@
-use futures::StreamExt;
+use futures::{SinkExt, StreamExt};
 use log::{error, info, warn};
 use netstack_smoltcp::{AnyIpPktFrame, StackBuilder};
 use parking_lot::Mutex;
