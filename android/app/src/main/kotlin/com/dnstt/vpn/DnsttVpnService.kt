@@ -66,7 +66,7 @@ class DnsttVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
     @Volatile private var tun2proxyThread: Thread? = null
     private var proxyHost: String = "127.0.0.1"
-    private var proxyPort: Int = 1080
+    private var proxyPort: Int = 10880
     private var dnsttPort: Int = 2222
     private var dnsServer: String = "8.8.8.8"
     private var tunnelDomain: String = ""
@@ -129,7 +129,7 @@ class DnsttVpnService : VpnService() {
                 sshHost = intent.getStringExtra("ssh_host") ?: ""
                 sshPort = intent.getIntExtra("ssh_port", 22).coerceIn(1, 65535)
                 mtu = intent.getIntExtra("mtu", 1200).coerceIn(576, 1500)
-                proxyPort = intent.getIntExtra("socks_listen_port", 1080).coerceIn(1024, 65535)
+                proxyPort = intent.getIntExtra("socks_listen_port", 10880).coerceIn(1024, 65535)
                 transportType = intent.getStringExtra("transport") ?: "udp"
                 createNotificationChannel()
                 startForeground(NOTIFICATION_ID, createNotification("connecting"))
