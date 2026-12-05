@@ -29,7 +29,6 @@ import java.net.ServerSocket
 import java.net.Socket
 import com.jcraft.jsch.ChannelDirectTCPIP
 import mobile.Mobile
-import hev.htproxy.TProxyService
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.UserInfo
 import com.jcraft.jsch.UIKeyboardInteractive
@@ -63,8 +62,7 @@ class DnsttVpnService : VpnService() {
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
-    @Volatile private var hevTunnelThread: Thread? = null
-    @Volatile private var hevEngineFd: Int? = null
+    private val rustTunEngine = RustTunEngine()
     private var proxyHost: String = "127.0.0.1"
     private var proxyPort: Int = 10880
     private var dnsttPort: Int = 2222
@@ -325,16 +323,6 @@ class DnsttVpnService : VpnService() {
             }
             val portBytes = readExact(input, 2)
             val port = ((portBytes[0].toInt() and 0xff) shl 8) or (portBytes[1].toInt() and 0xff)
-            if (port == 0 && command != 0x05) throw java.io.IOException("SOCKS5 destination port is zero")
-            requestedTarget = if (port == 0) "Hev UDP association" else "$host:$port"
-
-            if (command == 0x05) {
-                // Hev UDP-in-TCP FWD extension. Handle it locally, like SlipNet:
-                // DNS datagrams are converted to DNS-over-TCP over an SSH direct-tcpip channel.
-                // No server-side SOCKS5 relay or extra remote port is required.
-                handleFwdUdp(client, session, requestedTarget)
-                return
-            }
             if (command != 0x01) {
                 val commandName = when (command) {
                     0x02 -> "BIND"
@@ -343,9 +331,11 @@ class DnsttVpnService : VpnService() {
                 }
                 output.write(byteArrayOf(0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
                 output.flush()
-                emitLog("WARN", "SOCKS5 $commandName is unsupported; Hev UDP-over-TCP uses FWD UDP CMD=0x05")
+                emitLog("WARN", "SOCKS5 $commandName is unsupported; the Rust TUN engine uses TCP CONNECT only")
                 return
             }
+            if (port == 0) throw java.io.IOException("SOCKS5 destination port is zero")
+            requestedTarget = "$host:$port"
 
             if (!session.isConnected) throw java.io.IOException("SSH session is disconnected")
             relayStage = "opening SSH direct-tcpip channel"
@@ -396,152 +386,6 @@ class DnsttVpnService : VpnService() {
         }
     }
 
-    /**
-     * Handle hev-socks5-tunnel's proprietary FWD_UDP (CMD=0x05) stream locally.
-     *
-     * Frame format: [payload length:2][header length:1][SOCKS address][UDP payload].
-     * DNS datagrams are carried through SSH as DNS-over-TCP. Other UDP destinations
-     * are intentionally not forwarded; Hev's TCP stack can fall back to TCP.
-     */
-    private fun handleFwdUdp(
-        client: Socket,
-        session: com.jcraft.jsch.Session,
-        requestedTarget: String
-    ) {
-        val input = client.getInputStream()
-        val output = client.getOutputStream()
-
-        // Accept Hev's FWD UDP association. This is not RFC 1928 UDP_ASSOCIATE.
-        output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
-        output.flush()
-        client.soTimeout = 0
-        emitLog("INFO", "Local Hev FWD UDP session established; DNS will use SSH DNS-over-TCP")
-
-        while (shouldRun.get() && session.isConnected && !client.isClosed) {
-            val frameHeader = try {
-                readExact(input, 3)
-            } catch (_: java.io.EOFException) {
-                break
-            }
-            val dataLength = ((frameHeader[0].toInt() and 0xff) shl 8) or
-                (frameHeader[1].toInt() and 0xff)
-            val headerLength = frameHeader[2].toInt() and 0xff
-            val addressLength = headerLength - 3
-
-            if (dataLength <= 0 || addressLength <= 0 || dataLength > 65507 || addressLength > 260) {
-                emitLog("WARN", "Hev FWD UDP invalid frame (payload=$dataLength header=$headerLength)")
-                break
-            }
-
-            val addressBytes = readExact(input, addressLength)
-            val payload = readExact(input, dataLength)
-            val destination = parseSocksAddress(addressBytes) ?: continue
-            val host = destination.first
-            val port = destination.second
-
-            // SlipNet's SSH bridge forwards DNS via TCP and rejects other UDP
-            // protocols so applications can use their normal TCP fallback.
-            if (port != 53) continue
-
-            val response = try {
-                forwardDnsOverSsh(session, host, payload)
-            } catch (e: Exception) {
-                emitLog("WARN", "DNS-over-TCP via SSH failed for $host:53: ${e.message}")
-                null
-            } ?: continue
-
-            val responseHeader = byteArrayOf(
-                ((response.size shr 8) and 0xff).toByte(),
-                (response.size and 0xff).toByte(),
-                (3 + addressLength).toByte()
-            )
-            synchronized(output) {
-                output.write(responseHeader)
-                output.write(addressBytes)
-                output.write(response)
-                output.flush()
-            }
-            uploadBytes.addAndGet(payload.size.toLong())
-            downloadBytes.addAndGet(response.size.toLong())
-        }
-        emitLog("INFO", "Local Hev FWD UDP session ended")
-    }
-
-    /**
-     * Carry one UDP DNS payload as a length-prefixed DNS-over-TCP message through SSH.
-     * Each query uses a direct-tcpip channel to the resolver on port 53.
-     */
-    private fun forwardDnsOverSsh(
-        session: com.jcraft.jsch.Session,
-        resolverHost: String,
-        dnsPayload: ByteArray
-    ): ByteArray? {
-        if (!session.isConnected) throw java.io.IOException("SSH session is disconnected")
-        if (dnsPayload.isEmpty() || dnsPayload.size > 65535) return null
-
-        var channel: ChannelDirectTCPIP? = null
-        try {
-            channel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
-            channel.setHost(resolverHost)
-            channel.setPort(53)
-            channel.setOrgIPAddress("127.0.0.1")
-            channel.setOrgPort(0)
-            channel.connect(12000)
-
-            val remoteInput = channel.inputStream
-            val remoteOutput = channel.outputStream
-            remoteOutput.write(byteArrayOf(
-                ((dnsPayload.size shr 8) and 0xff).toByte(),
-                (dnsPayload.size and 0xff).toByte()
-            ))
-            remoteOutput.write(dnsPayload)
-            remoteOutput.flush()
-
-            val responseLengthBytes = readExact(remoteInput, 2)
-            val responseLength = ((responseLengthBytes[0].toInt() and 0xff) shl 8) or
-                (responseLengthBytes[1].toInt() and 0xff)
-            if (responseLength <= 0 || responseLength > 65535) {
-                throw java.io.IOException("Invalid DNS-over-TCP response length: $responseLength")
-            }
-            return readExact(remoteInput, responseLength)
-        } finally {
-            try { channel?.disconnect() } catch (_: Exception) {}
-        }
-    }
-
-    /**
-     * Parse the SOCKS address carried in a Hev FWD UDP frame.
-     */
-    private fun parseSocksAddress(addressBytes: ByteArray): Pair<String, Int>? {
-        if (addressBytes.isEmpty()) return null
-        return when (addressBytes[0].toInt() and 0xff) {
-            0x01 -> {
-                if (addressBytes.size < 7) return null
-                val host = InetAddress.getByAddress(addressBytes.copyOfRange(1, 5)).hostAddress
-                val port = ((addressBytes[5].toInt() and 0xff) shl 8) or
-                    (addressBytes[6].toInt() and 0xff)
-                Pair(host ?: return null, port)
-            }
-            0x03 -> {
-                if (addressBytes.size < 2) return null
-                val size = addressBytes[1].toInt() and 0xff
-                if (size == 0 || addressBytes.size < 2 + size + 2) return null
-                val host = String(addressBytes, 2, size, Charsets.US_ASCII)
-                val port = ((addressBytes[2 + size].toInt() and 0xff) shl 8) or
-                    (addressBytes[3 + size].toInt() and 0xff)
-                Pair(host, port)
-            }
-            0x04 -> {
-                if (addressBytes.size < 19) return null
-                val host = InetAddress.getByAddress(addressBytes.copyOfRange(1, 17)).hostAddress
-                val port = ((addressBytes[17].toInt() and 0xff) shl 8) or
-                    (addressBytes[18].toInt() and 0xff)
-                Pair(host ?: return null, port)
-            }
-            else -> null
-        }
-    }
-
     private fun stopSshSocksProxy() {
         try { socksServer?.close() } catch (_: Exception) {}
         socksServer = null
@@ -561,7 +405,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "DNS resolver: $dnsServer:53")
             emitLog("INFO", "Transport: DNSTT over DNS/UDP")
             emitLog("INFO", "DNSTT local endpoint: 127.0.0.1:$dnsttPort")
-            emitLog("INFO", "Tunnel path: outer DNS/UDP -> DNSTT -> SSH; TCP via SOCKS5; app DNS via Hev FWD UDP -> SSH DNS-over-TCP")
+            emitLog("INFO", "Tunnel path: DNS/UDP -> DNSTT -> SSH -> local SOCKS5 -> Rust TUN; app DNS uses DNS-over-TCP")
             emitLog("INFO", "SSH user: $sshUsername")
             emitLog("INFO", "SSH password and private key are hidden for security")
             emitLog("INFO", "VPN permission granted by Android")
@@ -606,8 +450,6 @@ class DnsttVpnService : VpnService() {
             emitState("ssh_connected")
             startSshSocksProxy(session)
             if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
-            // Hev's FWD UDP command is handled by the local SOCKS5 bridge.
-            // DNS is transported through SSH DNS-over-TCP; no remote relay port is used.
             stage = "TUN"
             val activeMtu = mtu.coerceAtMost(1200)
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
@@ -615,13 +457,13 @@ class DnsttVpnService : VpnService() {
                 .addDnsServer(dnsServer).setMtu(activeMtu).setBlocking(false)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
             vpnInterface = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
-            emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$activeMtu DNS=$dnsServer:53; Hev SOCKS5 UDP-over-TCP")
+            emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$activeMtu DNS=$dnsServer:53; Rust TUN engine")
             shouldRun.set(true)
             startPacketEngine()
             isRunning.set(true)
             updateNotification("connected")
-            emitLog("INFO", "Hev TUN engine started; DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
-            emitLog("INFO", "UDP mode: Hev FWD UDP handled locally; DNS via SSH DNS-over-TCP; non-DNS UDP uses TCP fallback")
+            emitLog("INFO", "Rust TUN engine started; DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
+            emitLog("INFO", "DNS UDP queries are converted to DNS-over-TCP through SSH SOCKS5; other UDP is not carried")
             emitState("tunnel_started")
         } catch (e: Exception) {
             emitLog("ERROR", "$stage stage failed: ${e.message}")
@@ -630,80 +472,15 @@ class DnsttVpnService : VpnService() {
         }
     }
 
-    private fun startHevTunnel() {
-        val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
-        val activeMtu = mtu.coerceAtMost(1200)
-        val configFile = java.io.File(filesDir, "etuza-hev-socks5.yml")
-        val config = """
-tunnel:
-  name: tun0
-  mtu: $activeMtu
-  ipv4: 10.8.0.2
-
-socks5:
-  address: 127.0.0.1
-  port: $proxyPort
-  udp: 'tcp'
-
-misc:
-  log-level: info
-""".trimIndent()
-        configFile.writeText(config)
-
-        val engineFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
-        hevEngineFd = engineFd
-        val worker = Thread({
-            try {
-                val started = TProxyService.TProxyStartService(configFile.absolutePath, engineFd)
-                if (!started) throw IllegalStateException("Hev TProxyStartService returned false")
-                emitLog("INFO", "Hev SOCKS5 TUN service start accepted")
-            } catch (t: Throwable) {
-                emitLog("ERROR", "Hev SOCKS5 TUN start failed: ${t.javaClass.simpleName}: ${t.message}")
-                if (shouldRun.get()) {
-                    emitState("tunnel_failed")
-                    disconnect()
-                }
-            }
-        }, "EtuzaHevSocks5Tunnel").apply { isDaemon = true; start() }
-        hevTunnelThread = worker
-
-        var running = false
-        for (attempt in 1..15) {
-            try {
-                if (TProxyService.TProxyIsRunning()) {
-                    running = true
-                    break
-                }
-                Thread.sleep(200)
-            } catch (e: Exception) {
-                throw IllegalStateException("Hev native status check failed: ${e.message}")
-            }
-        }
-        if (!running) throw IllegalStateException("Hev SOCKS5 TUN did not enter running state")
-        emitLog("INFO", "Hev SOCKS5 TUN running: MTU=$activeMtu SOCKS5=127.0.0.1:$proxyPort UDP=TCP (local FWD UDP)")
-    }
-
-    private fun stopHevTunnel() {
-        try {
-            val stopped = TProxyService.TProxyStopService()
-            emitLog("INFO", "Hev SOCKS5 TUN stop requested (result=$stopped)")
-        } catch (t: Throwable) {
-            emitLog("WARN", "Hev SOCKS5 TUN stop error: ${t.message}")
-        }
-        val worker = hevTunnelThread
-        hevTunnelThread = null
-        try { if (worker != null && worker !== Thread.currentThread()) worker.join(1500) } catch (_: InterruptedException) {}
-        hevEngineFd?.let { fd ->
-            try { ParcelFileDescriptor.adoptFd(fd).close() }
-            catch (e: Exception) { emitLog("WARN", "Hev TUN fd close failed: ${e.message}") }
-        }
-        hevEngineFd = null
-    }
-
     private fun startPacketEngine() {
-        startHevTunnel()
+        val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
+        val duplicateFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
+        val activeMtu = mtu.coerceAtMost(1200)
+        if (!rustTunEngine.start(duplicateFd, activeMtu, proxyHost, proxyPort)) {
+            throw IllegalStateException("Rust TUN-to-SOCKS5 engine failed to start")
+        }
         startTrafficStats()
-        emitLog("INFO", "Hev packet engine active: TCP via SSH SOCKS5 CONNECT; DNS via local FWD UDP over SSH DNS-over-TCP")
+        emitLog("INFO", "Rust packet engine active: TCP via SSH SOCKS5 CONNECT; DNS UDP via SSH DNS-over-TCP")
     }
 
     private fun startTrafficStats() {
@@ -714,9 +491,9 @@ misc:
             while (shouldRun.get()) {
                 try {
                     Thread.sleep(1000)
-                    val hevStats = try { TProxyService.TProxyGetStats() } catch (_: Throwable) { longArrayOf() }
-                    val currentUpload = hevStats.getOrNull(1) ?: uploadBytes.get()
-                    val currentDownload = hevStats.getOrNull(3) ?: downloadBytes.get()
+                    val stats = rustTunEngine.stats()
+                    val currentUpload = stats.getOrNull(0) ?: uploadBytes.get()
+                    val currentDownload = stats.getOrNull(1) ?: downloadBytes.get()
                     uploadBytes.set(currentUpload)
                     downloadBytes.set(currentDownload)
                     val upDelta = (currentUpload - previousUpload).coerceAtLeast(0)
@@ -730,15 +507,15 @@ misc:
                     break
                 }
             }
-        }.apply { name = "EtuzaTrafficStats"; start() }
+        }.apply { name = "EtuzaTrafficStats"; isDaemon = true; start() }
     }
 
     private fun disconnect() {
         shouldRun.set(false)
         trafficStatsThread?.interrupt()
         trafficStatsThread = null
-        emitLog("INFO", "Stopping TUN, SSH and DNSTT components")
-        stopHevTunnel()
+        emitLog("INFO", "Stopping Rust TUN, SSH and DNSTT components")
+        rustTunEngine.stop()
         try { vpnInterface?.close() } catch (e: Exception) { Log.w(TAG, "TUN close: ${e.message}") }
         vpnInterface = null
         stopSshSocksProxy()
