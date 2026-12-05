@@ -10,7 +10,7 @@
 - Hev native library, Hev JNI calls, Hev config and Hev TUN worker have been removed.
 - The Android TUN descriptor is duplicated and transferred to the Rust JNI engine. Rust owns and closes that duplicated descriptor; Android retains and closes the original `ParcelFileDescriptor`.
 - Rust uses `netstack-smoltcp` for the TCP stack and opens a SOCKS5 CONNECT stream for each TCP flow.
-- DNS packets arriving as IPv4 UDP to destination port 53 are intercepted by Rust. Each DNS query is sent as a length-prefixed DNS-over-TCP exchange to the same resolver through SOCKS5 CONNECT and the existing SSH direct-tcpip channel; the DNS response is returned to the device as a UDP packet.
+- DNS packets arriving as IPv4 UDP to destination port 53 are intercepted by Rust. A bounded DNS work channel holds up to 50 queued queries and 20 exchanges run concurrently. Each query is sent as a length-prefixed DNS-over-TCP exchange to the same resolver through SOCKS5 CONNECT and the existing SSH direct-tcpip channel; the DNS response is returned to the device as a UDP packet.
 - Other UDP traffic is not transported over this TCP-only SSH SOCKS5 path. Apps that can fall back to TCP may continue; UDP-only calls, QUIC or games are not guaranteed.
 - The Android VPN app is excluded from its own VPN so DNSTT's outer DNS/UDP socket and SSH session do not loop into TUN.
 - The Rust shared library is built for ARMv7 and ARM64 in GitHub Actions and packaged from `android/app/src/main/jniLibs`.
@@ -33,4 +33,4 @@ The second layer does not change the outer DNSTT transport.
 
 ## DNS concurrency tuning
 
-The requested target values are 20 DNS query workers and a DNS work channel capacity of 50. These values are not currently exposed by the bundled Go Mobile DNSTT client and must not be represented as active until implemented in that DNSTT transport and measured under load.
+The Rust app-DNS forwarding engine uses 20 concurrent DNS workers and a bounded DNS work channel capacity of 50. These settings apply to app DNS packets inside the Android TUN; they do not alter the separate Go Mobile DNSTT client's outer DNS/UDP transport.
