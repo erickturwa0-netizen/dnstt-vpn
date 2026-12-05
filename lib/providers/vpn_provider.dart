@@ -115,9 +115,6 @@ class VpnProvider extends ChangeNotifier {
           // The outer DNSTT transport remains DNS over UDP.
           _markTunnelConnected();
           break;
-        case 'tunnel_tcp_only':
-          _markTunnelConnected();
-          break;
         case 'ssh_failed':
           _lastError = 'SSH connection through DNSTT failed. Check the DNSTT-to-SSH route and server access; see Logs for the exact cause.';
           _status = VpnStatus.disconnected;
