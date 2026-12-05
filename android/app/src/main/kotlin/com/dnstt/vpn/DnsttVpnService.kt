@@ -21,7 +21,9 @@ import com.jcraft.jsch.ChannelDirectTCPIP
 import mobile.Mobile
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.UserInfo
+import com.jcraft.jsch.UIKeyboardInteractive
 import java.util.Properties
+import java.nio.ByteBuffer
 
 class DnsttVpnService : VpnService() {
 
