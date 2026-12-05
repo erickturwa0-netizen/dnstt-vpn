@@ -116,6 +116,39 @@ class DnsttVpnService : VpnService() {
         }
     }
 
+    /**
+     * DNSTT's Noise public key is exactly 32 bytes, represented as 64 hex chars.
+     * Some server feeds/import paths have stored that 64-char hex string encoded
+     * as HEX a second time (128 chars). Unwrap only when the decoded inner value
+     * is itself a valid 64-char HEX key; never truncate arbitrary 64-byte input.
+     */
+    private fun normalizeDnsttPublicKey(rawKey: String): String {
+        var key = rawKey.trim().replace(Regex("\\s+"), "")
+        if (key.startsWith("0x", ignoreCase = true)) key = key.substring(2)
+
+        val isHex: (String) -> Boolean = { value ->
+            value.all { it in "0123456789abcdefABCDEF" }
+        }
+
+        if (key.length == 128 && isHex(key)) {
+            val decoded = ByteArray(64) { index ->
+                key.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+            }
+            val innerHex = String(decoded, Charsets.US_ASCII)
+            if (innerHex.length == 64 && isHex(innerHex)) {
+                key = innerHex
+                emitLog("WARN", "DNSTT public key was double-HEX encoded; normalized to 32-byte Noise key")
+            }
+        }
+
+        if (key.length != 64 || !isHex(key)) {
+            throw IllegalArgumentException(
+                "Invalid DNSTT public key: expected 64 hexadecimal characters (32 bytes); received ${key.length} characters"
+            )
+        }
+        return key.lowercase()
+    }
+
     private fun startDnsttClient(): Boolean {
         if (tunnelDomain.isBlank() || publicKey.isBlank()) {
             emitLog("ERROR", "DNSTT domain/public key is missing")
@@ -123,6 +156,7 @@ class DnsttVpnService : VpnService() {
         }
         // The bundled Go Mobile DNSTT client is UDP-only: Start() creates
         // a net.ListenUDP("udp4") socket. Retry the profile's resolver only.
+        val normalizedPublicKey = normalizeDnsttPublicKey(publicKey)
         val resolver = dnsServer
         var lastError: Exception? = null
         for (attempt in 1..3) {
@@ -131,7 +165,7 @@ class DnsttVpnService : VpnService() {
                 if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
                 if (isPortInUse(dnsttPort)) throw IllegalStateException("DNSTT local port $dnsttPort is occupied")
                 emitLog("INFO", "Starting DNSTT over DNS/UDP: resolver=$resolver:53 attempt=$attempt/3 domain=$tunnelDomain local=127.0.0.1:$dnsttPort")
-                dnsttClient = Mobile.newClient("$resolver:53", tunnelDomain, publicKey, "127.0.0.1:$dnsttPort")
+                dnsttClient = Mobile.newClient("$resolver:53", tunnelDomain, normalizedPublicKey, "127.0.0.1:$dnsttPort")
                 dnsttClient?.start()
                 if (dnsttClient?.isRunning != true) throw IllegalStateException("DNSTT UDP client did not enter running state")
                 if (!verifyTcpListener(dnsttPort, "DNSTT local stream")) throw IllegalStateException("DNSTT local TCP stream listener did not open")
