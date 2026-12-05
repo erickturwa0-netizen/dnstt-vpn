@@ -64,14 +64,6 @@ class VpnProvider extends ChangeNotifier {
     _downloadSpeed = down * 8 / 1000000;
     _totalUploadBytes += up;
     _totalDownloadBytes += down;
-    if (_usageSessionActive) {
-      _sessionTransferredBytes += up + down;
-      final lastReport = _lastUsageReportAt;
-      if (lastReport == null ||
-          DateTime.now().difference(lastReport) >= const Duration(seconds: 60)) {
-        unawaited(_reportUsage('heartbeat'));
-      }
-    }
     SharedPreferences.getInstance().then((prefs) {
       prefs.setInt('vpn_total_upload_bytes', _totalUploadBytes);
       prefs.setInt('vpn_total_download_bytes', _totalDownloadBytes);
