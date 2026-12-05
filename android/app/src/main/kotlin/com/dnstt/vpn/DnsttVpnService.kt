@@ -100,7 +100,7 @@ class DnsttVpnService : VpnService() {
     // Track SYN packets being processed asynchronously to avoid duplicate handling
     private val pendingConnections: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
-    // Legacy packet-loop executor retained for compatibility; the active TUN data plane uses gVisor.
+    // Kotlin packet engine reads Android TUN and forwards TCP via the local SOCKS5 proxy.
     private var synExecutor = Executors.newFixedThreadPool(16)
 
     // Semaphore to limit concurrent SOCKS5 handshakes through the tunnel
@@ -424,7 +424,7 @@ class DnsttVpnService : VpnService() {
                 throw IllegalArgumentException("This integrated engine currently supports DNSTT over UDP only; selected transport=$transportType")
             }
             // Start DNSTT while the device's ordinary network is still active.
-            // DNSTT itself uses DNS/UDP; UDPGW is only an optional app-UDP enhancement.
+            // DNSTT itself uses DNS/UDP; app DNS is bridged over SSH TCP and other UDP is rejected for TCP fallback.
             if (!startDnsttClient()) throw IllegalStateException("DNSTT startup failed")
             stage = "SSH"
             emitLog("INFO", "Opening SSH through DNSTT local TCP forward 127.0.0.1:$dnsttPort (profile SSH target: $sshHost:$sshPort)")
@@ -457,7 +457,7 @@ class DnsttVpnService : VpnService() {
             if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
             // SlipNet-style DNS bridge: app DNS is UDP at the TUN edge, then
             // framed as DNS-over-TCP inside SSH direct-tcpip to resolver:53.
-            // No VPS shell, FWD_UDP or UDPGW is required.
+            // No remote shell or UDP gateway is required.
             stage = "TUN"
             val activeMtu = mtu.coerceAtMost(1200)
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
@@ -668,12 +668,21 @@ class DnsttVpnService : VpnService() {
                             output.write(query.size and 0xff)
                             output.write(query)
                             output.flush()
-                            val sizeBytes = readChannelExactly(input, 2)
-                            val responseSize = ((sizeBytes[0].toInt() and 0xff) shl 8) or (sizeBytes[1].toInt() and 0xff)
-                            if (responseSize < 12 || responseSize > 4096) throw java.io.IOException("Invalid DNS-over-TCP response length ${responseSize}")
-                            val candidate = readChannelExactly(input, responseSize)
+                            val responseTask = java.util.concurrent.FutureTask<ByteArray> {
+                                val sizeBytes = readChannelExactly(input, 2)
+                                val responseSize = ((sizeBytes[0].toInt() and 0xff) shl 8) or (sizeBytes[1].toInt() and 0xff)
+                                if (responseSize < 12 || responseSize > 4096) throw java.io.IOException("Invalid DNS-over-TCP response length $responseSize")
+                                readChannelExactly(input, responseSize)
+                            }
+                            Thread(responseTask, "EtuzaDnsSshReader").apply { isDaemon = true; start() }
+                            val candidate = try {
+                                responseTask.get(8, java.util.concurrent.TimeUnit.SECONDS)
+                            } catch (timeout: java.util.concurrent.TimeoutException) {
+                                responseTask.cancel(true)
+                                throw java.io.IOException("DNS-over-TCP response timed out after 8 seconds")
+                            }
                             if (candidate[0] != query[0] || candidate[1] != query[1] || (candidate[2].toInt() and 0x80) == 0) {
-                                throw java.io.IOException("DNS-over-TCP response ID/QR mismatch from ${target}")
+                                throw java.io.IOException("DNS-over-TCP response ID/QR mismatch from $target")
                             }
                             responseData = candidate
                             if (dnsBridgeSuccessLogged.compareAndSet(false, true)) {
