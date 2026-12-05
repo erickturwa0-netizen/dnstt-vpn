@@ -493,9 +493,9 @@ class DnsttVpnService : VpnService() {
             } catch (_: Exception) {
                 emitLog("WARN", "FWD_UDP skipped, continuing TCP-only")
             }
-            // In TCP-only mode, application DNS is carried as a SOCKS5 TCP CONNECT
-            // stream. This is separate from the outer DNSTT DNS/UDP transport.
-            val dnsMode = if (udpGatewayPort != null) "direct" else "over-tcp"
+            // Application DNS always travels as SOCKS5 TCP CONNECT; this does not
+            // change DNSTT's outer DNS/UDP transport or depend on FWD_UDP.
+            val dnsMode = "over-tcp"
             stage = "TUN"
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
