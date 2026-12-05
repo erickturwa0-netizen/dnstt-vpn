@@ -263,9 +263,37 @@ class DnsttVpnService : VpnService() {
             probe.setPort(UDPGW_REMOTE_PORT)
             probe.setOrgIPAddress("127.0.0.1")
             probe.setOrgPort(0)
-            probe.connect(1800)
+            probe.connect(2500)
+
+            val input = probe.inputStream
+            val output = probe.outputStream
+            output.write(byteArrayOf(0x05, 0x01, 0x00))
+            output.flush()
+            val greeting = readExact(input, 2)
+            if (greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
+                throw java.io.IOException("Remote relay does not accept SOCKS5 no-auth")
+            }
+
+            // Verify Hev's proprietary FWD UDP command, not just an open TCP port.
+            output.write(byteArrayOf(0x05, 0x05, 0x00, 0x01, 8, 8, 8, 8, 0, 53))
+            output.flush()
+            val reply = readExact(input, 4)
+            if (reply[0] != 0x05.toByte() || reply[1] != 0x00.toByte()) {
+                throw java.io.IOException("Remote relay rejected Hev FWD UDP (reply=${reply[1].toInt() and 0xff})")
+            }
+            when (reply[3].toInt() and 0xff) {
+                0x01 -> readExact(input, 4)
+                0x03 -> {
+                    val size = readExact(input, 1)[0].toInt() and 0xff
+                    readExact(input, size)
+                }
+                0x04 -> readExact(input, 16)
+                else -> throw java.io.IOException("Invalid FWD UDP reply address type")
+            }
+            readExact(input, 2)
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            emitLog("WARN", "Hev UDP-over-TCP relay probe failed on 127.0.0.1:$UDPGW_REMOTE_PORT: ${e.message}")
             false
         } finally {
             try { probe?.disconnect() } catch (_: Exception) {}
@@ -637,11 +665,11 @@ misc:
         hevTunnelThread = worker
 
         var running = false
-        repeat(15) {
+        for (attempt in 1..15) {
             try {
                 if (TProxyService.TProxyIsRunning()) {
                     running = true
-                    return@repeat
+                    break
                 }
                 Thread.sleep(200)
             } catch (e: Exception) {
