@@ -105,10 +105,10 @@ class VpnProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _markTunnelConnected({required bool tcpOnly}) {
+  void _markTunnelConnected({required bool tcpOnly, bool dnsBridgeMode = false}) {
     _stage = tcpOnly
         ? 'Connected (TCP Only - UDP Disabled)'
-        : 'Connected (DNS UDP bridged; other UDP unsupported)';
+        : dnsBridgeMode ? 'Connected (DNS bridge mode; other UDP unsupported)' : 'TCP and UDP gateway verified';
     _status = VpnStatus.connected;
     _connectedAt = DateTime.now();
     _lastError = null;
@@ -120,10 +120,12 @@ class VpnProvider extends ChangeNotifier {
     _startStats();
     final name = _connectedServer?.name ?? 'VPN';
     NotificationService.showConnected(name);
-    if (!tcpOnly) {
+    if (dnsBridgeMode) {
+      _addLog('INFO: DNSTT, SSH, SOCKS5 and TUN started; DNS bridge mode is ready; wait for a DNS reply log to confirm resolution');
+    } else if (!tcpOnly) {
       NotificationService.showConnectedSuccess(name);
     } else {
-      _addLog('INFO: DNSTT, SSH, SOCKS5 and TUN started; DNS UDP bridge is active; non-DNS UDP is unsupported');
+      _addLog('INFO: DNSTT, SSH, SOCKS5 and TUN started; UDP relay is unavailable for this SSH account');
     }
   }
 
@@ -160,7 +162,7 @@ class VpnProvider extends ChangeNotifier {
         case 'tunnel_started':
           // DNS queries are accepted as UDP by Android and bridged through SSH TCP.
           // Arbitrary UDP is not carried by this transport.
-          _markTunnelConnected(tcpOnly: false);
+          _markTunnelConnected(tcpOnly: false, dnsBridgeMode: true);
           break;
         case 'tunnel_tcp_only':
           _markTunnelConnected(tcpOnly: true);
