@@ -65,6 +65,7 @@ class DnsttVpnService : VpnService() {
 
     private var vpnInterface: ParcelFileDescriptor? = null
     @Volatile private var hevTunnelThread: Thread? = null
+    @Volatile private var hevEngineFd: Int? = null
     private var proxyHost: String = "127.0.0.1"
     private var proxyPort: Int = 10880
     private var dnsttPort: Int = 2222
@@ -275,7 +276,7 @@ class DnsttVpnService : VpnService() {
             }
 
             // Verify Hev's proprietary FWD UDP command, not just an open TCP port.
-            output.write(byteArrayOf(0x05, 0x05, 0x00, 0x01, 8, 8, 8, 8, 0, 53))
+            output.write(byteArrayOf(0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
             output.flush()
             val reply = readExact(input, 4)
             if (reply[0] != 0x05.toByte() || reply[1] != 0x00.toByte()) {
@@ -383,8 +384,8 @@ class DnsttVpnService : VpnService() {
             }
             val portBytes = readExact(input, 2)
             val port = ((portBytes[0].toInt() and 0xff) shl 8) or (portBytes[1].toInt() and 0xff)
-            if (port == 0) throw java.io.IOException("SOCKS5 destination port is zero")
-            requestedTarget = "$host:$port"
+            if (port == 0 && command != 0x05) throw java.io.IOException("SOCKS5 destination port is zero")
+            requestedTarget = if (port == 0) "Hev UDP association" else "$host:$port"
 
             if (command == 0x05) {
                 // Hev UDP-in-TCP uses the SOCKS5 FWD UDP extension (CMD=0x05).
@@ -614,7 +615,7 @@ class DnsttVpnService : VpnService() {
             val activeMtu = mtu.coerceAtMost(1200)
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
-                .addDnsServer(dnsServer).setMtu(activeMtu).setBlocking(true)
+                .addDnsServer(dnsServer).setMtu(activeMtu).setBlocking(false)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
             vpnInterface = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
             emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$activeMtu DNS=$dnsServer:53; Hev SOCKS5 UDP-over-TCP")
@@ -653,6 +654,7 @@ misc:
         configFile.writeText(config)
 
         val engineFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
+        hevEngineFd = engineFd
         val worker = Thread({
             try {
                 val started = TProxyService.TProxyStartService(configFile.absolutePath, engineFd)
@@ -694,6 +696,11 @@ misc:
         val worker = hevTunnelThread
         hevTunnelThread = null
         try { if (worker != null && worker !== Thread.currentThread()) worker.join(1500) } catch (_: InterruptedException) {}
+        hevEngineFd?.let { fd ->
+            try { ParcelFileDescriptor.adoptFd(fd).close() }
+            catch (e: Exception) { emitLog("WARN", "Hev TUN fd close failed: ${e.message}") }
+        }
+        hevEngineFd = null
     }
 
     private fun startPacketEngine() {
