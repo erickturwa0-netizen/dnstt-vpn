@@ -289,6 +289,31 @@ async fn run_tun2socks(
     Ok(())
 }
 
+async fn copy_and_count<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    counter: &'static AtomicU64,
+) -> io::Result<u64>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let mut buffer = vec![0u8; 16 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = reader.read(&mut buffer).await?;
+        if read == 0 {
+            writer.shutdown().await?;
+            return Ok(total);
+        }
+
+        writer.write_all(&buffer[..read]).await?;
+        let amount = read as u64;
+        counter.fetch_add(amount, Ordering::Relaxed);
+        total += amount;
+    }
+}
+
 async fn relay_tcp_stream(
     mut tun_stream: netstack_smoltcp::TcpStream,
     local_addr: SocketAddr,
@@ -298,10 +323,18 @@ async fn relay_tcp_stream(
     match socks5_connect(&proxy, remote_addr).await {
         Ok(mut upstream) => {
             info!("SOCKS5 CONNECT {local_addr} -> {remote_addr}");
-            match tokio::io::copy_bidirectional(&mut tun_stream, &mut upstream).await {
+            // Count each direction while bytes are actually flowing. The
+            // previous copy_bidirectional counters were only returned when
+            // both halves closed, which made long-lived HTTPS streams appear
+            // to have zero traffic for most of their lifetime.
+            let (mut tun_reader, mut tun_writer) = tokio::io::split(tun_stream);
+            let (mut upstream_reader, mut upstream_writer) = tokio::io::split(upstream);
+            match tokio::try_join!(
+                copy_and_count(&mut tun_reader, &mut upstream_writer, &UPLOAD_BYTES),
+                copy_and_count(&mut upstream_reader, &mut tun_writer, &DOWNLOAD_BYTES),
+            ) {
                 Ok((uploaded, downloaded)) => {
-                    UPLOAD_BYTES.fetch_add(uploaded, Ordering::Relaxed);
-                    DOWNLOAD_BYTES.fetch_add(downloaded, Ordering::Relaxed);
+                    info!("TCP traffic {remote_addr}: uploaded={uploaded} downloaded={downloaded}");
                 }
                 Err(error) => warn!("TCP relay ended for {remote_addr}: {error}"),
             }
