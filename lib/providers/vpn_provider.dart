@@ -3,7 +3,6 @@ import 'package:flutter/foundation.dart';
 import '../models/server.dart';
 import '../services/notification_service.dart';
 import '../services/vpn_service.dart';
-import '../services/usage_reporting_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 enum VpnStatus { disconnected, connecting, degraded, connected, disconnecting }
@@ -16,10 +15,6 @@ class VpnProvider extends ChangeNotifier {
   double _uploadSpeed = 0;
   int _totalDownloadBytes = 0;
   int _totalUploadBytes = 0;
-  int _sessionTransferredBytes = 0;
-  int _reportedSessionBytes = 0;
-  bool _usageSessionActive = false;
-  DateTime? _lastUsageReportAt;
   double get totalDownloadMb => _totalDownloadBytes / (1024 * 1024);
   double get totalUploadMb => _totalUploadBytes / (1024 * 1024);
   int _ping = 0;
@@ -61,27 +56,6 @@ class VpnProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _reportUsage(String event) async {
-    final server = _connectedServer;
-    if (server == null) return;
-    final pendingBytes = (_sessionTransferredBytes - _reportedSessionBytes)
-        .clamp(0, 268435456)
-        .toInt();
-    _reportedSessionBytes += pendingBytes;
-    _lastUsageReportAt = DateTime.now();
-    await UsageReportingService.report(
-      event: event,
-      serverProfileId: server.id,
-      transferredBytes: pendingBytes,
-    );
-  }
-
-  void _finishUsageSession() {
-    if (!_usageSessionActive) return;
-    _usageSessionActive = false;
-    unawaited(_reportUsage('disconnected'));
-  }
-
   void _handleTraffic(List<String> parts) {
     if (parts.length < 5) return;
     final up = int.tryParse(parts[1]) ?? 0;
@@ -105,26 +79,14 @@ class VpnProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _markTunnelConnected({required bool tcpOnly}) {
-    _stage = tcpOnly
-        ? 'Connected (TCP Only - UDP Disabled)'
-        : 'Connected (Hev UDP-over-TCP)';
+  void _markTunnelConnected() {
+    _stage = 'DNSTT UDP + SSH + SOCKS5 tunnel established';
     _status = VpnStatus.connected;
     _connectedAt = DateTime.now();
     _lastError = null;
-    _sessionTransferredBytes = 0;
-    _reportedSessionBytes = 0;
-    _usageSessionActive = true;
-    _lastUsageReportAt = null;
-    unawaited(_reportUsage('connected'));
     _startStats();
     final name = _connectedServer?.name ?? 'VPN';
     NotificationService.showConnected(name);
-    if (!tcpOnly) {
-      NotificationService.showConnectedSuccess(name);
-    } else {
-      _addLog('INFO: DNSTT, SSH, Hev TUN and UDP-over-TCP relay started');
-    }
   }
 
   void _listenStatus() {
@@ -158,34 +120,29 @@ class VpnProvider extends ChangeNotifier {
           _status = VpnStatus.degraded;
           break;
         case 'tunnel_started':
-          // DNS queries are accepted as UDP by Android and bridged through SSH TCP.
-          // Arbitrary UDP is not carried by this transport.
-          _markTunnelConnected(tcpOnly: false);
+          // The outer DNSTT transport remains DNS over UDP.
+          _markTunnelConnected();
           break;
         case 'tunnel_tcp_only':
-          _markTunnelConnected(tcpOnly: true);
+          _markTunnelConnected();
           break;
         case 'ssh_failed':
           _lastError = 'SSH connection through DNSTT failed. Check the DNSTT-to-SSH route and server access; see Logs for the exact cause.';
           _status = VpnStatus.disconnected;
           _stage = '';
-          _finishUsageSession();
           NotificationService.showError('SSH Failed');
           break;
         case 'dnstt_failed':
           _lastError = 'DNSTT failed to start. Verify the domain, public key, resolver and DNSTT logs.';
           _status = VpnStatus.disconnected;
           _stage = '';
-          _finishUsageSession();
           break;
         case 'tunnel_failed':
           _lastError = 'Tunnel failed. Review the VPN connection logs for the exact cause.';
           _status = VpnStatus.disconnected;
           _stage = '';
-          _finishUsageSession();
           break;
         case 'disconnected':
-          _finishUsageSession();
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
@@ -194,7 +151,6 @@ class VpnProvider extends ChangeNotifier {
     }, onError: (Object error) {
       _lastError = 'VPN status stream error: $error';
       _addLog('STREAM ERROR: $error');
-      _finishUsageSession();
       _status = VpnStatus.disconnected;
       _stage = '';
       notifyListeners();
@@ -207,9 +163,6 @@ class VpnProvider extends ChangeNotifier {
     _downloadSpeed = 0;
     _uploadSpeed = 0;
     _connectedServer = server;
-    _sessionTransferredBytes = 0;
-    _reportedSessionBytes = 0;
-    _usageSessionActive = false;
     _logs.clear();
     _addLog('CONNECT REQUESTED: ${server.name}');
     _lastError = null;
@@ -234,13 +187,12 @@ class VpnProvider extends ChangeNotifier {
         sshPass: server.sshPass,
         sshHost: server.sshHost,
         sshPort: server.sshPort,
-        transport: server.transport,
+        transport: 'udp',
         sshAuthMode: server.sshAuthMode,
       );
     } catch (e) {
       _lastError = 'Connection failed: $e';
       _addLog('CONNECT FAILED: $e');
-      _finishUsageSession();
       _status = VpnStatus.disconnected;
       _stage = '';
       notifyListeners();
@@ -251,7 +203,6 @@ class VpnProvider extends ChangeNotifier {
     _addLog('DISCONNECT REQUESTED');
     _status = VpnStatus.disconnecting;
     notifyListeners();
-    _finishUsageSession();
     try { await _vpnService.stop(); } catch (_) {}
     _statsTimer?.cancel();
     _downloadSpeed = 0;
