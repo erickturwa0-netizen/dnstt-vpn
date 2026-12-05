@@ -1,6 +1,7 @@
 use jni::objects::{JObject, JString};
 use jni::sys::{jint, jlongArray};
 use jni::JNIEnv;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::panic::AssertUnwindSafe;
 use std::sync::OnceLock;
 
@@ -44,6 +45,8 @@ pub extern "system" fn Java_com_dnstt_vpn_RustTunEngine_nativeStart(
         if tun_fd < 0 {
             return Err("Invalid TUN file descriptor".to_string());
         }
+        // Take ownership immediately so every later early-return closes the duplicated fd.
+        let owned_fd = unsafe { OwnedFd::from_raw_fd(tun_fd) };
         let host = read_jstring(&mut env, proxy_host)?;
         if host.is_empty() || proxy_port <= 0 || proxy_port > 65535 {
             return Err("Invalid local SOCKS5 endpoint".to_string());
@@ -52,7 +55,7 @@ pub extern "system" fn Java_com_dnstt_vpn_RustTunEngine_nativeStart(
             return Err("Invalid TUN MTU".to_string());
         }
         let rt = runtime()?;
-        tun2socks::start(rt, tun_fd, mtu as usize, host, proxy_port as u16)
+        tun2socks::start(rt, owned_fd, mtu as usize, host, proxy_port as u16)
     }));
 
     match result {
