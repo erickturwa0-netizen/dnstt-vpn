@@ -109,12 +109,13 @@ jobs:
       - name: Build Rust TUN-to-SOCKS5 engine (ARMv7 + ARM64)
         run: |
           set -euo pipefail
-          mkdir -p android/app/src/main/jniLibs
+          mkdir -p "$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
+          cd "$GITHUB_WORKSPACE/android/app/src/main/rust/etuza-tun2socks"
           cargo ndk -t armeabi-v7a -t arm64-v8a --platform 29 \
-            -o android/app/src/main/jniLibs \
-            build --manifest-path android/app/src/main/rust/etuza-tun2socks/Cargo.toml --release 2>&1 | tee rust_build_log.txt
-          test -s android/app/src/main/jniLibs/armeabi-v7a/libetuza_tun2socks.so
-          test -s android/app/src/main/jniLibs/arm64-v8a/libetuza_tun2socks.so
+            -o "$GITHUB_WORKSPACE/android/app/src/main/jniLibs" \
+            build --release 2>&1 | tee "$GITHUB_WORKSPACE/rust_build_log.txt"
+          test -s "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/armeabi-v7a/libetuza_tun2socks.so"
+          test -s "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libetuza_tun2socks.so"
 
       - name: Configure Maven Central mirror
         run: |
