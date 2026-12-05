@@ -373,30 +373,5 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     );
   }
 
-  Widget _settingRow(
-    String title,
-    String subtitle,
-    bool value,
-    ValueChanged<bool> onChanged,
-  ) {
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title, style: const TextStyle(color: Colors.white, fontSize: 16)),
-              const SizedBox(height: 2),
-              Text(subtitle, style: const TextStyle(color: _muted, fontSize: 12)),
-            ],
-          ),
-        ),
-        Switch(
-          value: value,
-          onChanged: onChanged,
-          activeColor: _accent,
-        ),
-      ],
-    );
-  }
+
 }
