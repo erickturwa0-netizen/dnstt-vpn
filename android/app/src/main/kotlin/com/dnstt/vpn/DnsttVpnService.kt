@@ -325,9 +325,14 @@ class DnsttVpnService : VpnService() {
 
     private fun promoteTunnelConnected(reason: String) {
         if (!shouldRun.get() || !tunnelPromoted.compareAndSet(false, true)) return
-        emitLog("INFO", "Tunnel status changed: DEGRADED -> CONNECTED ($reason)")
+        if (udpGatewayVerified) {
+            emitLog("INFO", "Tunnel status changed: DEGRADED -> CONNECTED ($reason; TCP and UDP gateway verified)")
+            emitState("tunnel_started")
+        } else {
+            emitLog("WARN", "TCP connectivity verified, but UDP gateway is unavailable or not verified; connection is limited to the verified TCP path")
+            emitState("tunnel_tcp_only")
+        }
         updateNotification("connected")
-        emitState("tunnel_started")
     }
 
     private fun stopDnsttClient() {
@@ -431,7 +436,30 @@ class DnsttVpnService : VpnService() {
      * loopback. The remote helper is downloaded to the SSH user's home directory
      * (no sudo) and runs only while this SSH session remains connected.
      */
+    private fun isRemoteUdpGatewayListening(session: com.jcraft.jsch.Session): Boolean {
+        var probe: ChannelDirectTCPIP? = null
+        return try {
+            probe = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
+            probe.setHost("127.0.0.1")
+            probe.setPort(UDPGW_REMOTE_PORT)
+            probe.setOrgIPAddress("127.0.0.1")
+            probe.setOrgPort(0)
+            probe.connect(1800)
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            try { probe?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
     private fun startUdpGateway(session: com.jcraft.jsch.Session): Int {
+        // Restricted/shared SSH accounts often disable shell execution. Reuse an
+        // already-running VPS UDPGW over SSH forwarding before attempting installation.
+        if (isRemoteUdpGatewayListening(session)) {
+            emitLog("INFO", "Existing VPS UDP gateway detected at 127.0.0.1:$UDPGW_REMOTE_PORT; no shell access required")
+            return UDPGW_REMOTE_PORT
+        }
         val dollar = 36.toChar()
         val bootstrap = """
             set -eu
@@ -833,8 +861,13 @@ class DnsttVpnService : VpnService() {
         socksAcceptThread = null
     }
 
+    @Volatile private var udpGatewayConfigured = false
+    @Volatile private var udpGatewayVerified = false
+
     private fun connect() {
         if (isRunning.get()) return
+        udpGatewayConfigured = false
+        udpGatewayVerified = false
         var stage = "DNSTT"
         try {
             uploadBytes.set(0)
@@ -844,7 +877,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "DNS resolver: $dnsServer:53")
             emitLog("INFO", "Transport: DNSTT over DNS/UDP")
             emitLog("INFO", "DNSTT local endpoint: 127.0.0.1:$dnsttPort")
-            emitLog("INFO", "Tunnel path: outer DNS/UDP -> DNSTT -> SSH; TCP via SOCKS5 and UDP via UDPGW -> Android TUN")
+            emitLog("INFO", "Tunnel path: outer DNS/UDP -> DNSTT -> SSH; TCP via SOCKS5; UDPGW is auto-detected or used when VPS permits it")
             emitLog("INFO", "SSH user: $sshUsername")
             emitLog("INFO", "SSH password and private key are hidden for security")
             emitLog("INFO", "VPN permission granted by Android")
@@ -890,9 +923,27 @@ class DnsttVpnService : VpnService() {
             startSshSocksProxy(session)
             if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
             stage = "UDPGW"
-            val udpGatewayPort = startUdpGateway(session)
-            emitLog("INFO", "UDP data plane ready: tun2proxy UDPGW -> SOCKS5 -> SSH direct-tcpip -> VPS 127.0.0.1:$udpGatewayPort")
-            selectUdpGatewayDns()
+            var udpGatewayPort: Int? = null
+            try {
+                udpGatewayPort = startUdpGateway(session)
+                udpGatewayConfigured = true
+                emitLog("INFO", "UDP data plane configured through SSH to VPS loopback port $udpGatewayPort")
+                try {
+                    selectUdpGatewayDns()
+                    udpGatewayVerified = true
+                    emitLog("INFO", "DNS/UDP gateway verification passed; DNS mode will use the verified UDP relay")
+                } catch (dnsError: Exception) {
+                    // The VPS can have a UDPGW even when outbound DNS/UDP is filtered.
+                    // Keep the gateway for app UDP, but carry DNS over TCP via SOCKS5.
+                    emitLog("WARN", "UDPGW DNS probe did not pass: ${dnsError.message}; keeping UDPGW for app UDP and switching DNS to TCP")
+                }
+            } catch (gatewayError: Exception) {
+                udpGatewayConfigured = false
+                udpGatewayVerified = false
+                emitLog("WARN", "UDPGW unavailable for this SSH account: ${gatewayError.message}")
+                emitLog("WARN", "Continuing in TCP-only mode; DNS will use TCP through SOCKS5. UDP app traffic cannot be carried until a VPS UDP gateway is reachable.")
+            }
+            val dnsMode = if (udpGatewayVerified) "direct" else "over-tcp"
             stage = "TUN"
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
@@ -900,19 +951,23 @@ class DnsttVpnService : VpnService() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
             vpnInterface = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
             emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$mtu DNS=$dnsServer:53; app sockets excluded")
-            // Do not wait for a single public HTTPS endpoint. Bring up the packet
-            // engine as soon as SSH/SOCKS5 are ready, then verify asynchronously.
             shouldRun.set(true)
-            startTun2Socks()
+            startTun2Socks(udpGatewayPort, dnsMode)
             tunStartedAtMs = System.currentTimeMillis()
             directTcpipSuccesses.set(0)
             tunnelPromoted.set(false)
             isRunning.set(true)
             updateNotification("connecting")
-            emitLog("INFO", "TUN packet engine started immediately after SSH/SOCKS5; internet verification is running in background")
+            emitLog("INFO", "TUN packet engine started; checking end-to-end TCP reachability in background")
             emitState("tunnel_degraded")
             startBackgroundTunnelVerification()
-            emitLog("INFO", "Rust tun2proxy started with UDPGW enabled; TCP goes through SOCKS5 and UDP/DNS packets use the SSH-forwarded UDP gateway")
+            if (udpGatewayConfigured && udpGatewayVerified) {
+                emitLog("INFO", "Transport mode: TCP + verified UDPGW; DNS strategy=$dnsMode")
+            } else if (udpGatewayConfigured) {
+                emitLog("WARN", "Transport mode: UDPGW configured but UDP egress not verified; DNS strategy=$dnsMode")
+            } else {
+                emitLog("WARN", "Transport mode: TCP-only fallback; UDP is unavailable on this SSH account; DNS strategy=$dnsMode")
+            }
         } catch (e: Exception) {
             emitLog("ERROR", "$stage stage failed: ${e.message}")
             emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
@@ -920,17 +975,20 @@ class DnsttVpnService : VpnService() {
         }
     }
 
-    private fun startTun2Socks() {
+    private fun startTun2Socks(udpGatewayPort: Int?, dnsStrategy: String) {
         val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
         // Rust receives a duplicated TUN fd. Android retains the original descriptor.
         val engineFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
-        val gatewayPort = UDPGW_REMOTE_PORT
+        val udpGatewayArgs = if (udpGatewayPort != null) {
+            "--udpgw-server 127.0.0.1:$udpGatewayPort --udpgw-connections 5 --udpgw-keepalive 15 "
+        } else ""
         val cliArgs = "tun2proxy-bin --tun-fd $engineFd --close-fd-on-drop false " +
-            "--proxy socks5://$proxyHost:$proxyPort --dns direct --dns-addr $dnsServer " +
-            "--udpgw-server 127.0.0.1:$gatewayPort --udpgw-connections 5 --udpgw-keepalive 15 --verbosity info"
+            "--proxy socks5://$proxyHost:$proxyPort --dns $dnsStrategy --dns-addr $dnsServer " +
+            udpGatewayArgs + "--verbosity info"
         val worker = Thread({
             try {
-                emitLog("INFO", "Starting Rust tun2proxy: TUN fd=$engineFd MTU=$mtu SOCKS5=127.0.0.1:$proxyPort DNS=direct resolver=$dnsServer:53 UDPGW=VPS-loopback:$gatewayPort via SSH")
+                val gatewayLabel = if (udpGatewayPort != null) "127.0.0.1:$udpGatewayPort via SSH" else "disabled (TCP-only fallback)"
+                emitLog("INFO", "Starting Rust tun2proxy: TUN fd=$engineFd MTU=$mtu SOCKS5=127.0.0.1:$proxyPort DNS=$dnsStrategy resolver=$dnsServer:53 UDPGW=$gatewayLabel")
                 val result = Tun2proxy.run(cliArgs, mtu.toChar())
                 emitLog(if (result == 0) "INFO" else "ERROR", "Rust tun2proxy exited with code $result")
                 if (shouldRun.get() && result != 0) {
@@ -1216,6 +1274,8 @@ class DnsttVpnService : VpnService() {
     private fun disconnect() {
         shouldRun.set(false)
         tunnelPromoted.set(false)
+        udpGatewayConfigured = false
+        udpGatewayVerified = false
         tunStartedAtMs = 0L
         directTcpipSuccesses.set(0)
         trafficStatsThread?.interrupt()
