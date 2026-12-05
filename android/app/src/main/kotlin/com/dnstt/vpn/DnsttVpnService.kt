@@ -29,7 +29,6 @@ import java.net.ServerSocket
 import java.net.Socket
 import com.jcraft.jsch.ChannelDirectTCPIP
 import mobile.Mobile
-import com.github.shadowsocks.bg.Tun2proxy
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.UserInfo
 import com.jcraft.jsch.UIKeyboardInteractive
@@ -63,7 +62,6 @@ class DnsttVpnService : VpnService() {
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
-    @Volatile private var tun2proxyThread: Thread? = null
     private var proxyHost: String = "127.0.0.1"
     private var proxyPort: Int = 10880
     private var dnsttPort: Int = 2222
@@ -318,19 +316,10 @@ class DnsttVpnService : VpnService() {
 
             val command = request[1].toInt() and 0xff
             if (command != 0x01) {
-                val commandName = when (command) {
-                    0x02 -> "BIND"
-                    0x03 -> "UDP_ASSOCIATE"
-                    else -> "UNKNOWN(0x${command.toString(16)})"
-                }
                 output.write(byteArrayOf(0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
                 output.flush()
-                if (command == 0x03 && udpAssociateNoticeLogged.compareAndSet(false, true)) {
-                    emitLog("INFO", "SOCKS5 UDP_ASSOCIATE is not used; TUN DNS UDP is handled by the internal SSH DNS bridge")
-                }
                 return
             }
-
             val host = when (request[3].toInt() and 0xff) {
                 0x01 -> InetAddress.getByAddress(readExact(input, 4)).hostAddress
                 0x03 -> {
@@ -491,60 +480,6 @@ class DnsttVpnService : VpnService() {
         }
     }
 
-    private fun startTun2Socks(udpGatewayPort: Int?, dnsStrategy: String) {
-        val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
-        // Rust receives a duplicated TUN fd. Android retains the original descriptor.
-        val engineFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
-        val udpGatewayArgs = if (udpGatewayPort != null) {
-            "--udpgw-server 127.0.0.1:$udpGatewayPort --udpgw-connections 5 --udpgw-keepalive 15 "
-        } else ""
-        val cliArgs = "tun2proxy-bin --tun-fd $engineFd --close-fd-on-drop false " +
-            "--proxy socks5://$proxyHost:$proxyPort --dns $dnsStrategy --dns-addr $dnsServer " +
-            udpGatewayArgs + "--verbosity info"
-        val worker = Thread({
-            try {
-                val gatewayLabel = if (udpGatewayPort != null) "127.0.0.1:$udpGatewayPort via SSH" else "disabled (TCP-only fallback)"
-                emitLog("INFO", "Starting Rust tun2proxy: TUN fd=$engineFd MTU=$mtu SOCKS5=127.0.0.1:$proxyPort DNS=$dnsStrategy resolver=$dnsServer:53 UDPGW=$gatewayLabel")
-                val result = Tun2proxy.run(cliArgs, mtu.toChar())
-                emitLog(if (result == 0) "INFO" else "ERROR", "Rust tun2proxy exited with code $result")
-                if (shouldRun.get() && result != 0) {
-                    emitState("tunnel_failed")
-                    disconnect()
-                }
-            } catch (t: Throwable) {
-                emitLog("ERROR", "Rust tun2proxy native start failed: ${t.javaClass.simpleName}: ${t.message}")
-                if (shouldRun.get()) {
-                    emitState("tunnel_failed")
-                    disconnect()
-                }
-            } finally {
-                try { ParcelFileDescriptor.adoptFd(engineFd).close() }
-                catch (e: Exception) { emitLog("WARN", "TUN duplicate fd close failed: ${e.message}") }
-            }
-        }, "EtuzaRustTun2proxy")
-        worker.isDaemon = true
-        tun2proxyThread = worker
-        worker.start()
-        Thread.sleep(300)
-        if (!worker.isAlive) {
-            tun2proxyThread = null
-            throw IllegalStateException("Rust tun2proxy exited during startup; check native logs")
-        }
-        emitLog("INFO", "Rust tun2proxy worker is running on duplicated TUN fd")
-    }
-
-    private fun stopTun2Socks() {
-        val worker = tun2proxyThread
-        tun2proxyThread = null
-        if (worker == null) return
-        try {
-            val result = Tun2proxy.stop()
-            emitLog("INFO", "Rust tun2proxy stop requested (code=$result)")
-            if (worker !== Thread.currentThread()) worker.join(2000)
-        } catch (t: Throwable) {
-            emitLog("WARN", "Rust tun2proxy stop error: ${t.message}")
-        }
-    }
     private fun startPacketEngine() {
         runningThread?.interrupt()
         runningThread = Thread({ runVpnLoop() }, "EtuzaTunPacketEngine").apply {
@@ -742,11 +677,11 @@ class DnsttVpnService : VpnService() {
                             }
                             responseData = candidate
                             if (dnsBridgeSuccessLogged.compareAndSet(false, true)) {
-                                emitLog("INFO", "DNS UDP request bridged successfully through SSH direct-tcpip to \${target}:53")
+                                emitLog("INFO", "DNS UDP request bridged successfully through SSH direct-tcpip to ${target}:53")
                             }
                             break
                         } catch (e: Exception) {
-                            emitLog("WARN", "DNS-over-TCP via SSH to \${target}:53 failed: ${e.javaClass.simpleName}: ${e.message}")
+                            emitLog("WARN", "DNS-over-TCP via SSH to ${target}:53 failed: ${e.javaClass.simpleName}: ${e.message}")
                         } finally {
                             try { channel?.disconnect() } catch (_: Exception) {}
                         }
@@ -823,7 +758,7 @@ class DnsttVpnService : VpnService() {
             }
             response
         } catch (e: Exception) {
-            emitLog("WARN", "Cloudflare DoH via SOCKS5 failed: \${e.javaClass.simpleName}: \${e.message}")
+            emitLog("WARN", "Cloudflare DoH via SOCKS5 failed: ${e.javaClass.simpleName}: ${e.message}")
             null
         } finally {
             try { connection?.disconnect() } catch (_: Exception) {}
@@ -864,7 +799,7 @@ class DnsttVpnService : VpnService() {
                 vpnOutput.flush()
             }
         } catch (e: Exception) {
-            if (shouldRun.get()) emitLog("WARN", "Could not return ICMP UDP fallback signal: \${e.message}")
+            if (shouldRun.get()) emitLog("WARN", "Could not return ICMP UDP fallback signal: ${e.message}")
         }
     }
 
@@ -899,7 +834,6 @@ class DnsttVpnService : VpnService() {
         emitLog("INFO", "Stopping TUN, SSH and DNSTT components")
         runningThread?.interrupt()
         runningThread = null
-        stopTun2Socks()
         pendingConnections.clear()
         synExecutor.shutdownNow()
         tcpConnections.values.forEach { it.close() }
