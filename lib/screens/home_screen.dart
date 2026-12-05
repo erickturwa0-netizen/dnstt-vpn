@@ -32,6 +32,7 @@ class HomeScreen extends StatelessWidget {
     final server = vpn.connectedServer ?? servers.selected;
     final connected = vpn.status == VpnStatus.connected;
     final tcpOnly = connected && vpn.stage == 'Connected (TCP Only - UDP Disabled)';
+    final dnsBridge = connected && vpn.stage == 'Connected (DNS UDP bridged; other UDP unsupported)';
     final connecting = vpn.isConnecting || vpn.status == VpnStatus.disconnecting;
     final downloadMbps = vpn.downloadSpeed;
     final uploadMbps = vpn.uploadSpeed;
@@ -123,7 +124,7 @@ class HomeScreen extends StatelessWidget {
                 Center(
                   child: Column(children: [
                     Text(
-                      connected ? (tcpOnly ? 'Connected (TCP Only - UDP Disabled)' : 'Your connection is protected') : connecting ? 'Securing your connection' : 'Your connection is not protected',
+                      connected ? (tcpOnly ? 'Connected (TCP Only - UDP Disabled)' : dnsBridge ? 'Connected (DNS UDP bridged)' : 'Your connection is protected') : connecting ? 'Securing your connection' : 'Your connection is not protected',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: connected ? const Color(0xFF35E6A0) : connecting ? const Color(0xFFEE9800) : Colors.white70,
@@ -132,7 +133,7 @@ class HomeScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 5),
                     Text(
-                      connected ? (tcpOnly ? 'UDP traffic disabled; TCP via SOCKS5 is active' : 'TCP and UDP tunnel checks passed') : connecting ? 'Checking DNSTT, SSH and UDP gateway' : 'Choose a server and tap the connect button.',
+                      connected ? (tcpOnly ? 'UDP traffic disabled; TCP via SOCKS5 is active' : dnsBridge ? 'DNS uses UDP bridge; other UDP traffic is not relayed' : 'TCP and UDP tunnel checks passed') : connecting ? 'Checking DNSTT, SSH and UDP gateway' : 'Choose a server and tap the connect button.',
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: _muted, fontSize: 11),
                     ),
