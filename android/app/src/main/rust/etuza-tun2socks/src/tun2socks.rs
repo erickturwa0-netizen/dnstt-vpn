@@ -78,7 +78,7 @@ pub fn start(
     *SHUTDOWN.lock() = Some(shutdown_tx);
 
     runtime.spawn(async move {
-        let result = run_tun2socks(raw_fd, proxy, shutdown_rx, started_tx).await;
+        let result = run_tun2socks(raw_fd, mtu, proxy, shutdown_rx, started_tx).await;
         if let Err(error) = result {
             let _ = task_started_tx.send(Err(error.to_string()));
             error!("Rust TUN engine stopped with error: {error}");
@@ -117,6 +117,7 @@ pub fn stop() {
 
 async fn run_tun2socks(
     fd: RawFd,
+    mtu: usize,
     proxy: ProxyConfig,
     shutdown_rx: oneshot::Receiver<()>,
     started_tx: std_mpsc::SyncSender<Result<(), String>>,
@@ -125,6 +126,7 @@ async fn run_tun2socks(
     let (mut stack, tcp_runner, _udp_socket, tcp_listener) = StackBuilder::default()
         .enable_tcp(true)
         .enable_udp(false)
+        .mtu(mtu)
         .stack_buffer_size(2048)
         .tcp_buffer_size(2048)
         .build()?;
