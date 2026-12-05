@@ -12,12 +12,15 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Semaphore};
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
 static UPLOAD_BYTES: AtomicU64 = AtomicU64::new(0);
 static DOWNLOAD_BYTES: AtomicU64 = AtomicU64::new(0);
+
+const DNS_WORKERS: usize = 20;
+const DNS_WORK_CHANNEL_CAPACITY: usize = 50;
 
 #[derive(Clone)]
 struct ProxyConfig {
@@ -132,6 +135,32 @@ async fn run_tun2socks(
 
     let (ingress_tx, mut ingress_rx) = mpsc::channel::<AnyIpPktFrame>(256);
     let (egress_tx, mut egress_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (dns_tx, mut dns_rx) = mpsc::channel::<DnsPacket>(DNS_WORK_CHANNEL_CAPACITY);
+
+    // Keep at most 20 DNS exchanges active and buffer no more than 50 queued queries.
+    let dns_proxy = proxy.clone();
+    let dns_egress = egress_tx.clone();
+    let dns_workers_task = tokio::spawn(async move {
+        let semaphore = Arc::new(Semaphore::new(DNS_WORKERS));
+        while let Some(dns) = dns_rx.recv().await {
+            let permit = match semaphore.clone().acquire_owned().await {
+                Ok(permit) => permit,
+                Err(_) => break,
+            };
+            let proxy = dns_proxy.clone();
+            let output = dns_egress.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                match forward_dns_over_tcp(&proxy, &dns).await {
+                    Ok(response) => {
+                        let reply = build_dns_reply(&dns, &response);
+                        let _ = output.send(reply);
+                    }
+                    Err(error) => warn!("DNS over SSH/SOCKS5 failed: {error}"),
+                }
+            });
+        }
+    });
 
     let runner_task = tokio::spawn(async move {
         if let Err(error) = tcp_runner.await {
@@ -206,8 +235,6 @@ async fn run_tun2socks(
         }
     });
 
-    let dns_proxy = proxy.clone();
-    let dns_egress = egress_tx.clone();
     let reader_task = tokio::spawn(async move {
         let mut buffer = vec![0u8; 65535];
         while RUNNING.load(Ordering::SeqCst) {
@@ -218,17 +245,9 @@ async fn run_tun2socks(
                 let packet = &buffer[..read as usize];
 
                 if let Some(dns) = parse_dns_packet(packet) {
-                    let proxy = dns_proxy.clone();
-                    let output = dns_egress.clone();
-                    tokio::spawn(async move {
-                        match forward_dns_over_tcp(&proxy, &dns).await {
-                            Ok(response) => {
-                                let reply = build_dns_reply(&dns, &response);
-                                let _ = output.send(reply);
-                            }
-                            Err(error) => warn!("DNS over SSH/SOCKS5 failed: {error}"),
-                        }
-                    });
+                    if dns_tx.try_send(dns).is_err() {
+                        warn!("DNS work channel full or closed; query dropped");
+                    }
                     continue;
                 }
 
@@ -264,6 +283,7 @@ async fn run_tun2socks(
 
     RUNNING.store(false, Ordering::SeqCst);
     runner_task.abort();
+    dns_workers_task.abort();
     stack_task.abort();
     tcp_task.abort();
     writer_task.abort();
