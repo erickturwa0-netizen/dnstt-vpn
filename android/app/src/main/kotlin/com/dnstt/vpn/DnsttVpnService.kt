@@ -83,7 +83,7 @@ class DnsttVpnService : VpnService() {
                 val dnsttLocal = intent.getStringExtra("dnstt_local") ?: "127.0.0.1:2222"
                 dnsttPort = dnsttLocal.substringAfterLast(':', "2222").toIntOrNull()?.coerceIn(1024, 65535) ?: 2222
                 serverName = intent.getStringExtra("server_name") ?: "ETUZA server"
-                sshHost = intent.getStringExtra("ssh_host") ?: ""
+                sshHost = intent.getStringExtra("ssh_host")?.takeIf { it.isNotBlank() } ?: (intent.getStringExtra("domain") ?: "")
                 sshPort = intent.getIntExtra("ssh_port", 22).coerceIn(1, 65535)
                 mtu = intent.getIntExtra("mtu", 1280).coerceIn(576, 1500)
                 proxyPort = intent.getIntExtra("socks_listen_port", 10880).coerceIn(1024, 65535)
@@ -377,15 +377,15 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "DNS resolver: $dnsServer:53")
             emitLog("INFO", "Transport: DNSTT over DNS/UDP")
             emitLog("INFO", "DNSTT local endpoint: 127.0.0.1:$dnsttPort")
-            emitLog("INFO", "Tunnel path: DNS/UDP -> DNSTT -> SSH -> local SOCKS5 -> Rust TUN; app DNS uses DNS-over-TCP")
+            emitLog("INFO", "Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN")
             emitLog("INFO", "SSH user: $sshUsername")
-            emitLog("INFO", "SSH password and private key are hidden for security")
+            emitLog("INFO", "SSH authentication: $sshAuthMode")
             emitLog("INFO", "VPN permission granted by Android")
             emitLog("INFO", "VPN connection sequence started")
             createNotificationChannel()
             acquireWakeLock()
-            if (sshHost.isBlank() || sshUsername.isBlank() || sshPassword.isBlank()) {
-                throw IllegalArgumentException("SSH host, username and password are required. Set SSH Host in this profile.")
+            if (sshUsername.isBlank() || sshPassword.isBlank()) {
+                throw IllegalArgumentException("SSH username and password are required")
             }
             if (transportType != "udp") {
                 throw IllegalArgumentException("Only DNSTT over DNS/UDP is supported")
