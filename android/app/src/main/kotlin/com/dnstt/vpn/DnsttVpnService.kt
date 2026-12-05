@@ -451,7 +451,7 @@ class DnsttVpnService : VpnService() {
             startSshSocksProxy(session)
             if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
             stage = "TUN"
-            val activeMtu = mtu.coerceAtMost(1200)
+            val activeMtu = mtu.coerceIn(576, 1500)
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dnsServer).setMtu(activeMtu).setBlocking(false)
@@ -475,7 +475,7 @@ class DnsttVpnService : VpnService() {
     private fun startPacketEngine() {
         val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
         val duplicateFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
-        val activeMtu = mtu.coerceAtMost(1200)
+        val activeMtu = mtu.coerceIn(576, 1500)
         if (!rustTunEngine.start(duplicateFd, activeMtu, proxyHost, proxyPort)) {
             throw IllegalStateException("Rust TUN-to-SOCKS5 engine failed to start")
         }
