@@ -114,14 +114,14 @@ jobs:
           source = path.read_text()
           needle = "                let domain_name = if let Some(virtual_dns) = &virtual_dns {"
           guard = """                // ETUZA's bot-provided SSH account has TCP forwarding only.
-                // DNS is handled by the dedicated over-tcp branch above.
-                // Drop all other TUN UDP here before SOCKS5 UDP_ASSOCIATE can be attempted.
-                if info.dst.port() != DNS_PORT {
-                    log::debug!("Dropping non-DNS UDP {}: TCP-only DNSTT/SSH transport", info.dst);
-                    continue;
-                }
+                          // DNS is handled by the dedicated over-tcp branch above.
+                          // Drop all other TUN UDP here before SOCKS5 UDP_ASSOCIATE can be attempted.
+                          if info.dst.port() != DNS_PORT {
+                              log::debug!("Dropping non-DNS UDP {}: TCP-only DNSTT/SSH transport", info.dst);
+                              continue;
+                          }
 
-"""
+          """
           if needle not in source:
               raise SystemExit("Could not locate UDP dispatch guard in tun2proxy v0.8.7")
           if "Dropping non-DNS UDP {}: TCP-only DNSTT/SSH transport" not in source:
