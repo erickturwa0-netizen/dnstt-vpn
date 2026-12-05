@@ -478,42 +478,23 @@ class DnsttVpnService : VpnService() {
             emitState("ssh_connected")
             startSshSocksProxy(session)
             if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
-            stage = "UDPGW (optional)"
-            udpAssociateNoticeLogged.set(false)
-            var udpGatewayPort: Int? = null
-            try {
-                // Use an already-running VPS UDPGW if present. Never require SSH shell/exec
-                // access and never run a FWD_UDP health test as a tunnel success gate.
-                if (isRemoteUdpGatewayListening(session)) {
-                    udpGatewayPort = UDPGW_REMOTE_PORT
-                    emitLog("INFO", "Existing FWD_UDP listener found through SSH direct-tcpip")
-                } else {
-                    emitLog("WARN", "FWD_UDP skipped, continuing TCP-only")
-                }
-            } catch (_: Exception) {
-                emitLog("WARN", "FWD_UDP skipped, continuing TCP-only")
-            }
-            // Application DNS always travels as SOCKS5 TCP CONNECT; this does not
-            // change DNSTT's outer DNS/UDP transport or depend on FWD_UDP.
-            val dnsMode = "over-tcp"
+            // SlipNet-style DNS bridge: app DNS is UDP at the TUN edge, then
+            // framed as DNS-over-TCP inside SSH direct-tcpip to resolver:53.
+            // No VPS shell, FWD_UDP or UDPGW is required.
             stage = "TUN"
+            val activeMtu = mtu.coerceAtMost(1200)
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
-                .addDnsServer(dnsServer).setMtu(mtu).setBlocking(true)
+                .addDnsServer(dnsServer).setMtu(activeMtu).setBlocking(true)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
             vpnInterface = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
-            emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$mtu DNS=$dnsServer:53; app sockets excluded")
+            emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$activeMtu DNS=$dnsServer:53; DNS=UDP bridge via SSH direct-tcpip; other UDP unsupported")
             shouldRun.set(true)
-            startTun2Socks(udpGatewayPort, dnsMode)
+            startPacketEngine()
             isRunning.set(true)
             updateNotification("connected")
-            emitLog("INFO", "TUN engine started; DNSTT UDP -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN is active")
-            emitLog("INFO", "Application DNS strategy=$dnsMode; outer DNSTT transport remains DNS/UDP")
-            if (udpGatewayPort == null) {
-                emitLog("INFO", "Transport mode: TCP-only; UDP application traffic is unavailable without an FWD_UDP listener")
-            } else {
-                emitLog("INFO", "Transport mode: TCP plus an existing FWD_UDP listener (UDP egress not separately tested)")
-            }
+            emitLog("INFO", "TUN packet engine started; DNSTT UDP -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN is active")
+            emitLog("INFO", "DNS UDP bridge active through SSH direct-tcpip to $dnsServer:53; FWD_UDP/UDPGW disabled")
             emitState("tunnel_started")
         } catch (e: Exception) {
             emitLog("ERROR", "$stage stage failed: ${e.message}")
@@ -576,6 +557,16 @@ class DnsttVpnService : VpnService() {
             emitLog("WARN", "Rust tun2proxy stop error: ${t.message}")
         }
     }
+    private fun startPacketEngine() {
+        runningThread?.interrupt()
+        runningThread = Thread({ runVpnLoop() }, "EtuzaTunPacketEngine").apply {
+            isDaemon = true
+            start()
+        }
+        startTrafficStats()
+        emitLog("INFO", "TUN packet engine worker started (TCP via SOCKS5; DNS UDP bridged over SSH TCP)")
+    }
+
     private fun runVpnLoop() {
         val vpnFd = vpnInterface?.fileDescriptor ?: return
         val inputStream = FileInputStream(vpnFd)
@@ -595,7 +586,7 @@ class DnsttVpnService : VpnService() {
                     if (ipHeader != null) {
                         when (ipHeader.protocol) {
                             6.toByte() -> processTcpPacket(ipHeader, outputStream)
-                            17.toByte() -> processUdpPacket(ipHeader, outputStream)
+                            17.toByte() -> processUdpPacket(ipHeader, outputStream, sshSession ?: return)
                             1.toByte() -> {} // ICMP discarded silently
                         }
                     }
@@ -719,79 +710,48 @@ class DnsttVpnService : VpnService() {
     }
 
 
-    private fun processUdpPacket(ipHeader: IPv4Header, vpnOutput: FileOutputStream) {
+    private fun processUdpPacket(ipHeader: IPv4Header, vpnOutput: FileOutputStream, session: com.jcraft.jsch.Session) {
         val udpHeader = UDPHeader.parse(ipHeader.payload) ?: return
-
-        // Only handle DNS queries (port 53)
-        if (udpHeader.destinationPort != 53) {
-            Log.d(TAG, "Non-DNS UDP packet discarded (port ${udpHeader.destinationPort})")
+        if (udpHeader.destinationPort != 53) return
+        if (!session.isConnected) {
+            emitLog("WARN", "DNS UDP bridge skipped: SSH session is disconnected")
             return
         }
-
-        Log.d(TAG, "DNS query from ${ipHeader.sourceIp}:${udpHeader.sourcePort} to ${ipHeader.destinationIp}:53")
-
-        // Forward DNS query to the actual DNS server
-        Thread {
+        Thread({
+            var channel: ChannelDirectTCPIP? = null
             try {
-                // Create a protected UDP socket to bypass VPN
-                val dnsSocket = DatagramSocket()
-                protect(dnsSocket)
-
-                // Send DNS query to DNS server
-                val dnsServerAddr = InetAddress.getByName(dnsServer)
-                val queryPacket = DatagramPacket(
-                    udpHeader.payload,
-                    udpHeader.payload.size,
-                    dnsServerAddr,
-                    53
-                )
-                dnsSocket.soTimeout = 5000 // 5 second timeout
-                dnsSocket.send(queryPacket)
-
-                // Receive DNS response
-                val responseBuffer = ByteArray(4096)
-                val responsePacket = DatagramPacket(responseBuffer, responseBuffer.size)
-                dnsSocket.receive(responsePacket)
-                dnsSocket.close()
-
-                val responseData = responseBuffer.copyOf(responsePacket.length)
-                Log.d(TAG, "DNS response received: ${responsePacket.length} bytes")
-
-                // Build response packet
-                val responseUdp = UDPHeader(
-                    sourcePort = 53,
-                    destinationPort = udpHeader.sourcePort,
-                    length = 8 + responseData.size,
-                    checksum = 0,
-                    payload = responseData
-                )
-
-                val responseIp = IPv4Header(
-                    version = 4,
-                    ihl = 5,
-                    totalLength = 20 + 8 + responseData.size,
-                    identification = ipHeader.identification + 1,
-                    flags = 0,
-                    fragmentOffset = 0,
-                    ttl = 64,
-                    protocol = 17, // UDP
-                    headerChecksum = 0,
-                    sourceIp = ipHeader.destinationIp,
-                    destinationIp = ipHeader.sourceIp,
-                    payload = responseUdp.toByteArray(ipHeader.destinationIp, ipHeader.sourceIp)
-                )
-
-                val fullPacket = responseIp.toByteArrayForUdp()
+                channel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                channel.setHost(dnsServer)
+                channel.setPort(53)
+                channel.setOrgIPAddress("127.0.0.1")
+                channel.setOrgPort(0)
+                channel.connect(12000)
+                val output = channel.outputStream
+                val input = channel.inputStream
+                val query = udpHeader.payload
+                if (query.isEmpty() || query.size > 4096) throw java.io.IOException("Invalid DNS query size ${query.size}")
+                output.write((query.size ushr 8) and 0xff)
+                output.write(query.size and 0xff)
+                output.write(query)
+                output.flush()
+                val sizeBytes = readExact(input, 2)
+                val responseSize = ((sizeBytes[0].toInt() and 0xff) shl 8) or (sizeBytes[1].toInt() and 0xff)
+                if (responseSize <= 0 || responseSize > 4096) throw java.io.IOException("Invalid DNS response size $responseSize")
+                val responseData = readExact(input, responseSize)
+                uploadBytes.addAndGet(query.size.toLong())
+                downloadBytes.addAndGet(responseData.size.toLong())
+                val responseUdp = UDPHeader(53, udpHeader.sourcePort, 8 + responseData.size, 0, responseData)
+                val responseIp = IPv4Header(4, 5, 20 + 8 + responseData.size, (ipHeader.identification + 1) and 0xffff, 0, 0, 64, 17, 0, ipHeader.destinationIp, ipHeader.sourceIp, responseUdp.toByteArray(ipHeader.destinationIp, ipHeader.sourceIp))
                 synchronized(vpnOutput) {
-                    vpnOutput.write(fullPacket)
+                    vpnOutput.write(responseIp.toByteArrayForUdp())
                     vpnOutput.flush()
                 }
-                Log.d(TAG, "DNS response sent back to client")
-
             } catch (e: Exception) {
-                Log.e(TAG, "DNS forwarding failed", e)
+                if (shouldRun.get()) emitLog("WARN", "DNS UDP bridge failed via SSH direct-tcpip to $dnsServer:53: ${e.javaClass.simpleName}: ${e.message}")
+            } finally {
+                try { channel?.disconnect() } catch (_: Exception) {}
             }
-        }.start()
+        }, "EtuzaDnsUdpBridge").apply { isDaemon = true; start() }
     }
 
     private fun startTrafficStats() {
