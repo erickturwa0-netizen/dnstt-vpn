@@ -127,8 +127,6 @@ async fn run_tun2socks(
         .enable_tcp(true)
         .enable_udp(false)
         .mtu(mtu)
-        .stack_buffer_size(2048)
-        .tcp_buffer_size(2048)
         .build()?;
 
     let tcp_runner = tcp_runner.ok_or_else(|| io::Error::other("TUN stack has no TCP runner"))?;
