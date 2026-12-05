@@ -45,17 +45,13 @@ class Server {
         json['nameserver'] as String? ??
         '8.8.8.8';
     if (!ns.contains(':')) ns = '$ns:53';
-    final rawTransport = (json['dnsTransport'] as String?) ??
-        (json['transport'] as String?) ??
-        'udp';
-    final normalizedTransport = rawTransport.toLowerCase().trim();
     return Server(
       name: json['name'] as String? ?? 'Unknown',
       type: json['protocol'] as String? ?? json['type'] as String? ?? 'dnstt',
       domain: json['domain'] as String? ?? json['dnsQuery'] as String? ?? '',
       pubkey: json['publicKey'] as String? ?? json['pubkey'] as String? ?? '',
       nameserver: ns,
-      transport: normalizedTransport.isEmpty ? 'udp' : normalizedTransport,
+      transport: 'udp',
       dnsQuerySize: (json['dnsQuerySize'] as num?)?.toInt() ?? 100,
       authoritativeMode: json['authoritativeMode'] as bool? ?? true,
       autoTune: json['autoTune'] as bool? ?? true,
