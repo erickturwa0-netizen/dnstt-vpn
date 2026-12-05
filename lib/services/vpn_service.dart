@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class VpnService {
   static const MethodChannel _method = MethodChannel('com.dnstt.vpn/engine');
@@ -19,23 +20,40 @@ class VpnService {
   }
 
   Future<void> start({
+    required String serverName,
     required String pubkey,
     required String domain,
     required String nameserver,
     required String sshUser,
     required String sshPass,
+    required String sshHost,
+    int sshPort = 22,
+    String transport = 'udp',
+    String sshAuthMode = 'password',
   }) async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final mtu = prefs.getInt('vpn_mtu') ?? 1280;
+      final listenAddress = prefs.getString('socks_listen_address') ?? '127.0.0.1';
+      final listenPort = prefs.getInt('socks_listen_port') ?? 10880;
+      final selectedTransport = transport.trim().toLowerCase();
+
       await _method.invokeMethod('start', {
+        'server_name': serverName,
         'pubkey': pubkey,
         'domain': domain,
         'nameserver': nameserver,
         'ssh_user': sshUser,
         'ssh_pass': sshPass,
+        'ssh_auth_mode': sshAuthMode.trim().toLowerCase(),
+        'ssh_host': sshHost,
+        'ssh_port': sshPort,
         'dnstt_local': '127.0.0.1:2222',
-        'socks_local': '127.0.0.1:1080',
-        'transport': 'udp',
-        'mtu': 1200,
+        'socks_local': '$listenAddress:$listenPort',
+        'socks_listen_address': listenAddress,
+        'socks_listen_port': listenPort,
+        'transport': selectedTransport.isEmpty ? 'udp' : selectedTransport,
+        'mtu': [1280, 1350, 1400, 1500].contains(mtu) ? mtu : 1280,
       });
     } on PlatformException catch (e) {
       debugPrint('VPN start failed: ${e.message}');

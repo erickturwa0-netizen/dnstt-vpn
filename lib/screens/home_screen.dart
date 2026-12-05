@@ -2,15 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/vpn_provider.dart';
 import '../providers/server_provider.dart';
-import '../providers/stats_provider.dart';
 
-const _bg = Color(0xFF080B12);
-const _panel = Color(0xFF101827);
-const _panelHigh = Color(0xFF182235);
-const _blue = Color(0xFF168BFF);
-const _cyan = Color(0xFF00D5FF);
+const _bg = Color(0xFF050D09);
+const _panel = Color(0xFF0D1D17);
+const _panelHigh = Color(0xFF142A20);
+const _blue = Color(0xFF16C784);
+const _cyan = Color(0xFF35E6A0);
 const _muted = Color(0xFFA3ABBF);
-const _line = Color(0xFF293041);
+const _line = Color(0xFF1E4532);
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -30,13 +29,18 @@ class HomeScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final vpn = context.watch<VpnProvider>();
     final servers = context.watch<ServerProvider>();
-    final stats = context.watch<StatsProvider>();
     final server = vpn.connectedServer ?? servers.selected;
     final connected = vpn.status == VpnStatus.connected;
+    final tcpOnly = connected && vpn.stage == 'Connected (TCP Only - UDP Disabled)';
+    final dnsBridge = connected && vpn.stage == 'Connected (DNS-over-TCP; other UDP unsupported)';
     final connecting = vpn.isConnecting || vpn.status == VpnStatus.disconnecting;
-    final statusColor = connected ? const Color(0xFF26C289)
+    final downloadMbps = vpn.downloadSpeed;
+    final uploadMbps = vpn.uploadSpeed;
+    final statusColor = tcpOnly ? const Color(0xFFEE9800)
+        : connected ? const Color(0xFF26C289)
         : connecting ? const Color(0xFFEE9800) : const Color(0xFFFF5451);
-    final statusText = connected ? 'CONNECTED'
+    final statusText = connected ? (tcpOnly ? 'TCP ONLY - UDP DISABLED' : 'CONNECTED')
+        : vpn.status == VpnStatus.degraded ? 'DEGRADED'
         : connecting ? (vpn.status == VpnStatus.disconnecting ? 'DISCONNECTING' : 'CONNECTING')
         : 'DISCONNECTED';
 
@@ -68,10 +72,7 @@ class HomeScreen extends StatelessWidget {
                     const Expanded(child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('ETUZA TUNNEL PLUS', style: TextStyle(
-                          color: Colors.white, fontWeight: FontWeight.w800,
-                          fontSize: 14, letterSpacing: .2,
-                        )),
+                        const _MovingBrandText(),
                         SizedBox(height: 3),
                         Text('SECURE VPN CONNECTION', style: TextStyle(
                           color: _cyan, fontSize: 9, letterSpacing: 1.15,
@@ -118,6 +119,25 @@ class HomeScreen extends StatelessWidget {
                       )),
                     ]),
                   ),
+                ),
+                const SizedBox(height: 9),
+                Center(
+                  child: Column(children: [
+                    Text(
+                      connected ? (tcpOnly ? 'Connected (TCP Only - UDP Disabled)' : dnsBridge ? 'Connected (DNS-over-TCP mode)' : 'Your connection is protected') : connecting ? 'Securing your connection' : 'Your connection is not protected',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: connected ? const Color(0xFF35E6A0) : connecting ? const Color(0xFFEE9800) : Colors.white70,
+                        fontSize: 17, fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      connected ? (tcpOnly ? 'UDP traffic disabled; TCP via SOCKS5 is active' : dnsBridge ? 'App DNS via TCP over SOCKS5/SSH; other UDP is not relayed' : 'TCP and UDP tunnel checks passed') : connecting ? 'Starting DNSTT, SSH, DNS bridge and TUN' : 'Choose a server and tap the connect button.',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: _muted, fontSize: 11),
+                    ),
+                  ]),
                 ),
                 const SizedBox(height: 18),
                 Center(
@@ -208,17 +228,53 @@ class HomeScreen extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(height: 20),
+                if (vpn.logs.isNotEmpty) ...[
+                  Container(
+                    padding: const EdgeInsets.all(13),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF101820),
+                      borderRadius: BorderRadius.circular(13),
+                      border: Border.all(color: vpn.lastError != null
+                          ? const Color(0xFF8F3939) : _line),
+                    ),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Row(children: [
+                        const Icon(Icons.terminal, color: Color(0xFF56D6A5), size: 18),
+                        const SizedBox(width: 8),
+                        const Expanded(child: Text('VPN CONNECTION LOGS',
+                          style: TextStyle(color: Colors.white, fontSize: 11,
+                            fontWeight: FontWeight.w800, letterSpacing: .5))),
+                        Text(vpn.lastError != null ? 'FAILED' : statusText,
+                          style: TextStyle(color: statusColor, fontSize: 10,
+                            fontWeight: FontWeight.bold)),
+                      ]),
+                      const SizedBox(height: 8),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 175),
+                        child: SingleChildScrollView(
+                          reverse: true,
+                          child: SelectableText(vpn.logs.join('\n'),
+                            style: const TextStyle(color: Color(0xFFB8C3D1),
+                              fontSize: 10, height: 1.4, fontFamily: 'monospace')),
+                        ),
+                      ),
+                    ]),
+                  ),
+                  const SizedBox(height: 18),
+                ],
                 Row(children: [
                   Expanded(child: _MetricCard(
                     icon: Icons.south_rounded, label: 'DOWNLOAD',
-                    value: connected ? '—' : '0.0', unit: 'Mbps',
-                    foot: 'Total: ${_data(stats.totalDownloadMb)}', accent: _cyan,
+                    value: connected ? (downloadMbps < 1 ? (downloadMbps * 1000).toStringAsFixed(0) : downloadMbps.toStringAsFixed(2)) : '0.0',
+                    unit: connected && downloadMbps < 1 ? 'Kbps' : 'Mbps',
+                    foot: 'Total: ${_data(vpn.totalDownloadMb)}', accent: _cyan,
                   )),
                   const SizedBox(width: 12),
                   Expanded(child: _MetricCard(
                     icon: Icons.north_rounded, label: 'UPLOAD',
-                    value: connected ? '—' : '0.0', unit: 'Mbps',
-                    foot: 'Total: ${_data(stats.totalUploadMb)}', accent: _blue,
+                    value: connected ? (uploadMbps < 1 ? (uploadMbps * 1000).toStringAsFixed(0) : uploadMbps.toStringAsFixed(2)) : '0.0',
+                    unit: connected && uploadMbps < 1 ? 'Kbps' : 'Mbps',
+                    foot: 'Total: ${_data(vpn.totalUploadMb)}', accent: _blue,
                   )),
                 ]),
                 const SizedBox(height: 16),
@@ -330,5 +386,41 @@ class _InfoCard extends StatelessWidget {
         ]),
       ),
     ),
+  );
+}
+
+class _MovingBrandText extends StatefulWidget {
+  const _MovingBrandText();
+
+  @override
+  State<_MovingBrandText> createState() => _MovingBrandTextState();
+}
+
+class _MovingBrandTextState extends State<_MovingBrandText>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2200),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _controller,
+    builder: (context, child) => Transform.translate(
+      offset: Offset((_controller.value - .5) * 9, 0),
+      child: child,
+    ),
+    child: const Text('ETUZA TUNNEL PLUS', style: TextStyle(
+      color: Colors.white,
+      fontWeight: FontWeight.w800,
+      fontSize: 14,
+      letterSpacing: .7,
+    )),
   );
 }
