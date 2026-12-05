@@ -2,33 +2,35 @@
 
 ## Active data path
 
-`Android VpnService TUN` → `Hev SOCKS5 TUN (udp: 'tcp')` → `local custom SOCKS5 bridge` → `JSch SSH direct-tcpip` → `DNSTT raw TCP stream` → `DNSTT over DNS/UDP`.
+`Android VpnService TUN` → `Rust netstack-smoltcp engine (JNI)` → `local SOCKS5 127.0.0.1:10880` → `JSch SSH direct-tcpip` → `DNSTT local TCP stream 127.0.0.1:2222` → `DNSTT over DNS/UDP`.
 
-- DNSTT outer transport remains DNS/UDP using the profile resolver (normally `8.8.8.8:53`).
-- DNSTT's local raw TCP listener is `127.0.0.1:2222`; SSH authenticates through this local stream.
-- Local SOCKS5 remains `127.0.0.1:10880` (or the configured profile port).
-- Hev SOCKS5 TUN remains the only active TUN packet engine; `tun2proxy` is not used.
-- Hev's FWD UDP extension (SOCKS command `0x05`) is handled by ETUZA's local SOCKS5 server. It is not forwarded to a remote service on port 17300.
-- DNS UDP datagrams (destination port 53) are converted to length-prefixed DNS-over-TCP requests through SSH `direct-tcpip` to the resolver address in the FWD UDP frame.
-- Non-DNS UDP is not transported over this TCP-only SSH path; it is dropped so applications can use TCP fallback where supported.
-- TCP CONNECT continues through SSH `direct-tcpip`.
-- The Android VPN app is excluded from its own VPN so the DNSTT outer DNS/UDP socket does not loop into TUN.
+- The outer DNSTT transport remains **DNS over UDP** using the resolver selected in the profile (normally `8.8.8.8:53`).
+- DNSTT's local raw TCP listener remains `127.0.0.1:2222`; SSH authenticates through this local stream.
+- The local SSH SOCKS5 proxy remains `127.0.0.1:10880` (or the configured profile port). SSH authentication and SOCKS5 CONNECT are unchanged.
+- Hev native library, Hev JNI calls, Hev config and Hev TUN worker have been removed.
+- The Android TUN descriptor is duplicated and transferred to the Rust JNI engine. Rust owns and closes that duplicated descriptor; Android retains and closes the original `ParcelFileDescriptor`.
+- Rust uses `netstack-smoltcp` for the TCP stack and opens a SOCKS5 CONNECT stream for each TCP flow.
+- DNS packets arriving as IPv4 UDP to destination port 53 are intercepted by Rust. Each DNS query is sent as a length-prefixed DNS-over-TCP exchange to the same resolver through SOCKS5 CONNECT and the existing SSH direct-tcpip channel; the DNS response is returned to the device as a UDP packet.
+- Other UDP traffic is not transported over this TCP-only SSH SOCKS5 path. Apps that can fall back to TCP may continue; UDP-only calls, QUIC or games are not guaranteed.
+- The Android VPN app is excluded from its own VPN so DNSTT's outer DNS/UDP socket and SSH session do not loop into TUN.
+- The Rust shared library is built for ARMv7 and ARM64 in GitHub Actions and packaged from `android/app/src/main/jniLibs`.
 
-## FWD UDP framing
+## DNS and transport terminology
 
-The local SOCKS5 bridge accepts Hev's proprietary FWD UDP request, replies success, then reads frames in the form:
+There are two separate layers:
 
-`[payload length: 2 bytes][header length: 1 byte][SOCKS address][UDP payload]`.
+1. **DNSTT transport:** DNS over UDP from the phone to the configured resolver. This remains UDP.
+2. **App DNS forwarding:** DNS starts as UDP inside the Android TUN, then is carried as DNS-over-TCP inside the SSH SOCKS5 connection so it can traverse the TCP-only SSH channel.
 
-For DNS, ETUZA opens an SSH direct-tcpip channel to `resolver:53`, sends the DNS-over-TCP two-byte length prefix and query, reads the length-prefixed response, and returns it in the matching Hev frame. No server shell, Python process, UDPGW, or extra remote relay port is required for DNS forwarding.
+The second layer does not change the outer DNSTT transport.
 
 ## Connection status and validation
 
-- DNSTT, SSH, local SOCKS5 and Hev startup are transport-stage checks, not proof that application internet traffic works.
-- Do not claim general UDP/QUIC/voice/game support on a TCP-only SSH profile.
-- A successful CI build verifies compilation and packaging only.
-- Physical-device tests must verify DNS queries and HTTPS in both directions, plus WhatsApp/Telegram message send and receive, reconnect, descriptor cleanup and mobile-network behavior before the build is described as fully working.
+- DNSTT startup, SSH authentication, SOCKS5 listener startup and Rust engine startup are separate stages.
+- A successful CI build verifies compilation and APK packaging only. It does not prove that the configured server accepts SSH forwarding or that application internet traffic works.
+- Physical-device tests must verify DNS resolution, HTTPS upload/download, TCP reconnects, and WhatsApp/Telegram message send/receive. UDP-only features require a separate UDP-capable transport.
+- Do not report the tunnel as internet-ready based only on the Android TUN interface being established.
 
-## Requested DNS concurrency tuning
+## DNS concurrency tuning
 
-The requested target values are 20 DNS query workers and a DNS work channel capacity of 50. These values are not currently exposed by the bundled Go mobile DNSTT client and must not be represented as active until implemented in the DNSTT transport and measured under load.
+The requested target values are 20 DNS query workers and a DNS work channel capacity of 50. These values are not currently exposed by the bundled Go Mobile DNSTT client and must not be represented as active until implemented in that DNSTT transport and measured under load.
