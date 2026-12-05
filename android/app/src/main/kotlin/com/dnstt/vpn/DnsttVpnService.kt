@@ -391,7 +391,7 @@ class DnsttVpnService : VpnService() {
                 throw IllegalArgumentException("Only DNSTT over DNS/UDP is supported")
             }
             // Start DNSTT while the device's ordinary network is still active.
-            // DNSTT itself uses DNS/UDP; UDPGW is only an optional app-UDP enhancement.
+            // Keep the first implementation limited to DNSTT over DNS/UDP and SSH/TCP.
             if (!startDnsttClient()) throw IllegalStateException("DNSTT startup failed")
             stage = "SSH"
             emitLog("INFO", "Opening SSH through DNSTT local TCP forward 127.0.0.1:$dnsttPort (profile SSH target: $sshHost:$sshPort)")
