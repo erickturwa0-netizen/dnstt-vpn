@@ -92,10 +92,7 @@ class DnsttVpnService : VpnService() {
 
     private var runningThread: Thread? = null
     private val shouldRun = AtomicBoolean(false)
-    private val directTcpipSuccesses = AtomicInteger(0)
-    private val tunnelPromoted = AtomicBoolean(false)
-    @Volatile private var tunStartedAtMs: Long = 0L
-    private val probeHosts = setOf("api.ipify.org", "google.com", "1.1.1.1", "connectivitycheck.gstatic.com")
+    private val udpAssociateNoticeLogged = AtomicBoolean(false)
 
     // Wake lock to prevent CPU from sleeping
     private var wakeLock: PowerManager.WakeLock? = null
@@ -167,34 +164,34 @@ class DnsttVpnService : VpnService() {
             emitLog("ERROR", "DNSTT domain/public key is missing")
             return false
         }
-        // DNSTT transport is DNS/UDP only. Retry the configured resolver twice,
-        // then try Cloudflare DNS/UDP as the single alternate resolver.
-        val candidates = listOf(dnsServer, "1.1.1.1").distinct()
+        // The bundled Go Mobile DNSTT client is UDP-only: Start() creates
+        // a net.ListenUDP("udp4") socket. Retry the profile's resolver only.
+        val resolver = dnsServer
         var lastError: Exception? = null
-        for ((index, resolver) in candidates.withIndex()) {
-            for (attempt in 1..3) {
-                try {
-                    stopDnsttClient()
-                    if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
-                    if (isPortInUse(dnsttPort)) throw IllegalStateException("DNSTT local port $dnsttPort is occupied")
-                    emitLog("INFO", "Starting DNSTT over DNS/UDP: resolver=$resolver:53 attempt=$attempt/3 domain=$tunnelDomain local=127.0.0.1:$dnsttPort")
-                    dnsttClient = Mobile.newClient("$resolver:53", tunnelDomain, publicKey, "127.0.0.1:$dnsttPort")
-                    dnsttClient?.start()
-                    if (dnsttClient?.isRunning != true) throw IllegalStateException("DNSTT UDP client did not enter running state")
-                    if (!verifyTcpListener(dnsttPort, "DNSTT local stream")) throw IllegalStateException("DNSTT local TCP stream listener did not open")
-                    dnsServer = resolver
-                    if (index > 0) emitLog("WARN", "Primary resolver failed; switched to fallback DNS/UDP $resolver:53")
-                    emitLog("INFO", "DNSTT UDP client and local stream listener are ready via $resolver:53")
-                    emitState("dnstt_started")
-                    return true
-                } catch (e: Exception) {
-                    lastError = e
-                    emitLog("WARN", "DNSTT DNS/UDP resolver $resolver:53 attempt $attempt/3 failed: " + e.message)
-                    stopDnsttClient()
+        for (attempt in 1..3) {
+            try {
+                stopDnsttClient()
+                if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
+                if (isPortInUse(dnsttPort)) throw IllegalStateException("DNSTT local port $dnsttPort is occupied")
+                emitLog("INFO", "Starting DNSTT over DNS/UDP: resolver=$resolver:53 attempt=$attempt/3 domain=$tunnelDomain local=127.0.0.1:$dnsttPort")
+                dnsttClient = Mobile.newClient("$resolver:53", tunnelDomain, publicKey, "127.0.0.1:$dnsttPort")
+                dnsttClient?.start()
+                if (dnsttClient?.isRunning != true) throw IllegalStateException("DNSTT UDP client did not enter running state")
+                if (!verifyTcpListener(dnsttPort, "DNSTT local stream")) throw IllegalStateException("DNSTT local TCP stream listener did not open")
+                emitLog("INFO", "DNSTT UDP/4 client and local stream listener are ready via $resolver:53")
+                emitState("dnstt_started")
+                return true
+            } catch (e: Exception) {
+                lastError = e
+                emitLog("WARN", "DNSTT DNS/UDP resolver $resolver:53 attempt $attempt/3 failed: " + e.message)
+                stopDnsttClient()
+                if (attempt < 3) {
+                    try { Thread.sleep(attempt * 700L) }
+                    catch (_: InterruptedException) { return false }
                 }
             }
         }
-        emitLog("ERROR", "DNSTT DNS/UDP startup failed after retries on " + candidates.joinToString() + ": " + (lastError?.message ?: "unknown error"))
+        emitLog("ERROR", "DNSTT DNS/UDP startup failed after 3 attempts on $resolver:53: " + (lastError?.message ?: "unknown error"))
         return false
     }
 
@@ -206,135 +203,6 @@ class DnsttVpnService : VpnService() {
             emitLog("WARN", "$label TCP listener check failed on port $port: ${e.message}")
             false
         }
-    }
-
-    /**
-     * A single public endpoint is not authoritative for tunnel health. Probe several
-     * independent HTTPS destinations in parallel; any successful response confirms
-     * end-to-end TCP/TLS reachability through DNSTT -> SSH -> SOCKS5.
-     */
-    private fun startBackgroundTunnelVerification() {
-        val endpoints = listOf(
-            Triple("api.ipify.org", "/", "api.ipify.org"),
-            Triple("google.com", "/", "google.com"),
-            Triple("1.1.1.1", "/", "1.1.1.1"),
-            Triple("connectivitycheck.gstatic.com", "/generate_204", "connectivitycheck.gstatic.com")
-        )
-        emitLog("INFO", "Starting background multi-endpoint HTTPS verification (4 destinations, 2 retries each)")
-        endpoints.forEach { (host, path, hostHeader) ->
-            Thread({
-                var lastError: Exception? = null
-                for (attempt in 0..2) {
-                    if (!shouldRun.get() || tunnelPromoted.get()) return@Thread
-                    try {
-                        if (probeHttpsEndpoint(host, path, hostHeader, 40000)) {
-                            emitLog("INFO", "HTTPS probe passed: $host:443")
-                            promoteTunnelConnected("HTTPS reachability confirmed by $host:443")
-                            return@Thread
-                        }
-                    } catch (e: Exception) {
-                        lastError = e
-                        emitLog("WARN", "Probe $host:443 attempt ${attempt + 1}/3 failed: ${e.javaClass.simpleName}: ${e.message}")
-                    }
-                    if (attempt < 2) {
-                        try { Thread.sleep(if (attempt == 0) 2000L else 4000L) }
-                        catch (_: InterruptedException) { return@Thread }
-                    }
-                }
-                if (!tunnelPromoted.get()) {
-                    emitLog("WARN", "All retries failed for $host:443; other endpoints and live channels remain eligible")
-                }
-            }, "EtuzaProbe-${host.replace('.', '-')}")
-                .apply { isDaemon = true; start() }
-        }
-    }
-
-    private fun probeHttpsEndpoint(host: String, path: String, hostHeader: String, timeoutMs: Int): Boolean {
-        var socket: Socket? = null
-        var tlsSocket: javax.net.ssl.SSLSocket? = null
-        var stage = "SOCKS5 connect"
-        try {
-            socket = Socket()
-            socket.soTimeout = timeoutMs
-            socket.tcpNoDelay = true
-            socket.connect(java.net.InetSocketAddress(proxyHost, proxyPort), timeoutMs)
-            val input = socket.getInputStream()
-            val output = socket.getOutputStream()
-
-            stage = "SOCKS5 greeting"
-            output.write(byteArrayOf(0x05, 0x01, 0x00))
-            output.flush()
-            val greeting = readExact(input, 2)
-            if (greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
-                throw java.io.IOException("SOCKS5 no-auth negotiation failed")
-            }
-
-            stage = "SOCKS5 CONNECT $host:443"
-            val hostBytes = host.toByteArray(Charsets.US_ASCII)
-            val request = byteArrayOf(0x05, 0x01, 0x00, 0x03, hostBytes.size.toByte()) +
-                hostBytes + byteArrayOf(0x01, 0xBB.toByte())
-            output.write(request)
-            output.flush()
-            val response = readExact(input, 4)
-            if (response[0] != 0x05.toByte() || response[1] != 0x00.toByte()) {
-                throw java.io.IOException("SOCKS5 CONNECT rejected with reply=${response[1].toInt() and 0xff}")
-            }
-            when (response[3].toInt() and 0xff) {
-                0x01 -> readExact(input, 6)
-                0x03 -> readExact(input, (readExact(input, 1)[0].toInt() and 0xff) + 2)
-                0x04 -> readExact(input, 18)
-                else -> throw java.io.IOException("Invalid SOCKS5 bound address type")
-            }
-
-            stage = "TLS handshake $host:443"
-            val sslFactory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
-            tlsSocket = sslFactory.createSocket(socket, host, 443, true) as javax.net.ssl.SSLSocket
-            tlsSocket.soTimeout = timeoutMs
-            tlsSocket.startHandshake()
-
-            stage = "HTTPS response $host"
-            tlsSocket.outputStream.write(
-                "GET $path HTTP/1.1\r\nHost: $hostHeader\r\nUser-Agent: ETUZA-Tunnel-Health/1.0\r\nConnection: close\r\n\r\n"
-                    .toByteArray(Charsets.US_ASCII)
-            )
-            tlsSocket.outputStream.flush()
-            val responseLine = tlsSocket.inputStream.bufferedReader(Charsets.US_ASCII).readLine()
-                ?: throw java.io.IOException("Empty HTTPS response")
-            val statusCode = responseLine.split(" ").getOrNull(1)?.toIntOrNull()
-                ?: throw java.io.IOException("Invalid HTTP status line: $responseLine")
-            if (statusCode !in 200..399) throw java.io.IOException("HTTP status $statusCode")
-            return true
-        } catch (e: Exception) {
-            emitLog("WARN", "HTTPS probe failed at '$stage' for $host: ${e.javaClass.simpleName}: ${e.message}")
-            return false
-        } finally {
-            try { tlsSocket?.close() } catch (_: Exception) {}
-            try { socket?.close() } catch (_: Exception) {}
-        }
-    }
-
-    private fun recordApplicationChannelSuccess(target: String) {
-        val host = target.substringBeforeLast(':').removePrefix("[")
-        if (host in probeHosts) return
-        val startedAt = tunStartedAtMs
-        if (startedAt <= 0L || System.currentTimeMillis() - startedAt > 10000L) return
-        val count = directTcpipSuccesses.incrementAndGet()
-        emitLog("INFO", "Application SSH direct-tcpip channel success $count/3: $target")
-        if (count == 3) {
-            emitLog("INFO", "Three application TCP channels opened; waiting for an end-to-end HTTPS response before reporting CONNECTED")
-        }
-    }
-
-    private fun promoteTunnelConnected(reason: String) {
-        if (!shouldRun.get() || !tunnelPromoted.compareAndSet(false, true)) return
-        if (udpGatewayVerified) {
-            emitLog("INFO", "Tunnel status changed: DEGRADED -> CONNECTED ($reason; TCP and UDP gateway verified)")
-            emitState("tunnel_started")
-        } else {
-            emitLog("WARN", "TCP connectivity verified, but UDP gateway is unavailable or not verified; connection is limited to the verified TCP path")
-            emitState("tunnel_tcp_only")
-        }
-        updateNotification("connected")
     }
 
     private fun stopDnsttClient() {
@@ -783,7 +651,9 @@ class DnsttVpnService : VpnService() {
                 }
                 output.write(byteArrayOf(0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
                 output.flush()
-                emitLog("WARN", "SOCKS5 $commandName request rejected: TCP uses SSH direct-tcpip; UDP uses the separate SSH-forwarded UDPGW stream")
+                if (command == 0x03 && udpAssociateNoticeLogged.compareAndSet(false, true)) {
+                    emitLog("INFO", "SOCKS5 UDP_ASSOCIATE unavailable in TCP-only mode; TCP CONNECT traffic remains available")
+                }
                 return
             }
 
@@ -816,7 +686,6 @@ class DnsttVpnService : VpnService() {
             channel.connect(45000)
 
             emitLog("INFO", "SSH direct-tcpip channel opened to $requestedTarget")
-            recordApplicationChannelSuccess(requestedTarget)
             output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
             output.flush()
 
@@ -924,32 +793,27 @@ class DnsttVpnService : VpnService() {
             emitState("ssh_connected")
             startSshSocksProxy(session)
             if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
-            stage = "UDPGW"
+            stage = "UDPGW (optional)"
+            udpAssociateNoticeLogged.set(false)
             var udpGatewayPort: Int? = null
+            udpGatewayConfigured = false
+            udpGatewayVerified = false
             try {
-                udpGatewayPort = startUdpGateway(session)
-                udpGatewayConfigured = true
-                emitLog("INFO", "UDP data plane configured through SSH to VPS loopback port $udpGatewayPort")
-                // Do not run the legacy FWD_UDP / DNS-over-TCP probe.
-                // Keep the UDP gateway available for the packet engine, but do not
-                // claim UDP egress is verified until a real UDP data-plane test exists.
-                udpGatewayVerified = false
-                emitLog("INFO", "UDPGW listener configured; skipping FWD_UDP DNS-over-TCP test (DNSTT outer transport remains DNS/UDP)")
-            } catch (gatewayError: Exception) {
-                udpGatewayConfigured = false
-                udpGatewayVerified = false
-                val gatewayMessage = gatewayError.message.orEmpty()
-                val noShellAccount = gatewayMessage.contains("This account is currently not available", ignoreCase = true) ||
-                    gatewayMessage.contains("Could not chdir", ignoreCase = true) ||
-                    gatewayMessage.contains("exit=1", ignoreCase = true)
-                if (noShellAccount) {
-                    emitLog("WARN", "UDPGW skipped, account has no shell, continuing with TCP-only mode")
+                // Use an already-running VPS UDPGW if present. Never require SSH shell/exec
+                // access and never run a FWD_UDP health test as a tunnel success gate.
+                if (isRemoteUdpGatewayListening(session)) {
+                    udpGatewayPort = UDPGW_REMOTE_PORT
+                    udpGatewayConfigured = true
+                    emitLog("INFO", "Existing FWD_UDP listener found through SSH direct-tcpip")
                 } else {
-                    emitLog("WARN", "UDPGW skipped after one attempt: ${gatewayMessage.ifBlank { gatewayError.javaClass.simpleName }}")
+                    emitLog("WARN", "FWD_UDP skipped, continuing TCP-only")
                 }
-                emitLog("WARN", "TCP-only mode: DNS over TCP through SOCKS5; UDP app traffic disabled until a VPS UDP gateway is available.")
+            } catch (_: Exception) {
+                emitLog("WARN", "FWD_UDP skipped, continuing TCP-only")
             }
-            val dnsMode = "direct" // Never use DNS-over-TCP/FWD_UDP for the DNSTT path.
+            // In TCP-only mode, application DNS is carried as a SOCKS5 TCP CONNECT
+            // stream. This is separate from the outer DNSTT DNS/UDP transport.
+            val dnsMode = if (udpGatewayPort != null) "direct" else "over-tcp"
             stage = "TUN"
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
@@ -959,22 +823,16 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$mtu DNS=$dnsServer:53; app sockets excluded")
             shouldRun.set(true)
             startTun2Socks(udpGatewayPort, dnsMode)
-            tunStartedAtMs = System.currentTimeMillis()
-            directTcpipSuccesses.set(0)
-            tunnelPromoted.set(false)
             isRunning.set(true)
-            updateNotification("connecting")
-            emitLog("INFO", "TUN packet engine started; DNSTT UDP + SSH + SOCKS5 + TUN pipeline is active (internet reachability not yet verified)")
-            tunnelPromoted.set(true)
-            emitState("tunnel_started")
-            startBackgroundTunnelVerification()
-            if (udpGatewayConfigured && udpGatewayVerified) {
-                emitLog("INFO", "Transport mode: TCP + verified UDPGW; DNS strategy=$dnsMode")
-            } else if (udpGatewayConfigured) {
-                emitLog("WARN", "Transport mode: UDPGW configured but UDP egress not verified; DNS strategy=$dnsMode")
+            updateNotification("connected")
+            emitLog("INFO", "TUN engine started; DNSTT UDP -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN is active")
+            emitLog("INFO", "Application DNS strategy=$dnsMode; outer DNSTT transport remains DNS/UDP")
+            if (udpGatewayPort == null) {
+                emitLog("INFO", "Transport mode: TCP-only; UDP application traffic is unavailable without an FWD_UDP listener")
             } else {
-                emitLog("WARN", "Transport mode: TCP-only fallback; UDP is unavailable on this SSH account; DNS strategy=$dnsMode")
+                emitLog("INFO", "Transport mode: TCP plus an existing FWD_UDP listener (UDP egress not separately tested)")
             }
+            emitState("tunnel_started")
         } catch (e: Exception) {
             emitLog("ERROR", "$stage stage failed: ${e.message}")
             emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
