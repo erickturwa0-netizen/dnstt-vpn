@@ -12,14 +12,8 @@ import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.net.InetAddress
 import java.nio.ByteBuffer
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.net.ServerSocket
 import java.net.Socket
@@ -83,7 +77,6 @@ class DnsttVpnService : VpnService() {
     private var socksAcceptThread: Thread? = null
 
     @Volatile private var tun2proxyThread: Thread? = null
-    private val shouldRun = AtomicBoolean(false)
     private val shouldRun = AtomicBoolean(false)
 
     // Wake lock to prevent CPU from sleeping
@@ -395,7 +388,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "DNS resolver: $dnsServer:53")
             emitLog("INFO", "Transport: DNSTT over DNS/UDP")
             emitLog("INFO", "DNSTT local endpoint: 127.0.0.1:$dnsttPort")
-            emitLog("INFO", "Tunnel path: DNSTT DNS/UDP -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN; DNS-over-SSH with DoH fallback; no remote UDPGW")
+            emitLog("INFO", "Tunnel path: DNSTT DNS/UDP -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> Rust tun2proxy; DNS-over-TCP; no remote UDPGW")
             emitLog("INFO", "SSH user: $sshUsername")
             emitLog("INFO", "SSH password and private key are hidden for security")
             emitLog("INFO", "VPN permission granted by Android")
@@ -453,7 +446,7 @@ class DnsttVpnService : VpnService() {
             startTun2Socks(activeMtu)
             isRunning.set(true)
             updateNotification("connected")
-            emitLog("INFO", "TUN engine started; TCP via SOCKS5 127.0.0.1:$proxyPort; application DNS via TCP to $dnsServer:53")
+            emitLog("INFO", "Rust TUN engine started; TCP via SOCKS5 127.0.0.1:$proxyPort; application DNS via TCP to $dnsServer:53")
             emitLog("INFO", "No remote UDPGW/FWD_UDP is used; arbitrary UDP is not relayed by SSH TCP")
             emitState("tunnel_started")
         } catch (e: Exception) {
