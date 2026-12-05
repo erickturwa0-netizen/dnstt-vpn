@@ -940,8 +940,16 @@ class DnsttVpnService : VpnService() {
             } catch (gatewayError: Exception) {
                 udpGatewayConfigured = false
                 udpGatewayVerified = false
-                emitLog("WARN", "UDPGW unavailable for this SSH account: ${gatewayError.message}")
-                emitLog("WARN", "Continuing in TCP-only mode; DNS will use TCP through SOCKS5. UDP app traffic cannot be carried until a VPS UDP gateway is reachable.")
+                val gatewayMessage = gatewayError.message.orEmpty()
+                val noShellAccount = gatewayMessage.contains("This account is currently not available", ignoreCase = true) ||
+                    gatewayMessage.contains("Could not chdir", ignoreCase = true) ||
+                    gatewayMessage.contains("exit=1", ignoreCase = true)
+                if (noShellAccount) {
+                    emitLog("WARN", "UDPGW skipped, account has no shell, continuing with TCP-only mode")
+                } else {
+                    emitLog("WARN", "UDPGW skipped after one attempt: ${gatewayMessage.ifBlank { gatewayError.javaClass.simpleName }}")
+                }
+                emitLog("WARN", "TCP-only mode: DNS over TCP through SOCKS5; UDP app traffic disabled until a VPS UDP gateway is available.")
             }
             val dnsMode = if (udpGatewayVerified) "direct" else "over-tcp"
             stage = "TUN"
