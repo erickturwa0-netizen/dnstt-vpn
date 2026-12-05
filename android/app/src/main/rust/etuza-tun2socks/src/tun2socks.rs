@@ -4,7 +4,7 @@ use netstack_smoltcp::{AnyIpPktFrame, StackBuilder};
 use parking_lot::Mutex;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{IntoRawFd, OwnedFd, RawFd};
 use std::os::raw::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
@@ -45,13 +45,12 @@ pub fn stats() -> (u64, u64) {
 
 pub fn start(
     runtime: &'static tokio::runtime::Runtime,
-    fd: RawFd,
+    fd: OwnedFd,
     mtu: usize,
     proxy_host: String,
     proxy_port: u16,
 ) -> Result<(), String> {
     // The duplicated TUN descriptor is transferred to Rust and always closed here.
-    let owned_fd = unsafe { OwnedFd::from_raw_fd(fd) };
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Rust TUN engine is already running".into());
     }
@@ -64,7 +63,7 @@ pub fn start(
         return Err("Invalid TUN or SOCKS5 settings".into());
     }
 
-    let raw_fd = owned_fd.into_raw_fd();
+    let raw_fd = fd.into_raw_fd();
     unsafe {
         let flags = libc::fcntl(raw_fd, libc::F_GETFL);
         if flags >= 0 {
