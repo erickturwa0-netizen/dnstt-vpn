@@ -108,7 +108,7 @@ class VpnProvider extends ChangeNotifier {
   void _markTunnelConnected({required bool tcpOnly}) {
     _stage = tcpOnly
         ? 'Connected (TCP Only - UDP Disabled)'
-        : 'Connected (DNS UDP bridged; other UDP unsupported)';
+        : 'Connected (Hev UDP-over-TCP)';
     _status = VpnStatus.connected;
     _connectedAt = DateTime.now();
     _lastError = null;
@@ -123,7 +123,7 @@ class VpnProvider extends ChangeNotifier {
     if (!tcpOnly) {
       NotificationService.showConnectedSuccess(name);
     } else {
-      _addLog('INFO: DNSTT, SSH, SOCKS5 and TUN started; DNS UDP bridge is active; non-DNS UDP is unsupported');
+      _addLog('INFO: DNSTT, SSH, Hev TUN and UDP-over-TCP relay started');
     }
   }
 
