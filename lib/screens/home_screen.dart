@@ -31,14 +31,14 @@ class HomeScreen extends StatelessWidget {
     final servers = context.watch<ServerProvider>();
     final server = vpn.connectedServer ?? servers.selected;
     final connected = vpn.status == VpnStatus.connected;
-    final tcpOnly = connected && vpn.stage.startsWith('TCP connection verified');
+    final tcpOnly = connected && vpn.stage == 'Connected (TCP Only - UDP Disabled)';
     final connecting = vpn.isConnecting || vpn.status == VpnStatus.disconnecting;
     final downloadMbps = vpn.downloadSpeed;
     final uploadMbps = vpn.uploadSpeed;
     final statusColor = tcpOnly ? const Color(0xFFEE9800)
         : connected ? const Color(0xFF26C289)
         : connecting ? const Color(0xFFEE9800) : const Color(0xFFFF5451);
-    final statusText = connected ? (tcpOnly ? 'TCP ONLY' : 'CONNECTED')
+    final statusText = connected ? (tcpOnly ? 'TCP ONLY - UDP DISABLED' : 'CONNECTED')
         : vpn.status == VpnStatus.degraded ? 'DEGRADED'
         : connecting ? (vpn.status == VpnStatus.disconnecting ? 'DISCONNECTING' : 'CONNECTING')
         : 'DISCONNECTED';
@@ -123,7 +123,7 @@ class HomeScreen extends StatelessWidget {
                 Center(
                   child: Column(children: [
                     Text(
-                      connected ? (tcpOnly ? 'TCP connection active' : 'Your connection is protected') : connecting ? 'Securing your connection' : 'Your connection is not protected',
+                      connected ? (tcpOnly ? 'Connected (TCP Only - UDP Disabled)' : 'Your connection is protected') : connecting ? 'Securing your connection' : 'Your connection is not protected',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: connected ? const Color(0xFF35E6A0) : connecting ? const Color(0xFFEE9800) : Colors.white70,
@@ -132,7 +132,7 @@ class HomeScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 5),
                     Text(
-                      connected ? (tcpOnly ? 'UDP gateway unavailable or not verified' : 'TCP and UDP tunnel checks passed') : connecting ? 'Checking DNSTT, SSH and UDP gateway' : 'Choose a server and tap the connect button.',
+                      connected ? (tcpOnly ? 'UDP traffic disabled; TCP via SOCKS5 is active' : 'TCP and UDP tunnel checks passed') : connecting ? 'Checking DNSTT, SSH and UDP gateway' : 'Choose a server and tap the connect button.',
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: _muted, fontSize: 11),
                     ),
