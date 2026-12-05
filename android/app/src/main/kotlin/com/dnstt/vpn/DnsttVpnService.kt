@@ -41,7 +41,6 @@ class DnsttVpnService : VpnService() {
         const val TAG = "DnsttVpnService"
         const val NOTIFICATION_CHANNEL_ID = "dnstt_vpn_channel_v2"
         const val NOTIFICATION_ID = 1
-        const val UDPGW_REMOTE_PORT = 17300
 
         const val ACTION_START = "com.dnstt.vpn.START"
         const val ACTION_STOP = "com.dnstt.vpn.STOP"
@@ -90,7 +89,6 @@ class DnsttVpnService : VpnService() {
 
     private var runningThread: Thread? = null
     private val shouldRun = AtomicBoolean(false)
-    private val udpAssociateNoticeLogged = AtomicBoolean(false)
     private val dnsBridgeSuccessLogged = AtomicBoolean(false)
     private val dnsBridgeFailureLogged = AtomicBoolean(false)
     private val nonDnsUdpNoticeLogged = AtomicBoolean(false)
@@ -259,23 +257,6 @@ class DnsttVpnService : VpnService() {
         emitLog("INFO", "Local SOCKS5 proxy listening on 127.0.0.1:$proxyPort")
     }
 
-    private fun isRemoteUdpGatewayListening(session: com.jcraft.jsch.Session): Boolean {
-        var probe: ChannelDirectTCPIP? = null
-        return try {
-            probe = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
-            probe.setHost("127.0.0.1")
-            probe.setPort(UDPGW_REMOTE_PORT)
-            probe.setOrgIPAddress("127.0.0.1")
-            probe.setOrgPort(0)
-            probe.connect(1800)
-            true
-        } catch (_: Exception) {
-            false
-        } finally {
-            try { probe?.disconnect() } catch (_: Exception) {}
-        }
-    }
-
     private fun readExact(input: java.io.InputStream, count: Int): ByteArray {
         val data = ByteArray(count)
         var offset = 0
@@ -345,7 +326,7 @@ class DnsttVpnService : VpnService() {
                 output.write(byteArrayOf(0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
                 output.flush()
                 if (command == 0x03 && udpAssociateNoticeLogged.compareAndSet(false, true)) {
-                    emitLog("INFO", "SOCKS5 UDP_ASSOCIATE unavailable in TCP-only mode; TCP CONNECT traffic remains available")
+                    emitLog("INFO", "SOCKS5 UDP_ASSOCIATE is not used; TUN DNS UDP is handled by the internal SSH DNS bridge")
                 }
                 return
             }
@@ -754,10 +735,10 @@ class DnsttVpnService : VpnService() {
                             output.flush()
                             val sizeBytes = readChannelExactly(input, 2)
                             val responseSize = ((sizeBytes[0].toInt() and 0xff) shl 8) or (sizeBytes[1].toInt() and 0xff)
-                            if (responseSize < 12 || responseSize > 4096) throw java.io.IOException("Invalid DNS-over-TCP response length \${responseSize}")
+                            if (responseSize < 12 || responseSize > 4096) throw java.io.IOException("Invalid DNS-over-TCP response length ${responseSize}")
                             val candidate = readChannelExactly(input, responseSize)
                             if (candidate[0] != query[0] || candidate[1] != query[1] || (candidate[2].toInt() and 0x80) == 0) {
-                                throw java.io.IOException("DNS-over-TCP response ID/QR mismatch from \${target}")
+                                throw java.io.IOException("DNS-over-TCP response ID/QR mismatch from ${target}")
                             }
                             responseData = candidate
                             if (dnsBridgeSuccessLogged.compareAndSet(false, true)) {
@@ -765,7 +746,7 @@ class DnsttVpnService : VpnService() {
                             }
                             break
                         } catch (e: Exception) {
-                            emitLog("WARN", "DNS-over-TCP via SSH to \${target}:53 failed: \${e.javaClass.simpleName}: \${e.message}")
+                            emitLog("WARN", "DNS-over-TCP via SSH to \${target}:53 failed: ${e.javaClass.simpleName}: ${e.message}")
                         } finally {
                             try { channel?.disconnect() } catch (_: Exception) {}
                         }
@@ -807,7 +788,7 @@ class DnsttVpnService : VpnService() {
         var offset = 0
         while (offset < count) {
             val read = input.read(data, offset, count - offset)
-            if (read < 0) throw java.io.EOFException("SSH DNS TCP channel closed after \${offset} of \${count} response bytes")
+            if (read < 0) throw java.io.EOFException("SSH DNS TCP channel closed after ${offset} of ${count} response bytes")
             offset += read
         }
         return data
