@@ -23,7 +23,7 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
 
 fn read_jstring(env: &mut JNIEnv, value: JString) -> Result<String, String> {
     env.get_string(&value)
-        .map(String::from)
+        .map(|value| value.into())
         .map_err(|error| format!("JNI string conversion failed: {error}"))
 }
 
