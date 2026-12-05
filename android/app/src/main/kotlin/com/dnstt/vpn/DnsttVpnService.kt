@@ -167,32 +167,34 @@ class DnsttVpnService : VpnService() {
             emitLog("ERROR", "DNSTT domain/public key is missing")
             return false
         }
-        // Try the profile's primary resolver first, then the requested mobile-network fallback.
-        // Keep the port explicit so both attempts use DNS/UDP port 53.
-        val candidates = listOf(dnsServer, "169.255.187.58").distinct()
+        // DNSTT transport is DNS/UDP only. Retry the configured resolver twice,
+        // then try Cloudflare DNS/UDP as the single alternate resolver.
+        val candidates = listOf(dnsServer, "1.1.1.1").distinct()
         var lastError: Exception? = null
         for ((index, resolver) in candidates.withIndex()) {
-            try {
-                stopDnsttClient()
-                if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
-                if (isPortInUse(dnsttPort)) throw IllegalStateException("DNSTT local port $dnsttPort is occupied")
-                emitLog("INFO", "Starting DNSTT client: resolver=$resolver:53 domain=$tunnelDomain local=127.0.0.1:$dnsttPort")
-                dnsttClient = Mobile.newClient("$resolver:53", tunnelDomain, publicKey, "127.0.0.1:$dnsttPort")
-                dnsttClient?.start()
-                if (dnsttClient?.isRunning != true) throw IllegalStateException("DNSTT client did not enter running state")
-                if (!verifyTcpListener(dnsttPort, "DNSTT local stream")) throw IllegalStateException("DNSTT local TCP stream listener did not open")
-                dnsServer = resolver
-                if (index > 0) emitLog("WARN", "Primary DNS 8.8.8.8:53 failed; switched to fallback DNS $resolver:53")
-                emitLog("INFO", "DNSTT client and local stream listener are ready via $resolver:53")
-                emitState("dnstt_started")
-                return true
-            } catch (e: Exception) {
-                lastError = e
-                emitLog("WARN", "DNSTT resolver $resolver:53 failed: " + e.message)
-                stopDnsttClient()
+            for (attempt in 1..3) {
+                try {
+                    stopDnsttClient()
+                    if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
+                    if (isPortInUse(dnsttPort)) throw IllegalStateException("DNSTT local port $dnsttPort is occupied")
+                    emitLog("INFO", "Starting DNSTT over DNS/UDP: resolver=$resolver:53 attempt=$attempt/3 domain=$tunnelDomain local=127.0.0.1:$dnsttPort")
+                    dnsttClient = Mobile.newClient("$resolver:53", tunnelDomain, publicKey, "127.0.0.1:$dnsttPort")
+                    dnsttClient?.start()
+                    if (dnsttClient?.isRunning != true) throw IllegalStateException("DNSTT UDP client did not enter running state")
+                    if (!verifyTcpListener(dnsttPort, "DNSTT local stream")) throw IllegalStateException("DNSTT local TCP stream listener did not open")
+                    dnsServer = resolver
+                    if (index > 0) emitLog("WARN", "Primary resolver failed; switched to fallback DNS/UDP $resolver:53")
+                    emitLog("INFO", "DNSTT UDP client and local stream listener are ready via $resolver:53")
+                    emitState("dnstt_started")
+                    return true
+                } catch (e: Exception) {
+                    lastError = e
+                    emitLog("WARN", "DNSTT DNS/UDP resolver $resolver:53 attempt $attempt/3 failed: " + e.message)
+                    stopDnsttClient()
+                }
             }
         }
-        emitLog("ERROR", "Both DNS resolvers failed (8.8.8.8:53, 169.255.187.58:53): " + (lastError?.message ?: "unknown error"))
+        emitLog("ERROR", "DNSTT DNS/UDP startup failed after retries on " + candidates.joinToString() + ": " + (lastError?.message ?: "unknown error"))
         return false
     }
 
@@ -928,15 +930,11 @@ class DnsttVpnService : VpnService() {
                 udpGatewayPort = startUdpGateway(session)
                 udpGatewayConfigured = true
                 emitLog("INFO", "UDP data plane configured through SSH to VPS loopback port $udpGatewayPort")
-                try {
-                    selectUdpGatewayDns()
-                    udpGatewayVerified = true
-                    emitLog("INFO", "DNS/UDP gateway verification passed; DNS mode will use the verified UDP relay")
-                } catch (dnsError: Exception) {
-                    // The VPS can have a UDPGW even when outbound DNS/UDP is filtered.
-                    // Keep the gateway for app UDP, but carry DNS over TCP via SOCKS5.
-                    emitLog("WARN", "UDPGW DNS probe did not pass: ${dnsError.message}; keeping UDPGW for app UDP and switching DNS to TCP")
-                }
+                // Do not run the legacy FWD_UDP / DNS-over-TCP probe.
+                // Keep the UDP gateway available for the packet engine, but do not
+                // claim UDP egress is verified until a real UDP data-plane test exists.
+                udpGatewayVerified = false
+                emitLog("INFO", "UDPGW listener configured; skipping FWD_UDP DNS-over-TCP test (DNSTT outer transport remains DNS/UDP)")
             } catch (gatewayError: Exception) {
                 udpGatewayConfigured = false
                 udpGatewayVerified = false
@@ -951,7 +949,7 @@ class DnsttVpnService : VpnService() {
                 }
                 emitLog("WARN", "TCP-only mode: DNS over TCP through SOCKS5; UDP app traffic disabled until a VPS UDP gateway is available.")
             }
-            val dnsMode = if (udpGatewayVerified) "direct" else "over-tcp"
+            val dnsMode = "direct" // Never use DNS-over-TCP/FWD_UDP for the DNSTT path.
             stage = "TUN"
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
@@ -966,8 +964,9 @@ class DnsttVpnService : VpnService() {
             tunnelPromoted.set(false)
             isRunning.set(true)
             updateNotification("connecting")
-            emitLog("INFO", "TUN packet engine started; checking end-to-end TCP reachability in background")
-            emitState("tunnel_degraded")
+            emitLog("INFO", "TUN packet engine started; DNSTT UDP + SSH + SOCKS5 + TUN pipeline is active (internet reachability not yet verified)")
+            tunnelPromoted.set(true)
+            emitState("tunnel_started")
             startBackgroundTunnelVerification()
             if (udpGatewayConfigured && udpGatewayVerified) {
                 emitLog("INFO", "Transport mode: TCP + verified UDPGW; DNS strategy=$dnsMode")
