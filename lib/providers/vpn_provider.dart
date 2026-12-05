@@ -107,7 +107,7 @@ class VpnProvider extends ChangeNotifier {
 
   void _markTunnelConnected({required bool tcpOnly}) {
     _stage = tcpOnly
-        ? 'TCP connection verified; UDP gateway unavailable or not verified'
+        ? 'Connected (TCP Only - UDP Disabled)'
         : 'TCP and UDP gateway verified';
     _status = VpnStatus.connected;
     _connectedAt = DateTime.now();
