@@ -105,6 +105,28 @@ class VpnProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _markTunnelConnected({required bool tcpOnly}) {
+    _stage = tcpOnly
+        ? 'TCP connection verified; UDP gateway unavailable or not verified'
+        : 'TCP and UDP gateway verified';
+    _status = VpnStatus.connected;
+    _connectedAt = DateTime.now();
+    _lastError = null;
+    _sessionTransferredBytes = 0;
+    _reportedSessionBytes = 0;
+    _usageSessionActive = true;
+    _lastUsageReportAt = null;
+    unawaited(_reportUsage('connected'));
+    _startStats();
+    final name = _connectedServer?.name ?? 'VPN';
+    NotificationService.showConnected(name);
+    if (!tcpOnly) {
+      NotificationService.showConnectedSuccess(name);
+    } else {
+      _addLog('WARN: TCP path verified; UDP traffic is not confirmed and may not work for this SSH account');
+    }
+  }
+
   void _listenStatus() {
     _statusSub?.cancel();
     _statusSub = _vpnService.statusStream.listen((event) {
@@ -136,19 +158,10 @@ class VpnProvider extends ChangeNotifier {
           _status = VpnStatus.degraded;
           break;
         case 'tunnel_started':
-          _stage = 'Connected';
-          _status = VpnStatus.connected;
-          _connectedAt = DateTime.now();
-          _lastError = null;
-          _sessionTransferredBytes = 0;
-          _reportedSessionBytes = 0;
-          _usageSessionActive = true;
-          _lastUsageReportAt = null;
-          unawaited(_reportUsage('connected'));
-          _startStats();
-          final name = _connectedServer?.name ?? 'VPN';
-          NotificationService.showConnected(name);
-          NotificationService.showConnectedSuccess(name);
+          _markTunnelConnected(tcpOnly: false);
+          break;
+        case 'tunnel_tcp_only':
+          _markTunnelConnected(tcpOnly: true);
           break;
         case 'ssh_failed':
           _lastError = 'SSH connection through DNSTT failed. Check the DNSTT-to-SSH route and server access; see Logs for the exact cause.';
