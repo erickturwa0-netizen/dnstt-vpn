@@ -4,11 +4,18 @@ class Server {
   final String domain;
   final String pubkey;
   final String nameserver;
+  // DNSTT's default transport is DNS over UDP.
   final String transport;
+  final int dnsQuerySize;
+  final bool authoritativeMode;
+  final bool autoTune;
   final String country;
   final bool isActive;
   final String sshUser;
   final String sshPass;
+  final String sshAuthMode;
+  final String sshHost;
+  final int sshPort;
   final bool isCustom;
   final String? id;
 
@@ -19,28 +26,49 @@ class Server {
     required this.pubkey,
     required this.nameserver,
     this.transport = 'udp',
+    this.dnsQuerySize = 100,
+    this.authoritativeMode = true,
+    this.autoTune = true,
     this.country = 'XX',
     this.isActive = true,
     required this.sshUser,
     required this.sshPass,
+    this.sshAuthMode = 'password',
+    this.sshHost = '',
+    this.sshPort = 22,
     this.isCustom = false,
     this.id,
   });
 
   factory Server.fromJson(Map<String, dynamic> json, {bool custom = false}) {
-    String ns = json['nameserver'] as String? ?? '8.8.8.8';
+    String ns = json['resolver'] as String? ??
+        json['nameserver'] as String? ??
+        '8.8.8.8';
     if (!ns.contains(':')) ns = '$ns:53';
     return Server(
       name: json['name'] as String? ?? 'Unknown',
-      type: json['type'] as String? ?? 'dnstt',
-      domain: json['domain'] as String? ?? '',
-      pubkey: json['pubkey'] as String? ?? '',
+      type: json['protocol'] as String? ?? json['type'] as String? ?? 'dnstt',
+      domain: json['domain'] as String? ?? json['dnsQuery'] as String? ?? '',
+      pubkey: json['publicKey'] as String? ?? json['pubkey'] as String? ?? '',
       nameserver: ns,
-      transport: json['transport'] as String? ?? 'udp',
-      country: json['country'] as String? ?? 'XX',
+      transport: 'udp',
+      dnsQuerySize: (json['dnsQuerySize'] as num?)?.toInt() ?? 100,
+      authoritativeMode: json['authoritativeMode'] as bool? ?? true,
+      autoTune: json['autoTune'] as bool? ?? true,
+      country: json['countryCode'] as String? ?? json['country'] as String? ?? 'XX',
       isActive: json['isActive'] as bool? ?? true,
-      sshUser: json['ssh_user'] as String? ?? json['sshUser'] as String? ?? '',
-      sshPass: json['ssh_pass'] as String? ?? json['sshPass'] as String? ?? '',
+      sshUser: json['ssh_username'] as String? ??
+          json['ssh_user'] as String? ??
+          json['sshUser'] as String? ?? '',
+      sshPass: json['ssh_password'] as String? ??
+          json['ssh_pass'] as String? ??
+          json['sshPass'] as String? ?? '',
+      sshAuthMode: (json['ssh_auth_mode'] as String? ?? json['sshAuthMode'] as String? ?? 'password').toLowerCase(),
+      sshHost: json['ssh_host'] as String? ??
+          json['sshHost'] as String? ??
+          json['sshServer'] as String? ?? '',
+      sshPort: (json['ssh_port'] as num?)?.toInt() ??
+          (json['sshPort'] as num?)?.toInt() ?? 22,
       isCustom: custom || (json['isCustom'] as bool? ?? false),
       id: json['id'] as String?,
     );
@@ -53,10 +81,17 @@ class Server {
         'pubkey': pubkey,
         'nameserver': nameserver,
         'transport': transport,
+        'dnsTransport': transport,
+        'dnsQuerySize': dnsQuerySize,
+        'authoritativeMode': authoritativeMode,
+        'autoTune': autoTune,
         'country': country,
         'isActive': isActive,
         'ssh_user': sshUser,
         'ssh_pass': sshPass,
+        'ssh_auth_mode': sshAuthMode,
+        'ssh_host': sshHost,
+        'ssh_port': sshPort,
         'isCustom': isCustom,
         if (id != null) 'id': id,
       };
@@ -68,7 +103,14 @@ class Server {
     String? nameserver,
     String? sshUser,
     String? sshPass,
+    String? sshAuthMode,
+    String? sshHost,
+    int? sshPort,
     String? country,
+    String? transport,
+    int? dnsQuerySize,
+    bool? authoritativeMode,
+    bool? autoTune,
     bool? isCustom,
     String? id,
   }) {
@@ -79,11 +121,17 @@ class Server {
       nameserver: nameserver ?? this.nameserver,
       sshUser: sshUser ?? this.sshUser,
       sshPass: sshPass ?? this.sshPass,
+      sshAuthMode: sshAuthMode ?? this.sshAuthMode,
+      sshHost: sshHost ?? this.sshHost,
+      sshPort: sshPort ?? this.sshPort,
       country: country ?? this.country,
+      transport: transport ?? this.transport,
+      dnsQuerySize: dnsQuerySize ?? this.dnsQuerySize,
+      authoritativeMode: authoritativeMode ?? this.authoritativeMode,
+      autoTune: autoTune ?? this.autoTune,
       isCustom: isCustom ?? this.isCustom,
       id: id ?? this.id,
       type: type,
-      transport: transport,
       isActive: isActive,
     );
   }
