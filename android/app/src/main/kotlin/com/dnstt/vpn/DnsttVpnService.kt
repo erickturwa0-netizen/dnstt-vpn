@@ -89,24 +89,12 @@ class DnsttVpnService : VpnService() {
     private var socksServer: ServerSocket? = null
     private var socksAcceptThread: Thread? = null
 
-    private var runningThread: Thread? = null
     private val shouldRun = AtomicBoolean(false)
     @Volatile private var udpGatewayAvailable: Boolean = false
 
     // Wake lock to prevent CPU from sleeping
     private var wakeLock: PowerManager.WakeLock? = null
 
-    private val tcpConnections = ConcurrentHashMap<String, TcpConnection>()
-
-    // Track SYN packets being processed asynchronously to avoid duplicate handling
-    private val pendingConnections: MutableSet<String> = Collections.synchronizedSet(HashSet())
-
-    // Legacy packet-loop executor retained for compatibility; the active TUN data plane uses gVisor.
-    private var synExecutor = Executors.newFixedThreadPool(16)
-
-    // Semaphore to limit concurrent SOCKS5 handshakes through the tunnel
-    // DNS tunnels have very limited bandwidth - too many concurrent handshakes will stall the tunnel
-    private val handshakeSemaphore = Semaphore(3)
     private val uploadBytes = java.util.concurrent.atomic.AtomicLong(0)
     private val downloadBytes = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile private var trafficStatsThread: Thread? = null
@@ -709,193 +697,6 @@ misc:
         emitLog("INFO", "Hev packet engine active: TCP via SSH SOCKS5 CONNECT; UDP via Hev FWD UDP over TCP")
     }
 
-    private fun runVpnLoop() {
-        val vpnFd = vpnInterface?.fileDescriptor ?: return
-        val inputStream = FileInputStream(vpnFd)
-        val outputStream = FileOutputStream(vpnFd)
-        val packet = ByteBuffer.allocate(32767)
-        var lastCleanup = System.currentTimeMillis()
-
-        try {
-            while (shouldRun.get()) {
-                val length = inputStream.channel.read(packet)
-                if (length > 0) {
-                    packet.flip()
-                    val packetBytes = ByteArray(length)
-                    packet.get(packetBytes)
-
-                    val ipHeader = IPv4Header.parse(packetBytes)
-                    if (ipHeader != null) {
-                        when (ipHeader.protocol) {
-                            6.toByte() -> processTcpPacket(ipHeader, outputStream)
-                            17.toByte() -> processUdpPacket(ipHeader, outputStream, sshSession ?: return)
-                            1.toByte() -> {} // ICMP discarded silently
-                        }
-                    }
-
-                    packet.clear()
-                } else {
-                    Thread.sleep(1)
-                }
-
-                // Periodically clean up closed connections (every 10s)
-                val now = System.currentTimeMillis()
-                if (now - lastCleanup > 10000) {
-                    lastCleanup = now
-                    val closedKeys = tcpConnections.entries
-                        .filter { it.value.state == TcpConnection.State.CLOSED }
-                        .map { it.key }
-                    for (key in closedKeys) {
-                        tcpConnections.remove(key)
-                    }
-                    if (closedKeys.isNotEmpty()) {
-                        Log.d(TAG, "Cleaned up ${closedKeys.size} closed connections, active: ${tcpConnections.size}")
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            if (shouldRun.get()) {
-                Log.e(TAG, "VPN loop error", e)
-            }
-        } finally {
-            try {
-                inputStream.close()
-                outputStream.close()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error closing streams", e)
-            }
-        }
-    }
-
-    private fun processTcpPacket(ipHeader: IPv4Header, vpnOutput: FileOutputStream) {
-        val tcpHeader = TCPHeader.parse(ipHeader.payload) ?: return
-        val connectionId = "${ipHeader.sourceIp}:${tcpHeader.sourcePort}-${ipHeader.destinationIp}:${tcpHeader.destinationPort}"
-
-        if (tcpHeader.isSYN && !tcpHeader.isACK) {
-            // Skip if already being processed or already connected
-            if (tcpConnections.containsKey(connectionId) || !pendingConnections.add(connectionId)) {
-                return
-            }
-
-            val destHostAddress = ipHeader.destinationIp.hostAddress ?: run {
-                pendingConnections.remove(connectionId)
-                return
-            }
-            val clientSeqNum = tcpHeader.sequenceNumber
-
-            // Capture connection parameters for async processing
-            val srcIp = ipHeader.sourceIp
-            val srcPort = tcpHeader.sourcePort
-            val dstIp = ipHeader.destinationIp
-            val dstPort = tcpHeader.destinationPort
-
-            // Process SYN asynchronously to avoid blocking the VPN loop
-            // Uses semaphore to limit concurrent SOCKS5 handshakes through the tunnel
-            synExecutor.submit {
-                try {
-                    // Limit concurrent handshakes to avoid overwhelming the DNS tunnel
-                    if (!handshakeSemaphore.tryAcquire(10, java.util.concurrent.TimeUnit.SECONDS)) {
-                        Log.w(TAG, "Handshake queue full, dropping: $connectionId")
-                        return@submit
-                    }
-
-                    try {
-                        val socks5Client = Socks5Client(
-                            proxyHost,
-                            proxyPort,
-                            destHostAddress,
-                            dstPort,
-                            socksUsername,
-                            socksPassword
-                        )
-
-                        val tcpConnection = TcpConnection(
-                            sourceIp = srcIp,
-                            sourcePort = srcPort,
-                            destIp = dstIp,
-                            destPort = dstPort,
-                            vpnOutput = vpnOutput,
-                            socks5Client = socks5Client,
-                            onUploadBytes = { count -> uploadBytes.addAndGet(count) },
-                            onDownloadBytes = { count -> downloadBytes.addAndGet(count) }
-                        )
-
-                        if (tcpConnection.handleSyn(clientSeqNum)) {
-                            tcpConnections[connectionId] = tcpConnection
-                            Log.d(TAG, "New TCP connection: $connectionId")
-                        } else {
-                            Log.e(TAG, "Failed to establish connection: $connectionId")
-                        }
-                    } finally {
-                        handshakeSemaphore.release()
-                    }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error processing SYN for $connectionId", e)
-                } finally {
-                    pendingConnections.remove(connectionId)
-                }
-            }
-        } else if (tcpHeader.isFIN) {
-            tcpConnections[connectionId]?.handleFin(tcpHeader.sequenceNumber)
-            tcpConnections.remove(connectionId)
-        } else if (tcpHeader.isRST) {
-            tcpConnections[connectionId]?.close()
-            tcpConnections.remove(connectionId)
-        } else if (tcpHeader.isACK) {
-            // ACK packet (possibly with data)
-            tcpConnections[connectionId]?.handleAck(
-                tcpHeader.sequenceNumber,
-                tcpHeader.acknowledgmentNumber,
-                tcpHeader.payload
-            )
-        }
-    }
-
-
-    private fun processUdpPacket(ipHeader: IPv4Header, vpnOutput: FileOutputStream, session: com.jcraft.jsch.Session) {
-        val udpHeader = UDPHeader.parse(ipHeader.payload) ?: return
-        if (udpHeader.destinationPort != 53) return
-        if (!session.isConnected) {
-            emitLog("WARN", "DNS UDP bridge skipped: SSH session is disconnected")
-            return
-        }
-        Thread({
-            var channel: ChannelDirectTCPIP? = null
-            try {
-                channel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
-                channel.setHost(dnsServer)
-                channel.setPort(53)
-                channel.setOrgIPAddress("127.0.0.1")
-                channel.setOrgPort(0)
-                channel.connect(12000)
-                val output = channel.outputStream
-                val input = channel.inputStream
-                val query = udpHeader.payload
-                if (query.isEmpty() || query.size > 4096) throw java.io.IOException("Invalid DNS query size ${query.size}")
-                output.write((query.size ushr 8) and 0xff)
-                output.write(query.size and 0xff)
-                output.write(query)
-                output.flush()
-                val sizeBytes = readExact(input, 2)
-                val responseSize = ((sizeBytes[0].toInt() and 0xff) shl 8) or (sizeBytes[1].toInt() and 0xff)
-                if (responseSize <= 0 || responseSize > 4096) throw java.io.IOException("Invalid DNS response size $responseSize")
-                val responseData = readExact(input, responseSize)
-                uploadBytes.addAndGet(query.size.toLong())
-                downloadBytes.addAndGet(responseData.size.toLong())
-                val responseUdp = UDPHeader(53, udpHeader.sourcePort, 8 + responseData.size, 0, responseData)
-                val responseIp = IPv4Header(4, 5, 20 + 8 + responseData.size, (ipHeader.identification + 1) and 0xffff, 0, 0, 64, 17, 0, ipHeader.destinationIp, ipHeader.sourceIp, responseUdp.toByteArray(ipHeader.destinationIp, ipHeader.sourceIp))
-                synchronized(vpnOutput) {
-                    vpnOutput.write(responseIp.toByteArrayForUdp())
-                    vpnOutput.flush()
-                }
-            } catch (e: Exception) {
-                if (shouldRun.get()) emitLog("WARN", "DNS UDP bridge failed via SSH direct-tcpip to $dnsServer:53: ${e.javaClass.simpleName}: ${e.message}")
-            } finally {
-                try { channel?.disconnect() } catch (_: Exception) {}
-            }
-        }, "EtuzaDnsUdpBridge").apply { isDaemon = true; start() }
-    }
-
     private fun startTrafficStats() {
         trafficStatsThread?.interrupt()
         trafficStatsThread = Thread {
@@ -928,13 +729,7 @@ misc:
         trafficStatsThread?.interrupt()
         trafficStatsThread = null
         emitLog("INFO", "Stopping TUN, SSH and DNSTT components")
-        runningThread?.interrupt()
-        runningThread = null
         stopHevTunnel()
-        pendingConnections.clear()
-        synExecutor.shutdownNow()
-        tcpConnections.values.forEach { it.close() }
-        tcpConnections.clear()
         try { vpnInterface?.close() } catch (e: Exception) { Log.w(TAG, "TUN close: ${e.message}") }
         vpnInterface = null
         stopSshSocksProxy()
