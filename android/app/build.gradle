@@ -5,12 +5,17 @@ plugins {
 }
 
 android {
+    packagingOptions {
+        jniLibs {
+            pickFirsts += ["**/libgojni.so"]
+        }
+    }
     namespace = "com.dnstt.vpn"
     compileSdk = 34
 
     defaultConfig {
         applicationId = "com.dnstt.vpn"
-        minSdk = 24
+        minSdk = 29
         targetSdk = 34
         versionCode flutter.versionCode
         versionName flutter.versionName
@@ -57,4 +62,7 @@ flutter {
 
 dependencies {
     implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.22"
+    implementation files("libs/dnstt.aar")
+    implementation files("libs/hev-socks5-tunnel.aar")
+    implementation "com.github.mwiede:jsch:0.2.18"
 }

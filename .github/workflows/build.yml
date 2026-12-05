@@ -2,7 +2,7 @@ name: Build DNSTT VPN APK
 
 on:
   pull_request:
-    branches: [ main, master ]
+    branches: [ main, master, tune/dnstt-fallback-and-rust-performance ]
   push:
     branches: [ main, master ]
     tags: [ 'v*' ]
@@ -63,7 +63,7 @@ jobs:
           if [ -f android/app/build.gradle ]; then
             sed -i 's/namespace = .*/namespace = "com.dnstt.vpn"/' android/app/build.gradle || true
             sed -i 's/applicationId = .*/applicationId = "com.dnstt.vpn"/' android/app/build.gradle || true
-            sed -i 's/minSdk = .*/minSdk = 24/' android/app/build.gradle || true
+            sed -i 's/minSdk = .*/minSdk = 29/' android/app/build.gradle || true
             sed -i 's/targetSdk = .*/targetSdk = 34/' android/app/build.gradle || true
             sed -i 's/compileSdk = .*/compileSdk = 35/' android/app/build.gradle || true
             sed -i '/ndk {/,/}/d' android/app/build.gradle || true
@@ -75,6 +75,31 @@ jobs:
 
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "flutter.sdk=$FLUTTER_ROOT" >> android/local.properties
+
+      - name: Fetch pinned upstream Go DNSTT Android library
+        run: |
+          set -e
+          mkdir -p android/app/libs
+          curl --fail --location --retry 3 \
+            https://raw.githubusercontent.com/dnstt-xyz/dnstt_xyz_app/8155cde0353433646aceacca1414913fc9a304a7/android/app/libs/dnstt.aar \
+            -o android/app/libs/dnstt.aar
+          test -s android/app/libs/dnstt.aar
+          unzip -l android/app/libs/dnstt.aar | tee dnstt-aar-contents.txt
+          grep -q 'jni/armeabi-v7a/' dnstt-aar-contents.txt
+          grep -q 'jni/arm64-v8a/' dnstt-aar-contents.txt
+
+      - name: Fetch pinned Hev SOCKS5 TUN Android AAR
+        run: |
+          set -euo pipefail
+          mkdir -p android/app/libs
+          curl --fail --location --retry 3 \
+            https://github.com/heiher/hev-socks5-tunnel/releases/download/2.20.0/hev-socks5-tunnel.aar \
+            -o android/app/libs/hev-socks5-tunnel.aar
+          echo "ae8a2e96b80b4eccccd037805a4bb4a278090c89dbcae8bc6fcb7634e9a255b9  android/app/libs/hev-socks5-tunnel.aar" | sha256sum --check
+          unzip -l android/app/libs/hev-socks5-tunnel.aar | tee hev-aar-contents.txt
+          grep -q 'jni/armeabi-v7a/' hev-aar-contents.txt
+          grep -q 'jni/arm64-v8a/' hev-aar-contents.txt
+          grep -q 'classes.jar' hev-aar-contents.txt
 
       - name: Configure Maven Central mirror
         run: |
