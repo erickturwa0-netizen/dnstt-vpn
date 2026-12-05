@@ -107,6 +107,27 @@ jobs:
           test -d "$NDK_BIN"
           git clone --depth 1 --branch v0.8.7 https://github.com/tun2proxy/tun2proxy.git "$RUNNER_TEMP/tun2proxy"
           cd "$RUNNER_TEMP/tun2proxy"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("src/lib.rs")
+          source = path.read_text()
+          needle = "                let domain_name = if let Some(virtual_dns) = &virtual_dns {"
+          guard = """                // ETUZA's bot-provided SSH account has TCP forwarding only.
+                // DNS is handled by the dedicated over-tcp branch above.
+                // Drop all other TUN UDP here before SOCKS5 UDP_ASSOCIATE can be attempted.
+                if info.dst.port() != DNS_PORT {
+                    log::debug!("Dropping non-DNS UDP {}: TCP-only DNSTT/SSH transport", info.dst);
+                    continue;
+                }
+
+"""
+          if needle not in source:
+              raise SystemExit("Could not locate UDP dispatch guard in tun2proxy v0.8.7")
+          if "Dropping non-DNS UDP {}: TCP-only DNSTT/SSH transport" not in source:
+              source = source.replace(needle, guard + needle, 1)
+              path.write_text(source)
+          PY
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
           export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
           export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
