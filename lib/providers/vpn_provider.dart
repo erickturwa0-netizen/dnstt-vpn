@@ -108,7 +108,7 @@ class VpnProvider extends ChangeNotifier {
   void _markTunnelConnected({required bool tcpOnly, bool dnsBridgeMode = false}) {
     _stage = tcpOnly
         ? 'Connected (TCP Only - UDP Disabled)'
-        : dnsBridgeMode ? 'Connected (DNS bridge mode; other UDP unsupported)' : 'TCP and UDP gateway verified';
+        : dnsBridgeMode ? 'Connected (DNS-over-TCP; other UDP unsupported)' : 'TCP and UDP gateway verified';
     _status = VpnStatus.connected;
     _connectedAt = DateTime.now();
     _lastError = null;
@@ -121,7 +121,7 @@ class VpnProvider extends ChangeNotifier {
     final name = _connectedServer?.name ?? 'VPN';
     NotificationService.showConnected(name);
     if (dnsBridgeMode) {
-      _addLog('INFO: DNSTT, SSH, SOCKS5 and TUN started; DNS bridge mode is ready; wait for a DNS reply log to confirm resolution');
+      _addLog('INFO: DNSTT, SSH, SOCKS5 and Rust TUN engine started; app DNS uses TCP through SOCKS5; other UDP is not relayed');
     } else if (!tcpOnly) {
       NotificationService.showConnectedSuccess(name);
     } else {
@@ -160,7 +160,7 @@ class VpnProvider extends ChangeNotifier {
           _status = VpnStatus.degraded;
           break;
         case 'tunnel_started':
-          // DNS queries are accepted as UDP by Android and bridged through SSH TCP.
+          // The Rust TUN engine converts app DNS packets to DNS-over-TCP through SOCKS5.
           // Arbitrary UDP is not carried by this transport.
           _markTunnelConnected(tcpOnly: false, dnsBridgeMode: true);
           break;
