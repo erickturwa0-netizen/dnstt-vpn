@@ -2,7 +2,7 @@ name: Build DNSTT VPN APK
 
 on:
   pull_request:
-    branches: [ main, master ]
+    branches: [ main, master, tune/dnstt-fallback-and-rust-performance ]
   push:
     branches: [ main, master ]
     tags: [ 'v*' ]
