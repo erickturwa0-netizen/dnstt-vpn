@@ -158,7 +158,9 @@ class VpnProvider extends ChangeNotifier {
           _status = VpnStatus.degraded;
           break;
         case 'tunnel_started':
-          _markTunnelConnected(tcpOnly: false);
+          // TUN startup is complete, but UDP has not been end-to-end verified.
+          // Report the active tunnel without claiming full TCP+UDP connectivity.
+          _markTunnelConnected(tcpOnly: true);
           break;
         case 'tunnel_tcp_only':
           _markTunnelConnected(tcpOnly: true);
