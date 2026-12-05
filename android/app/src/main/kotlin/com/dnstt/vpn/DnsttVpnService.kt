@@ -22,7 +22,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -88,7 +87,6 @@ class DnsttVpnService : VpnService() {
     private var sshSession: com.jcraft.jsch.Session? = null
     private var socksServer: ServerSocket? = null
     private var socksAcceptThread: Thread? = null
-    @Volatile private var udpGatewayExecChannel: com.jcraft.jsch.ChannelExec? = null
 
     private var runningThread: Thread? = null
     private val shouldRun = AtomicBoolean(false)
@@ -257,55 +255,6 @@ class DnsttVpnService : VpnService() {
         emitLog("INFO", "Local SOCKS5 proxy listening on 127.0.0.1:$proxyPort")
     }
 
-    private fun runRemoteCommand(
-        session: com.jcraft.jsch.Session,
-        command: String,
-        timeoutMs: Long = 45000L
-    ): Pair<Int, String> {
-        val channel = session.openChannel("exec") as com.jcraft.jsch.ChannelExec
-        val output = java.io.ByteArrayOutputStream()
-        channel.setCommand(command)
-        channel.setInputStream(null)
-        channel.setOutputStream(output)
-        channel.setErrStream(output)
-        try {
-            channel.connect(10000)
-            val deadline = System.currentTimeMillis() + timeoutMs
-            while (!channel.isClosed && System.currentTimeMillis() < deadline) {
-                Thread.sleep(100)
-            }
-            if (!channel.isClosed) {
-                throw java.io.IOException("Remote UDPGW preparation command timed out")
-            }
-            return channel.exitStatus to output.toString("UTF-8")
-        } finally {
-            channel.disconnect()
-        }
-    }
-
-    private fun findFreeLocalPort(): Int {
-        ServerSocket(0).use { return it.localPort }
-    }
-
-    private fun canConnectToLocalPort(port: Int): Boolean {
-        return try {
-            Socket().use { socket ->
-                socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 700)
-            }
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    /**
-     * Provides real UDP transport for the TUN engine.
-     *
-     * DNSTT carries the SSH TCP session over DNS/UDP. SSH local port forwarding then
-     * carries tun2proxy's UDPGW TCP stream to a small UDP gateway bound to the VPS
-     * loopback. The remote helper is downloaded to the SSH user's home directory
-     * (no sudo) and runs only while this SSH session remains connected.
-     */
     private fun isRemoteUdpGatewayListening(session: com.jcraft.jsch.Session): Boolean {
         var probe: ChannelDirectTCPIP? = null
         return try {
@@ -321,266 +270,6 @@ class DnsttVpnService : VpnService() {
         } finally {
             try { probe?.disconnect() } catch (_: Exception) {}
         }
-    }
-
-    private fun startUdpGateway(session: com.jcraft.jsch.Session): Int {
-        // Restricted/shared SSH accounts often disable shell execution. Reuse an
-        // already-running VPS UDPGW over SSH forwarding before attempting installation.
-        if (isRemoteUdpGatewayListening(session)) {
-            emitLog("INFO", "Existing VPS UDP gateway detected at 127.0.0.1:$UDPGW_REMOTE_PORT; no shell access required")
-            return UDPGW_REMOTE_PORT
-        }
-        val dollar = 36.toChar()
-        val bootstrap = """
-            set -eu
-            ROOT="${dollar}HOME/.local/share/etuza-tunnel/tun2proxy-v0.8.7"
-            BIN="${dollar}ROOT/udpgw-server"
-            if [ -x "${dollar}BIN" ]; then
-              printf '%s\n' "${dollar}BIN"
-              exit 0
-            fi
-            mkdir -p "${dollar}ROOT"
-            TMP="${dollar}(mktemp -d)"
-            trap 'rm -rf "${dollar}TMP"' EXIT
-            ARCH="${dollar}(uname -m)"
-            case "${dollar}ARCH" in
-              x86_64)
-                ASSET="tun2proxy-x86_64-unknown-linux-musl.zip"
-                SHA="e21529ecc39db5e51e048288c53264b14da698aa8c4104bf7b54d81a0b4d9c7f"
-                ;;
-              aarch64|arm64)
-                ASSET="tun2proxy-aarch64-unknown-linux-gnu.zip"
-                SHA="e9d7aaa265ccb4f8fa12c1e6438debee6a20abc36175e304bbf3b7197c63fb33"
-                ;;
-              armv7l|armv7)
-                ASSET="tun2proxy-armv7-unknown-linux-musleabihf.zip"
-                SHA="0faf2384052bc6202e0a2b37f4b4c78cb5c0549aa0f99411d5b84cc2ed575053"
-                ;;
-              *)
-                echo "Unsupported VPS CPU architecture: ${dollar}ARCH (supported: x86_64, aarch64)" >&2
-                exit 22
-                ;;
-            esac
-            URL="https://github.com/tun2proxy/tun2proxy/releases/download/v0.8.7/${dollar}ASSET"
-            if command -v curl >/dev/null 2>&1; then
-              curl -fsSL --retry 2 --connect-timeout 10 "${dollar}URL" -o "${dollar}TMP/archive.zip"
-            elif command -v wget >/dev/null 2>&1; then
-              wget -q "${dollar}URL" -O "${dollar}TMP/archive.zip"
-            else
-              echo "VPS needs curl or wget to install the UDP gateway" >&2
-              exit 23
-            fi
-            if command -v sha256sum >/dev/null 2>&1; then
-              printf '%s  %s\n' "${dollar}SHA" "${dollar}TMP/archive.zip" | sha256sum -c - >/dev/null
-            elif command -v shasum >/dev/null 2>&1; then
-              printf '%s  %s\n' "${dollar}SHA" "${dollar}TMP/archive.zip" | shasum -a 256 -c - >/dev/null
-            else
-              echo "VPS needs sha256sum or shasum to verify the UDP gateway download" >&2
-              exit 24
-            fi
-            mkdir -p "${dollar}TMP/extract"
-            if command -v python3 >/dev/null 2>&1; then
-              python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "${dollar}TMP/archive.zip" "${dollar}TMP/extract"
-            elif command -v unzip >/dev/null 2>&1; then
-              unzip -q "${dollar}TMP/archive.zip" -d "${dollar}TMP/extract"
-            else
-              echo "VPS needs python3 or unzip to unpack the verified UDP gateway" >&2
-              exit 25
-            fi
-            SRC="${dollar}(find "${dollar}TMP/extract" -type f -name udpgw-server -print -quit)"
-            if [ -z "${dollar}SRC" ]; then
-              echo "The official tun2proxy archive did not contain udpgw-server" >&2
-              exit 26
-            fi
-            cp "${dollar}SRC" "${dollar}BIN"
-            chmod 700 "${dollar}BIN"
-            printf '%s\n' "${dollar}BIN"
-        """.trimIndent()
-
-
-        val (exitCode, output) = runRemoteCommand(session, bootstrap, 60000L)
-        if (exitCode != 0) {
-            throw IllegalStateException(
-                "Could not prepare remote UDP gateway (exit=$exitCode). SSH account needs shell execution, download tools, and a supported VPS CPU. " +
-                    output.trim().takeLast(700)
-            )
-        }
-        val binary = output.lineSequence().map { it.trim() }.lastOrNull { it.startsWith("/") }
-            ?: throw IllegalStateException("Remote UDP gateway installer did not return its binary path")
-
-        val server = session.openChannel("exec") as com.jcraft.jsch.ChannelExec
-        val serverOutput = java.io.ByteArrayOutputStream()
-        server.setCommand("exec \"$binary\" -l 127.0.0.1:$UDPGW_REMOTE_PORT")
-        server.setInputStream(null)
-        server.setOutputStream(serverOutput)
-        server.setErrStream(serverOutput)
-        server.connect(10000)
-        udpGatewayExecChannel = server
-
-        val deadline = System.currentTimeMillis() + 10000L
-        while (System.currentTimeMillis() < deadline) {
-            var probe: ChannelDirectTCPIP? = null
-            try {
-                probe = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
-                probe.setHost("127.0.0.1")
-                probe.setPort(UDPGW_REMOTE_PORT)
-                probe.setOrgIPAddress("127.0.0.1")
-                probe.setOrgPort(0)
-                probe.connect(2000)
-                emitLog("INFO", "VPS UDP gateway is reachable at 127.0.0.1:$UDPGW_REMOTE_PORT through SSH direct-tcpip")
-                return UDPGW_REMOTE_PORT
-            } catch (e: Exception) {
-                if (server.isClosed) {
-                    val details = serverOutput.toString("UTF-8").trim().takeLast(500)
-                    throw IllegalStateException("Remote UDP gateway exited during startup (exit=${server.exitStatus}); check VPS shell permissions, CPU architecture and port $UDPGW_REMOTE_PORT. ${details}")
-                }
-                Thread.sleep(250)
-            } finally {
-                try { probe?.disconnect() } catch (_: Exception) {}
-            }
-        }
-        throw IllegalStateException("Remote UDP gateway did not accept SSH direct-tcpip connections on 127.0.0.1:$UDPGW_REMOTE_PORT")
-    }
-
-    /**
-     * Sends a real DNS query as an UDPGW DATA frame through the local SOCKS5
-     * listener. This verifies UDP egress and the return path, not just that
-     * the remote TCP listener accepts connections.
-     */
-    private fun probeUdpGatewayDns(): Boolean {
-        val dnsAddress = InetAddress.getByName(dnsServer)
-        val addressBytes = dnsAddress.address
-        val addressType = if (addressBytes.size == 4) 0x01 else 0x04
-        val connectionId = 0x4554
-
-        val qname = java.io.ByteArrayOutputStream().apply {
-            for (label in listOf("example", "com")) {
-                val bytes = label.toByteArray(Charsets.US_ASCII)
-                write(bytes.size)
-                write(bytes)
-            }
-            write(0)
-        }.toByteArray()
-        val dnsQuery = byteArrayOf(
-            0x45, 0x54, 0x01, 0x00, 0x00, 0x01,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-        ) + qname + byteArrayOf(0x00, 0x01, 0x00, 0x01)
-
-        val payload = java.io.ByteArrayOutputStream().apply {
-            write(0x02) // UDPGW DATA flag
-            write((connectionId shr 8) and 0xff)
-            write(connectionId and 0xff)
-            write(addressType)
-            write(addressBytes)
-            write(0x00)
-            write(0x35) // UDP port 53
-            write(dnsQuery)
-        }.toByteArray()
-        if (payload.size > 0xffff) throw java.io.IOException("UDPGW probe frame is too large")
-        val frame = byteArrayOf((payload.size shr 8).toByte(), payload.size.toByte()) + payload
-
-        Socket().use { socket ->
-            socket.tcpNoDelay = true
-            socket.soTimeout = 8000
-            socket.connect(java.net.InetSocketAddress(proxyHost, proxyPort), 5000)
-            val input = socket.getInputStream()
-            val output = socket.getOutputStream()
-
-            output.write(byteArrayOf(0x05, 0x01, 0x00))
-            output.flush()
-            val greeting = readExact(input, 2)
-            if (greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
-                throw java.io.IOException("UDP probe SOCKS5 authentication negotiation failed")
-            }
-
-            output.write(
-                byteArrayOf(
-                    0x05, 0x01, 0x00, 0x01,
-                    127, 0, 0, 1, 0x43, 0x94.toByte()
-                )
-            )
-            output.flush()
-            val connectReply = readExact(input, 4)
-            if (connectReply[0] != 0x05.toByte() || connectReply[1] != 0x00.toByte()) {
-                throw java.io.IOException("SOCKS CONNECT to VPS UDPGW failed (reply=${connectReply[1].toInt() and 0xff})")
-            }
-            when (connectReply[3].toInt() and 0xff) {
-                0x01 -> readExact(input, 6)
-                0x03 -> readExact(input, (readExact(input, 1)[0].toInt() and 0xff) + 2)
-                0x04 -> readExact(input, 18)
-                else -> throw java.io.IOException("UDPGW probe received an invalid SOCKS bound address")
-            }
-
-            output.write(frame)
-            output.flush()
-            val lengthBytes = readExact(input, 2)
-            val responseLength = ((lengthBytes[0].toInt() and 0xff) shl 8) or
-                (lengthBytes[1].toInt() and 0xff)
-            if (responseLength < 3) throw java.io.IOException("UDPGW probe returned a short frame")
-            val response = readExact(input, responseLength)
-            val responseFlags = response[0].toInt() and 0xff
-            val responseConnectionId = ((response[1].toInt() and 0xff) shl 8) or
-                (response[2].toInt() and 0xff)
-            if (responseConnectionId != connectionId) {
-                throw java.io.IOException("UDPGW probe connection ID mismatch")
-            }
-            if (responseFlags == 0x20) throw java.io.IOException("VPS UDP gateway returned an UDPGW error frame")
-            if (responseFlags != 0x02) {
-                throw java.io.IOException("VPS UDP gateway returned unexpected flags 0x${responseFlags.toString(16)}")
-            }
-
-            var offset = 3
-            if (offset >= response.size) throw java.io.IOException("UDPGW response has no destination address")
-            when (response[offset++].toInt() and 0xff) {
-                0x01 -> offset += 4
-                0x03 -> {
-                    if (offset >= response.size) throw java.io.IOException("UDPGW response has a truncated domain address")
-                    offset += 1 + (response[offset].toInt() and 0xff)
-                }
-                0x04 -> offset += 16
-                else -> throw java.io.IOException("UDPGW response has an unsupported address type")
-            }
-            offset += 2 // destination port
-            if (offset + 12 > response.size) throw java.io.IOException("UDPGW response does not contain a DNS message")
-            val dnsResponse = response.copyOfRange(offset, response.size)
-            if (dnsResponse[0] != dnsQuery[0] || dnsResponse[1] != dnsQuery[1]) {
-                throw java.io.IOException("DNS probe transaction ID mismatch")
-            }
-            val dnsFlags = ((dnsResponse[2].toInt() and 0xff) shl 8) or
-                (dnsResponse[3].toInt() and 0xff)
-            if ((dnsFlags and 0x8000) == 0) throw java.io.IOException("DNS resolver did not return a response")
-            if ((dnsFlags and 0x000f) != 0) {
-                throw java.io.IOException("DNS resolver returned RCODE=${dnsFlags and 0x000f}")
-            }
-        }
-        emitLog("INFO", "UDP egress probe passed: DNS/UDP to $dnsServer:53 via SSH -> UDPGW; reply received")
-        return true
-    }
-
-    private fun selectUdpGatewayDns() {
-        val candidates = listOf(dnsServer, "169.255.187.58", "8.8.8.8").distinct()
-        var lastError: Exception? = null
-        for (resolver in candidates) {
-            dnsServer = resolver
-            try {
-                probeUdpGatewayDns()
-                if (resolver != candidates.first()) {
-                    emitLog("WARN", "Primary resolver UDP test failed; selected working DNS/UDP resolver $resolver:53")
-                }
-                return
-            } catch (e: Exception) {
-                lastError = e
-                emitLog("WARN", "UDPGW DNS/UDP probe failed via $resolver:53: ${e.message}")
-            }
-        }
-        throw IllegalStateException(
-            "No configured UDP DNS resolver answered through SSH UDPGW (tried ${candidates.joinToString()}); ${lastError?.message}"
-        )
-    }
-
-    private fun stopUdpGateway() {
-        try { udpGatewayExecChannel?.disconnect() } catch (_: Exception) {}
-        udpGatewayExecChannel = null
     }
 
     private fun readExact(input: java.io.InputStream, count: Int): ByteArray {
@@ -732,13 +421,9 @@ class DnsttVpnService : VpnService() {
         socksAcceptThread = null
     }
 
-    @Volatile private var udpGatewayConfigured = false
-    @Volatile private var udpGatewayVerified = false
 
     private fun connect() {
         if (isRunning.get()) return
-        udpGatewayConfigured = false
-        udpGatewayVerified = false
         var stage = "DNSTT"
         try {
             uploadBytes.set(0)
@@ -803,7 +488,6 @@ class DnsttVpnService : VpnService() {
                 // access and never run a FWD_UDP health test as a tunnel success gate.
                 if (isRemoteUdpGatewayListening(session)) {
                     udpGatewayPort = UDPGW_REMOTE_PORT
-                    udpGatewayConfigured = true
                     emitLog("INFO", "Existing FWD_UDP listener found through SSH direct-tcpip")
                 } else {
                     emitLog("WARN", "FWD_UDP skipped, continuing TCP-only")
@@ -1138,18 +822,12 @@ class DnsttVpnService : VpnService() {
 
     private fun disconnect() {
         shouldRun.set(false)
-        tunnelPromoted.set(false)
-        udpGatewayConfigured = false
-        udpGatewayVerified = false
-        tunStartedAtMs = 0L
-        directTcpipSuccesses.set(0)
         trafficStatsThread?.interrupt()
         trafficStatsThread = null
         emitLog("INFO", "Stopping TUN, SSH and DNSTT components")
         runningThread?.interrupt()
         runningThread = null
         stopTun2Socks()
-        stopUdpGateway()
         pendingConnections.clear()
         synExecutor.shutdownNow()
         tcpConnections.values.forEach { it.close() }
