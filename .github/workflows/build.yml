@@ -98,14 +98,16 @@ jobs:
           set -euo pipefail
           sdkmanager "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           cargo install cargo-ndk --locked
 
       - name: Build Rust TUN-to-SOCKS5 engine (ARMv7 + ARM64)
         run: |
           set -euo pipefail
+          mkdir -p android/app/src/main/jniLibs
           cargo ndk -t armeabi-v7a -t arm64-v8a --platform 29 \
             -o android/app/src/main/jniLibs \
-            build --manifest-path android/app/src/main/rust/etuza-tun2socks/Cargo.toml --release
+            build --manifest-path android/app/src/main/rust/etuza-tun2socks/Cargo.toml --release 2>&1 | tee rust_build_log.txt
           test -s android/app/src/main/jniLibs/armeabi-v7a/libetuza_tun2socks.so
           test -s android/app/src/main/jniLibs/arm64-v8a/libetuza_tun2socks.so
 
@@ -192,6 +194,7 @@ jobs:
         with:
           name: build-logs
           path: |
+            rust_build_log.txt
             analyze_log.txt
             build_log.txt
             apk_contents.txt
