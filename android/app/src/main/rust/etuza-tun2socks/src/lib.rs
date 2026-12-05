@@ -78,7 +78,7 @@ pub extern "system" fn Java_com_dnstt_vpn_RustTunEngine_nativeStop(
 
 #[no_mangle]
 pub extern "system" fn Java_com_dnstt_vpn_RustTunEngine_nativeStats(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _this: JObject,
 ) -> jlongArray {
     let (uploaded, downloaded) = tun2socks::stats();
