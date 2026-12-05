@@ -460,6 +460,7 @@ class DnsttVpnService : VpnService() {
         requestedTarget: String
     ) {
         var channel: ChannelDirectTCPIP? = null
+        var replySent = false
         try {
             if (!session.isConnected) throw java.io.IOException("SSH session is disconnected")
             channel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
@@ -499,12 +500,13 @@ class DnsttVpnService : VpnService() {
             val clientOutput = client.getOutputStream()
             clientOutput.write(reply)
             clientOutput.flush()
+            replySent = true
             if (replyHead[1] != 0x00.toByte()) {
                 throw java.io.IOException("Remote FWD UDP relay returned code ${replyHead[1].toInt() and 0xff}")
             }
 
             client.soTimeout = 0
-            val activeChannel = channel
+            val activeChannel = channel ?: throw java.io.IOException("Remote Hev FWD UDP channel was not created")
             val uplink = Thread({
                 try {
                     client.getInputStream().copyTo(remoteOutput)
@@ -527,7 +529,9 @@ class DnsttVpnService : VpnService() {
         } catch (e: Exception) {
             if (!client.isClosed) {
                 emitLog("WARN", "Hev UDP-over-TCP relay failed for $requestedTarget: ${e.javaClass.simpleName}: ${e.message}")
-                try { client.getOutputStream().write(byteArrayOf(0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0)); client.getOutputStream().flush() } catch (_: Exception) {}
+                if (!replySent) {
+                    try { client.getOutputStream().write(byteArrayOf(0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0)); client.getOutputStream().flush() } catch (_: Exception) {}
+                }
             }
         } finally {
             try { channel?.disconnect() } catch (_: Exception) {}
