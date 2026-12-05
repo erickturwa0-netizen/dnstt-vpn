@@ -432,6 +432,9 @@ class DnsttVpnService : VpnService() {
         try {
             uploadBytes.set(0)
             downloadBytes.set(0)
+            dnsBridgeSuccessLogged.set(false)
+            dnsBridgeFailureLogged.set(false)
+            nonDnsUdpNoticeLogged.set(false)
             emitLog("INFO", "Server: $serverName")
             emitLog("INFO", "DNSTT domain: $tunnelDomain")
             emitLog("INFO", "DNS resolver: $dnsServer:53")
@@ -818,7 +821,7 @@ class DnsttVpnService : VpnService() {
                 java.net.InetSocketAddress(proxyHost, proxyPort)
             )
             val url = java.net.URL("https://cloudflare-dns.com/dns-query")
-            connection = (url.openConnection(proxy) as javax.net.ssl.HttpsURLConnection).apply {
+            val activeConnection = (url.openConnection(proxy) as javax.net.ssl.HttpsURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 10000
                 readTimeout = 10000
@@ -827,9 +830,10 @@ class DnsttVpnService : VpnService() {
                 setRequestProperty("Accept", "application/dns-message")
                 useCaches = false
             }
-            connection.outputStream.use { it.write(query) }
-            if (connection.responseCode != 200) throw java.io.IOException("Cloudflare DoH HTTP \${connection.responseCode}")
-            val response = connection.inputStream.use { it.readBytes() }
+            connection = activeConnection
+            activeConnection.outputStream.use { it.write(query) }
+            if (activeConnection.responseCode != 200) throw java.io.IOException("Cloudflare DoH HTTP " + activeConnection.responseCode)
+            val response = activeConnection.inputStream.use { it.readBytes() }
             if (response.size < 12 || response.size > 4096 || response[0] != query[0] || response[1] != query[1]) {
                 throw java.io.IOException("Cloudflare DoH response validation failed")
             }
