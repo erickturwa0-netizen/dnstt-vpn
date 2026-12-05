@@ -380,9 +380,6 @@ class DnsttVpnService : VpnService() {
         try {
             uploadBytes.set(0)
             downloadBytes.set(0)
-            dnsBridgeSuccessLogged.set(false)
-            dnsBridgeFailureLogged.set(false)
-            nonDnsUdpNoticeLogged.set(false)
             emitLog("INFO", "Server: $serverName")
             emitLog("INFO", "DNSTT domain: $tunnelDomain")
             emitLog("INFO", "DNS resolver: $dnsServer:53")
