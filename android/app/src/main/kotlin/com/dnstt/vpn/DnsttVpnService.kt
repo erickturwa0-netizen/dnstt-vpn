@@ -7,31 +7,20 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
-import android.net.IpPrefix
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.net.InetAddress
-import java.nio.ByteBuffer
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.net.DatagramPacket
-import java.net.DatagramSocket
 import java.net.ServerSocket
 import java.net.Socket
 import com.jcraft.jsch.ChannelDirectTCPIP
 import mobile.Mobile
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.UserInfo
-import com.jcraft.jsch.UIKeyboardInteractive
 import java.util.Properties
 
 class DnsttVpnService : VpnService() {
@@ -44,18 +33,6 @@ class DnsttVpnService : VpnService() {
         const val ACTION_START = "com.dnstt.vpn.START"
         const val ACTION_STOP = "com.dnstt.vpn.STOP"
 
-        const val EXTRA_PROXY_HOST = "proxy_host"
-        const val EXTRA_PROXY_PORT = "proxy_port"
-        const val EXTRA_DNS_SERVER = "dns_server"
-        const val EXTRA_TUNNEL_DOMAIN = "tunnel_domain"
-        const val EXTRA_PUBLIC_KEY = "public_key"
-        const val EXTRA_SSH_MODE = "ssh_mode"
-        const val EXTRA_SOCKS_USERNAME = "socks_username"
-        const val EXTRA_SOCKS_PASSWORD = "socks_password"
-        const val EXTRA_TRANSPORT_TYPE = "transport_type"
-        const val EXTRA_CONGESTION_CONTROL = "congestion_control"
-        const val EXTRA_KEEP_ALIVE_INTERVAL = "keep_alive_interval"
-        const val EXTRA_GSO = "gso"
 
         var isRunning = AtomicBoolean(false)
         var stateCallback: ((String) -> Unit)? = null
@@ -75,13 +52,8 @@ class DnsttVpnService : VpnService() {
     private var sshUsername: String = ""
     private var sshPassword: String = ""
     private var sshAuthMode: String = "password"
-    private var socksUsername: String? = null
-    private var socksPassword: String? = null
-    private var mtu: Int = 1200
+    private var mtu: Int = 1280
     private var transportType: String = "udp"
-    private var congestionControl: String = "dcubic"
-    private var keepAliveInterval: Int = 400
-    private var gso: Boolean = false
     private var sshSession: com.jcraft.jsch.Session? = null
     private var socksServer: ServerSocket? = null
     private var socksAcceptThread: Thread? = null
@@ -113,7 +85,7 @@ class DnsttVpnService : VpnService() {
                 serverName = intent.getStringExtra("server_name") ?: "ETUZA server"
                 sshHost = intent.getStringExtra("ssh_host") ?: ""
                 sshPort = intent.getIntExtra("ssh_port", 22).coerceIn(1, 65535)
-                mtu = intent.getIntExtra("mtu", 1200).coerceIn(576, 1500)
+                mtu = intent.getIntExtra("mtu", 1280).coerceIn(576, 1500)
                 proxyPort = intent.getIntExtra("socks_listen_port", 10880).coerceIn(1024, 65535)
                 transportType = intent.getStringExtra("transport") ?: "udp"
                 createNotificationChannel()
@@ -415,8 +387,8 @@ class DnsttVpnService : VpnService() {
             if (sshHost.isBlank() || sshUsername.isBlank() || sshPassword.isBlank()) {
                 throw IllegalArgumentException("SSH host, username and password are required. Set SSH Host in this profile.")
             }
-            if (transportType != "udp" && transportType != "dnstt") {
-                throw IllegalArgumentException("This integrated engine currently supports DNSTT over UDP only; selected transport=$transportType")
+            if (transportType != "udp") {
+                throw IllegalArgumentException("Only DNSTT over DNS/UDP is supported")
             }
             // Start DNSTT while the device's ordinary network is still active.
             // DNSTT itself uses DNS/UDP; UDPGW is only an optional app-UDP enhancement.
