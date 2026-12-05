@@ -21,6 +21,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   late final _pubkey = TextEditingController(text: widget.edit?.pubkey ?? '');
   late final _user = TextEditingController(text: widget.edit?.sshUser ?? '');
   late final _pass = TextEditingController(text: widget.edit?.sshPass ?? '');
+  late final _sshHost = TextEditingController(text: widget.edit?.sshHost ?? '');
   late final _sshPort = TextEditingController(
     text: (widget.edit?.sshPort ?? 22).toString(),
   );
@@ -50,6 +51,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     _pubkey.dispose();
     _user.dispose();
     _pass.dispose();
+    _sshHost.dispose();
     _sshPort.dispose();
     _dns.dispose();
     super.dispose();
@@ -153,7 +155,9 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   Future<void> _save() async {
     if (!_canSave) return;
     final normalizedDns = DnsValidator.normalize(_dns.text);
-    final sshHost = _domain.text.trim();
+    final sshHost = _sshHost.text.trim().isEmpty
+        ? _domain.text.trim()
+        : _sshHost.text.trim();
 
     final server = Server(
       name: _name.text.trim(),
@@ -322,6 +326,30 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               onPressed: () => setState(() => _obscure = !_obscure),
               child: Text(_obscure ? 'Show' : 'Hide', style: const TextStyle(color: _accent)),
             ),
+          ),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            collapsedIconColor: _muted,
+            iconColor: _accent,
+            title: const Text(
+              'SSH Host (optional)',
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+            ),
+            subtitle: const Text(
+              'Defaults to the DNSTT domain when left blank.',
+              style: TextStyle(color: _muted, fontSize: 12),
+            ),
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: _field(
+                  _sshHost,
+                  'SSH Host',
+                  suggestions: false,
+                  action: TextInputAction.done,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 14),
           const SizedBox(height: 18),
