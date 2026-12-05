@@ -447,7 +447,7 @@ class DnsttVpnService : VpnService() {
                 throw IllegalArgumentException("This integrated engine currently supports DNSTT over UDP only; selected transport=$transportType")
             }
             // Start DNSTT while the device's ordinary network is still active.
-            // Android TUN is established later with the resolver that passes the UDPGW probe.
+            // DNSTT itself uses DNS/UDP; UDPGW is only an optional app-UDP enhancement.
             if (!startDnsttClient()) throw IllegalStateException("DNSTT startup failed")
             stage = "SSH"
             emitLog("INFO", "Opening SSH through DNSTT local TCP forward 127.0.0.1:$dnsttPort (profile SSH target: $sshHost:$sshPort)")
@@ -481,8 +481,6 @@ class DnsttVpnService : VpnService() {
             stage = "UDPGW (optional)"
             udpAssociateNoticeLogged.set(false)
             var udpGatewayPort: Int? = null
-            udpGatewayConfigured = false
-            udpGatewayVerified = false
             try {
                 // Use an already-running VPS UDPGW if present. Never require SSH shell/exec
                 // access and never run a FWD_UDP health test as a tunnel success gate.
