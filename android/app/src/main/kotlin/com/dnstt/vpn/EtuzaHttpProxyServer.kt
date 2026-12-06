@@ -93,6 +93,7 @@ class EtuzaHttpProxyServer(
                 upstream = openViaSocks(host, port)
                 output.write("HTTP/1.1 200 Connection Established\r\nProxy-Agent: ETUZA-TUNNEL-PLUS\r\n\r\n".toByteArray(Charsets.US_ASCII))
                 output.flush()
+                client.soTimeout = 0
                 onLog("INFO", "Share proxy CONNECT accepted: $host:$port from ${source.hostAddress}")
                 relay(client, input, output, upstream)
                 return
@@ -127,6 +128,7 @@ class EtuzaHttpProxyServer(
             }
             upstreamOut.write("Connection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
             upstreamOut.flush()
+            client.soTimeout = 0
             onLog("INFO", "Share proxy HTTP request: $host:$port from ${source.hostAddress}")
             relay(client, input, output, upstream)
         } catch (error: Exception) {
