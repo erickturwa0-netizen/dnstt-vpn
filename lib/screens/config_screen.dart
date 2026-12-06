@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import '../providers/server_provider.dart';
 import '../providers/vpn_provider.dart';
 import '../widgets/server_card.dart';
 import 'add_config_screen.dart';
+import 'config_transfer_screen.dart';
 
 class ConfigScreen extends StatelessWidget {
   const ConfigScreen({super.key});
@@ -42,35 +44,89 @@ class ConfigScreen extends StatelessWidget {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-            child: SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: FilledButton.icon(
-                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AddConfigScreen())),
-                icon: const Icon(Icons.add),
-                label: const Text('ADD CUSTOM CONFIG'),
-                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00C853)),
+            child: Row(children: [
+              Expanded(
+                child: SizedBox(
+                  height: 48,
+                  child: OutlinedButton.icon(
+                    onPressed: () => Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const ImportConfigScreen())),
+                    icon: const Icon(Icons.download),
+                    label: const Text('IMPORT'),
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SizedBox(
+                  height: 48,
+                  child: FilledButton.icon(
+                    onPressed: () => Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const AddConfigScreen())),
+                    icon: const Icon(Icons.add),
+                    label: const Text('ADD CONFIG'),
+                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00C853)),
+                  ),
+                ),
+              ),
+            ]),
           ),
           Expanded(
             child: ListView.builder(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               itemCount: servers.servers.length,
               itemBuilder: (_, i) {
-                final s = servers.servers[i];
+                final server = servers.servers[i];
                 return ServerCard(
-                  server: s,
-                  selected: servers.selected?.name == s.name,
+                  server: server,
+                  selected: servers.selected?.name == server.name,
                   onTap: () {
-                    if (!vpn.isConnected) servers.selectServer(s);
+                    if (!vpn.isConnected) servers.selectServer(server);
                   },
-                  trailing: s.isCustom
-                      ? IconButton(
-                          icon: const Icon(Icons.delete, color: Colors.redAccent),
-                          onPressed: () => servers.deleteCustom(s.id!),
-                        )
-                      : null,
+                  trailing: PopupMenuButton<String>(
+                    icon: const Icon(Icons.more_vert),
+                    onSelected: (action) {
+                      if (action == 'edit') {
+                        Navigator.push(context, MaterialPageRoute(
+                          builder: (_) => AddConfigScreen(edit: server),
+                        ));
+                      } else if (action == 'export') {
+                        Navigator.push(context, MaterialPageRoute(
+                          builder: (_) => ExportConfigScreen(server: server),
+                        ));
+                      } else if (action == 'delete' && server.isCustom && server.id != null) {
+                        servers.deleteCustom(server.id!);
+                      }
+                    },
+                    itemBuilder: (menuContext) => [
+                      PopupMenuItem<String>(
+                        value: 'edit',
+                        enabled: !server.configLocked,
+                        child: Row(children: [
+                          Icon(server.configLocked ? Icons.lock : Icons.edit, size: 18),
+                          const SizedBox(width: 10),
+                          Text(server.configLocked ? 'Edit (Read-only)' : 'Edit'),
+                        ]),
+                      ),
+                      const PopupMenuItem<String>(
+                        value: 'export',
+                        child: Row(children: [
+                          Icon(Icons.ios_share, size: 18),
+                          SizedBox(width: 10),
+                          Text('Export'),
+                        ]),
+                      ),
+                      if (server.isCustom)
+                        const PopupMenuItem<String>(
+                          value: 'delete',
+                          child: Row(children: [
+                            Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
+                            SizedBox(width: 10),
+                            Text('Delete'),
+                          ]),
+                        ),
+                    ],
+                  ),
                 );
               },
             ),
