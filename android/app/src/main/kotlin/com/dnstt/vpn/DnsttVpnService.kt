@@ -71,6 +71,29 @@ class DnsttVpnService : VpnService() {
     private var socksAcceptThread: Thread? = null
 
     private val shouldRun = AtomicBoolean(false)
+    private val expiryHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var expiryRunnable: Runnable? = null
+
+    private fun scheduleConfigExpiry(expiryMillis: Long) {
+        expiryRunnable?.let { expiryHandler.removeCallbacks(it) }
+        expiryRunnable = null
+        if (expiryMillis <= 0L) return
+
+        val delayMillis = expiryMillis - System.currentTimeMillis()
+        if (delayMillis <= 0L) {
+            emitLog("WARN", "CONFIG EXPIRED: refusing to start this profile")
+            disconnect()
+            return
+        }
+
+        val task = Runnable {
+            emitLog("WARN", "CONFIG EXPIRED: stopping VPN service automatically")
+            disconnect()
+        }
+        expiryRunnable = task
+        expiryHandler.postDelayed(task, delayMillis)
+        emitLog("INFO", "Profile expiry timer armed for ${java.util.Date(expiryMillis)}")
+    }
 
     // Wake lock to prevent CPU from sleeping
     private var wakeLock: PowerManager.WakeLock? = null
@@ -101,6 +124,7 @@ class DnsttVpnService : VpnService() {
                 mtu = intent.getIntExtra("mtu", 1280).coerceIn(576, 1500)
                 proxyPort = intent.getIntExtra("socks_listen_port", 10880).coerceIn(1024, 65535)
                 transportType = intent.getStringExtra("transport") ?: "udp"
+                scheduleConfigExpiry(intent.getLongExtra("config_expires_at", 0L))
                 createNotificationChannel()
                 startForeground(NOTIFICATION_ID, createNotification("connecting"))
                 Thread { connect() }.start()
@@ -652,6 +676,8 @@ class DnsttVpnService : VpnService() {
     }
 
     private fun disconnect() {
+        expiryRunnable?.let { expiryHandler.removeCallbacks(it) }
+        expiryRunnable = null
         shouldRun.set(false)
         val wasConnected = isRunning.getAndSet(false)
         trafficStatsThread?.interrupt()
