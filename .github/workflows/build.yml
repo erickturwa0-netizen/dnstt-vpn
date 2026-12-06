@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build Compact ARM64 Release APK
+    name: Build Universal ARMv7 + ARM64 Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
@@ -67,12 +67,12 @@ jobs:
           if [ -f android/app/build.gradle ]; then
             sed -i 's/namespace = .*/namespace = "com.dnstt.vpn"/' android/app/build.gradle || true
             sed -i 's/applicationId = .*/applicationId = "com.dnstt.vpn"/' android/app/build.gradle || true
-            sed -i 's/minSdk = .*/minSdk = 29/' android/app/build.gradle || true
+            sed -i 's/minSdk = .*/minSdk = 24/' android/app/build.gradle || true
             sed -i 's/targetSdk = .*/targetSdk = 34/' android/app/build.gradle || true
             sed -i 's/compileSdk = .*/compileSdk = 35/' android/app/build.gradle || true
             sed -i '/ndk {/,/}/d' android/app/build.gradle || true
             sed -i '/abiFilters/d' android/app/build.gradle || true
-            sed -i '/defaultConfig {/a\        ndk { abiFilters "arm64-v8a" }' android/app/build.gradle
+            sed -i '/defaultConfig {/a\        ndk { abiFilters "armeabi-v7a", "arm64-v8a" }' android/app/build.gradle
             sed -i '/targetCompatibility = JavaVersion.VERSION_17/a\        coreLibraryDesugaringEnabled true' android/app/build.gradle
             sed -i "/implementation \"org.jetbrains.kotlin:kotlin-stdlib:1.9.22\"/a\\    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'" android/app/build.gradle
             sed -i 's/minifyEnabled false/minifyEnabled true/' android/app/build.gradle
@@ -108,7 +108,7 @@ jobs:
       - name: Set up Rust Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android, armv7-linux-androideabi
 
       - name: Set up Android SDK and NDK
         uses: android-actions/setup-android@v3
@@ -123,15 +123,20 @@ jobs:
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           cargo install cargo-ndk --locked
 
-      - name: Build Rust TUN-to-SOCKS5 engine (ARM64)
+      - name: Build Rust TUN-to-SOCKS5 engine (ARMv7 + ARM64)
         run: |
           set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
+          JNI_LIBS="$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
+          mkdir -p "$JNI_LIBS"
           cd "$GITHUB_WORKSPACE/android/app/src/main/rust/etuza-tun2socks"
-          cargo ndk -t arm64-v8a --platform 29 \
-            -o "$GITHUB_WORKSPACE/android/app/src/main/jniLibs" \
+          cargo ndk -t arm64-v8a --platform 24 \
+            -o "$JNI_LIBS" \
             build --release 2>&1 | tee "$GITHUB_WORKSPACE/rust_build_log.txt"
-          test -s "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/libetuza_tun2socks.so"
+          cargo ndk -t armeabi-v7a --platform 24 \
+            -o "$JNI_LIBS" \
+            build --release 2>&1 | tee -a "$GITHUB_WORKSPACE/rust_build_log.txt"
+          test -s "$JNI_LIBS/arm64-v8a/libetuza_tun2socks.so"
+          test -s "$JNI_LIBS/armeabi-v7a/libetuza_tun2socks.so"
 
       - name: Configure Maven Central mirror
         run: |
@@ -186,11 +191,11 @@ jobs:
           echo "ETUZA_KEY_ALIAS=$ETUZA_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ETUZA_KEY_PASSWORD=$ETUZA_KEY_PASSWORD" >> "$GITHUB_ENV"
 
-      - name: Build ARM64-only APK (smaller install package)
+      - name: Build universal ARMv7 + ARM64 APK
         run: |
           set -o pipefail
           for attempt in 1 2 3; do
-            if flutter build apk --release --target-platform android-arm64 2>&1 | tee -a build_log.txt; then
+            if flutter build apk --release --target-platform android-arm,android-arm64 2>&1 | tee -a build_log.txt; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
@@ -206,15 +211,12 @@ jobs:
           test -s "$APK"
           unzip -l "$APK" > apk_contents.txt
           grep -q 'lib/arm64-v8a/' apk_contents.txt
-          if grep -q 'lib/armeabi-v7a/' apk_contents.txt; then
-            echo "Unexpected ARMv7 library in ARM64-only APK"
-            exit 1
-          fi
+          grep -q 'lib/armeabi-v7a/' apk_contents.txt
           SIZE=$(stat -c%s "$APK")
-          MAX=$((12 * 1024 * 1024))
+          MAX=$((30 * 1024 * 1024))
           echo "APK size: $SIZE bytes (maximum: $MAX bytes)"
           if [ "$SIZE" -gt "$MAX" ]; then
-            echo "APK exceeds 12 MB limit"
+            echo "APK exceeds 30 MB limit"
             exit 1
           fi
           ls -lh "$APK"
@@ -235,7 +237,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: etuza-tunnel-plus-arm64-apk
+          name: etuza-tunnel-plus-armv7-arm64-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 30
