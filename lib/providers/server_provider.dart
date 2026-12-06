@@ -18,7 +18,12 @@ class ServerProvider extends ChangeNotifier {
   int _lastUpdatedCount = 0;
   int get lastUpdatedCount => _lastUpdatedCount;
 
-  List<Server> get servers => [..._customServers, ..._remoteServers.where((s) => s.isActive)];
+  List<Server> get servers => [
+        ..._customServers,
+        ..._remoteServers.where((s) =>
+            s.isActive && !_customServers.any((custom) =>
+                custom.id != null && custom.id == s.id)),
+      ];
   List<Server> get customServers => List.unmodifiable(_customServers);
   Server? get selected => _selected;
   bool get loading => _loading;
