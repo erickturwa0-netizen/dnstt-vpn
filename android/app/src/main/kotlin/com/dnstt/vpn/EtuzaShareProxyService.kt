@@ -13,8 +13,6 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.net.Inet4Address
-import java.net.Socket
-import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 
 class EtuzaShareProxyService : Service() {
@@ -119,7 +117,7 @@ class EtuzaShareProxyService : Service() {
             while (serviceRunning.get()) {
                 try {
                     Thread.sleep(2500)
-                    if (!DnsttVpnService.isRunning.get() || !isUpstreamSocksReady()) {
+                    if (!DnsttVpnService.isRunning.get()) {
                         Log.i(TAG, "VPN tunnel/SOCKS5 stopped; closing share proxy")
                         stopSelf()
                         break
@@ -136,14 +134,6 @@ class EtuzaShareProxyService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
 
-    private fun isUpstreamSocksReady(): Boolean {
-        return try {
-            Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", DEFAULT_UPSTREAM_PORT), 1200) }
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
 
     override fun onDestroy() {
         serviceRunning.set(false)
