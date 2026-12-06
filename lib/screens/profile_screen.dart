@@ -215,7 +215,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
             const SizedBox(height: 6),
             const Text(
-              'Note: HTTP proxy carries TCP/HTTPS traffic only. Apps that require direct UDP/QUIC may not work through this proxy. Only private/local network clients are accepted.',
+              'Note: HTTP proxy carries TCP/HTTPS only; UDP/QUIC apps may not work. It has no extra password, so use a trusted, password-protected hotspot or LAN.',
               style: TextStyle(fontSize: 10, color: Colors.white54, height: 1.35),
             ),
           ],
