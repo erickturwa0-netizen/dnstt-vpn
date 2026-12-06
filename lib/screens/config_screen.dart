@@ -83,50 +83,51 @@ class ConfigScreen extends StatelessWidget {
                   onTap: () {
                     if (!vpn.isConnected) servers.selectServer(server);
                   },
-                  trailing: PopupMenuButton<String>(
-                    icon: const Icon(Icons.more_vert),
-                    onSelected: (action) {
-                      if (action == 'edit') {
-                        Navigator.push(context, MaterialPageRoute(
-                          builder: (_) => AddConfigScreen(edit: server),
-                        ));
-                      } else if (action == 'export') {
-                        Navigator.push(context, MaterialPageRoute(
-                          builder: (_) => ExportConfigScreen(server: server),
-                        ));
-                      } else if (action == 'delete' && server.isCustom && server.id != null) {
-                        servers.deleteCustom(server.id!);
-                      }
-                    },
-                    itemBuilder: (menuContext) => [
-                      PopupMenuItem<String>(
-                        value: 'edit',
-                        enabled: !server.configLocked,
-                        child: Row(children: [
-                          Icon(server.configLocked ? Icons.lock : Icons.edit, size: 18),
-                          const SizedBox(width: 10),
-                          Text(server.configLocked ? 'Edit (Read-only)' : 'Edit'),
-                        ]),
-                      ),
-                      const PopupMenuItem<String>(
-                        value: 'export',
-                        child: Row(children: [
-                          Icon(Icons.ios_share, size: 18),
-                          SizedBox(width: 10),
-                          Text('Export'),
-                        ]),
-                      ),
-                      if (server.isCustom)
-                        const PopupMenuItem<String>(
-                          value: 'delete',
-                          child: Row(children: [
-                            Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
-                            SizedBox(width: 10),
-                            Text('Delete'),
-                          ]),
-                        ),
-                    ],
-                  ),
+                  trailing: server.isCustom
+                      ? PopupMenuButton<String>(
+                          icon: const Icon(Icons.more_vert),
+                          onSelected: (action) {
+                            if (action == 'edit') {
+                              Navigator.push(context, MaterialPageRoute(
+                                builder: (_) => AddConfigScreen(edit: server),
+                              ));
+                            } else if (action == 'export') {
+                              Navigator.push(context, MaterialPageRoute(
+                                builder: (_) => ExportConfigScreen(server: server),
+                              ));
+                            } else if (action == 'delete' && server.id != null) {
+                              servers.deleteCustom(server.id!);
+                            }
+                          },
+                          itemBuilder: (menuContext) => [
+                            PopupMenuItem<String>(
+                              value: 'edit',
+                              enabled: !server.configLocked,
+                              child: Row(children: [
+                                Icon(server.configLocked ? Icons.lock : Icons.edit, size: 18),
+                                const SizedBox(width: 10),
+                                Text(server.configLocked ? 'Edit (Read-only)' : 'Edit'),
+                              ]),
+                            ),
+                            const PopupMenuItem<String>(
+                              value: 'export',
+                              child: Row(children: [
+                                Icon(Icons.ios_share, size: 18),
+                                SizedBox(width: 10),
+                                Text('Export'),
+                              ]),
+                            ),
+                            const PopupMenuItem<String>(
+                              value: 'delete',
+                              child: Row(children: [
+                                Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
+                                SizedBox(width: 10),
+                                Text('Delete'),
+                              ]),
+                            ),
+                          ],
+                        )
+                      : null,
                 );
               },
             ),
