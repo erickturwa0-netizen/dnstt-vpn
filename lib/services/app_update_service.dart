@@ -10,10 +10,13 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'notification_service.dart';
 
 class AppUpdateService with WidgetsBindingObserver {
-  AppUpdateService(this.navigatorKey);
+  AppUpdateService(this.navigatorKey) { instance = this; }
 
+  static AppUpdateService? instance;
   final GlobalKey<NavigatorState> navigatorKey;
   static const MethodChannel _native = MethodChannel('com.dnstt.vpn/updater');
+  static const String releasesUrl =
+      'https://github.com/erickturwa0-netizen/dnstt-vpn/releases';
   static const String _releaseApi =
       'https://api.github.com/repos/erickturwa0-netizen/dnstt-vpn/releases/latest';
   bool _checking = false;
@@ -25,13 +28,14 @@ class AppUpdateService with WidgetsBindingObserver {
     unawaited(check(silent: true));
   }
 
-  void dispose() => WidgetsBinding.instance.removeObserver(this);
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (identical(instance, this)) instance = null;
+  }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      unawaited(check(silent: true));
-    }
+    if (state == AppLifecycleState.resumed) unawaited(check(silent: true));
   }
 
   Future<void> check({bool silent = false}) async {
@@ -54,7 +58,7 @@ class AppUpdateService with WidgetsBindingObserver {
       final current = packageInfo.version;
       if (_compare(latest, current) <= 0) {
         if (!silent) _showMessage('ETUZA TUNNEL PLUS is up to date',
-            'You are using version $current.');
+            'You are using version v$current.');
         return;
       }
       final assets = (release['assets'] as List<dynamic>? ?? []);
@@ -68,9 +72,10 @@ class AppUpdateService with WidgetsBindingObserver {
       }
       if (url == null || url.isEmpty) {
         if (!silent) _showMessage('Update found',
-            'Version $latest is published, but its APK is missing.');
+            'Version v$latest is published, but its APK is missing. Open GitHub Releases to check.');
         return;
       }
+      final notes = (release['body'] ?? '').toString().trim();
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getString('last_update_notice') != latest) {
         await NotificationService.showUpdateAvailable(latest);
@@ -78,7 +83,7 @@ class AppUpdateService with WidgetsBindingObserver {
       }
       if (_promptedVersion != latest && !_dialogVisible) {
         _promptedVersion = latest;
-        _showUpdateDialog(latest, url);
+        _showUpdateDialog(latest, url, notes);
       }
     } catch (_) {
       if (!silent) _showMessage('Update check failed',
@@ -88,21 +93,31 @@ class AppUpdateService with WidgetsBindingObserver {
     }
   }
 
-  void _showUpdateDialog(String version, String url) {
+  void _showUpdateDialog(String version, String url, String notes) {
     final context = navigatorKey.currentState?.overlay?.context;
     if (context == null || _dialogVisible) return;
     _dialogVisible = true;
+    final details = notes.isEmpty ? 'Bug fixes and performance improvements.' : notes;
     showDialog<void>(
       context: context,
       barrierDismissible: true,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('UPDATE AVAILABLE'),
-        content: Text('A new version ($version) of ETUZA TUNNEL PLUS is ready. Download it now? The download continues even if you close the app.'),
+        title: const Text('ETUZA TUNNEL PLUS UPDATE'),
+        content: SingleChildScrollView(child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('New version: v$version', style: const TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            const Text('WHAT IS NEW', style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            Text(details),
+            const SizedBox(height: 12),
+            const Text('Download and install this update now?'),
+          ],
+        )),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('LATER'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('LATER')),
           FilledButton(
             onPressed: () async {
               Navigator.pop(dialogContext);
