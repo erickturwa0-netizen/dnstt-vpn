@@ -175,7 +175,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       sshHost: sshHost,
       sshPort: int.parse(_sshPort.text),
       isCustom: true,
-      id: widget.edit?.id,
+      id: widget.edit?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
       configLocked: widget.edit?.configLocked ?? false,
       configHwid: widget.edit?.configHwid,
       configExpiresAt: widget.edit?.configExpiresAt,
