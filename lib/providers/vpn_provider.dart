@@ -127,13 +127,11 @@ class VpnProvider extends ChangeNotifier {
           _stage = '';
           break;
         case 'tunnel_failed':
-          _finishUsageReporting();
           _lastError = 'Tunnel failed. Review the VPN connection logs for the exact cause.';
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
         case 'disconnected':
-          _finishUsageReporting();
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
@@ -195,7 +193,6 @@ class VpnProvider extends ChangeNotifier {
     _status = VpnStatus.disconnecting;
     notifyListeners();
     try { await _vpnService.stop(); } catch (_) {}
-    _finishUsageReporting();
     _statsTimer?.cancel();
     _downloadSpeed = 0;
     _uploadSpeed = 0;
@@ -220,7 +217,6 @@ class VpnProvider extends ChangeNotifier {
   void dispose() {
     _statusSub?.cancel();
     _statsTimer?.cancel();
-    _finishUsageReporting();
     super.dispose();
   }
 }
