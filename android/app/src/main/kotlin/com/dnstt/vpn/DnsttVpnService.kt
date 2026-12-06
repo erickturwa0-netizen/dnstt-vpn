@@ -368,17 +368,30 @@ class DnsttVpnService : VpnService() {
             relayStage = "SOCKS5 bidirectional relay"
             client.soTimeout = 0
             val uplink = Thread({
+                var uploaded = 0L
                 try {
-                    val uploaded = input.copyTo(remoteOutput)
-                    remoteOutput.flush()
-                    // Keep the SSH channel's send side open while waiting for the
-                    // destination's response. Some servers abort the TCP flow if an
-                    // SSH EOF is propagated immediately after a small request body
-                    // (for example, a TLS ClientHello). The whole channel is closed
-                    // only after its receive side finishes below.
-                    emitLog("INFO", "SOCKS uplink sent $uploaded bytes to $requestedTarget; SSH channel remains open for reply")
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (count == 0) continue
+
+                        // JSch's channel OutputStream buffers small writes until
+                        // flush(). Flush EVERY chunk so TLS ClientHello and short
+                        // WhatsApp frames reach the SSH server while the app is still
+                        // waiting for the reply; copyTo() only flushed at EOF.
+                        remoteOutput.write(buffer, 0, count)
+                        remoteOutput.flush()
+                        uploaded += count
+                    }
+                    emitLog("INFO", "SOCKS uplink streamed $uploaded bytes to $requestedTarget in real time")
                 } catch (e: Exception) {
-                    if (!client.isClosed) emitLog("WARN", "SOCKS uplink failed for $requestedTarget: ${e.message}")
+                    if (!client.isClosed) emitLog("WARN", "SOCKS uplink failed for $requestedTarget after $uploaded bytes: ${e.message}")
+                } finally {
+                    // Propagate TCP half-close only after the client has finished
+                    // sending. JSch OutputStream.close() sends SSH channel EOF but
+                    // leaves the reverse receive direction alive.
+                    try { remoteOutput.close() } catch (_: Exception) {}
                 }
             }, "EtuzaSocksUp")
             uplink.isDaemon = true
