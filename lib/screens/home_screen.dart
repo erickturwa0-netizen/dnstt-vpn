@@ -11,8 +11,15 @@ const _cyan = Color(0xFF35E6A0);
 const _muted = Color(0xFFA3ABBF);
 const _line = Color(0xFF1E4532);
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  bool _showFloatingLogs = false;
 
   String _duration(Duration d) {
     final h = d.inHours.toString().padLeft(2, '0');
@@ -46,10 +53,12 @@ class HomeScreen extends StatelessWidget {
 
     return Scaffold(
       backgroundColor: _bg,
-      body: SafeArea(
-        bottom: false,
-        child: CustomScrollView(
-          slivers: [
+      body: Stack(
+        children: [
+          SafeArea(
+            bottom: false,
+            child: CustomScrollView(
+              slivers: [
             SliverToBoxAdapter(
               child: Container(
                 padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
@@ -228,40 +237,6 @@ class HomeScreen extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(height: 20),
-                if (vpn.logs.isNotEmpty) ...[
-                  Container(
-                    padding: const EdgeInsets.all(13),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF101820),
-                      borderRadius: BorderRadius.circular(13),
-                      border: Border.all(color: vpn.lastError != null
-                          ? const Color(0xFF8F3939) : _line),
-                    ),
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Row(children: [
-                        const Icon(Icons.terminal, color: Color(0xFF56D6A5), size: 18),
-                        const SizedBox(width: 8),
-                        const Expanded(child: Text('VPN CONNECTION LOGS',
-                          style: TextStyle(color: Colors.white, fontSize: 11,
-                            fontWeight: FontWeight.w800, letterSpacing: .5))),
-                        Text(vpn.lastError != null ? 'FAILED' : statusText,
-                          style: TextStyle(color: statusColor, fontSize: 10,
-                            fontWeight: FontWeight.bold)),
-                      ]),
-                      const SizedBox(height: 8),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 175),
-                        child: SingleChildScrollView(
-                          reverse: true,
-                          child: SelectableText(vpn.logs.join('\n'),
-                            style: const TextStyle(color: Color(0xFFB8C3D1),
-                              fontSize: 10, height: 1.4, fontFamily: 'monospace')),
-                        ),
-                      ),
-                    ]),
-                  ),
-                  const SizedBox(height: 18),
-                ],
                 Row(children: [
                   Expanded(child: _MetricCard(
                     icon: Icons.south_rounded, label: 'DOWNLOAD',
@@ -315,8 +290,77 @@ class HomeScreen extends StatelessWidget {
                   Text('Server update: ${servers.error}', style: const TextStyle(color: Colors.orangeAccent, fontSize: 11)),
               ]),
             ),
-          ],
-        ),
+              ],
+            ),
+          ),
+          if (_showFloatingLogs)
+            Positioned(
+              left: 14,
+              right: 14,
+              bottom: 76,
+              child: Material(
+                color: const Color(0xFF101820),
+                elevation: 18,
+                borderRadius: BorderRadius.circular(16),
+                clipBehavior: Clip.antiAlias,
+                child: Container(
+                  padding: const EdgeInsets.all(13),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: vpn.lastError != null
+                        ? const Color(0xFF8F3939) : _line),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(children: [
+                        const Icon(Icons.terminal, color: Color(0xFF56D6A5), size: 18),
+                        const SizedBox(width: 8),
+                        const Expanded(child: Text('VPN CONNECTION LOGS',
+                          style: TextStyle(color: Colors.white, fontSize: 11,
+                            fontWeight: FontWeight.w800, letterSpacing: .5))),
+                        Text(vpn.lastError != null ? 'FAILED' : statusText,
+                          style: TextStyle(color: statusColor, fontSize: 10,
+                            fontWeight: FontWeight.bold)),
+                        IconButton(
+                          tooltip: 'Close logs',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => setState(() => _showFloatingLogs = false),
+                          icon: const Icon(Icons.close, color: Colors.white70, size: 19),
+                        ),
+                      ]),
+                      const SizedBox(height: 6),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 210),
+                        child: SingleChildScrollView(
+                          reverse: true,
+                          child: SelectableText(
+                            vpn.logs.isEmpty ? 'No logs available yet.' : vpn.logs.join('\\n'),
+                            style: const TextStyle(color: Color(0xFFB8C3D1),
+                              fontSize: 10, height: 1.4, fontFamily: 'monospace'),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          Positioned(
+            right: 17,
+            bottom: 14,
+            child: FloatingActionButton.small(
+              heroTag: 'home-floating-logs',
+              tooltip: _showFloatingLogs ? 'Close logs' : 'Open logs',
+              backgroundColor: _showFloatingLogs ? const Color(0xFF244637) : _panelHigh,
+              foregroundColor: _cyan,
+              elevation: 8,
+              onPressed: () => setState(() => _showFloatingLogs = !_showFloatingLogs),
+              child: Icon(_showFloatingLogs ? Icons.close : Icons.terminal, size: 21),
+            ),
+          ),
+        ],
       ),
     );
   }
