@@ -356,7 +356,7 @@ class DnsttVpnService : VpnService() {
             // Attach both JSch streams BEFORE channel.connect(). This ensures the
             // channel reader has a live receive pipe as soon as the server confirms
             // the direct-tcpip channel.
-            val activeChannel = channel
+            val activeChannel = channel ?: throw java.io.IOException("SSH direct-tcpip channel was not created")
             val remoteInput = activeChannel.inputStream
             val remoteOutput = activeChannel.outputStream
             activeChannel.connect(45000)
