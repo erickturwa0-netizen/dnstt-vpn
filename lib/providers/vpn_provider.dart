@@ -211,6 +211,7 @@ class VpnProvider extends ChangeNotifier {
         sshPort: server.sshPort,
         transport: 'udp',
         sshAuthMode: server.sshAuthMode,
+        expiresAt: server.configExpiresAt,
       );
     } catch (e) {
       _lastError = 'Connection failed: $e';
