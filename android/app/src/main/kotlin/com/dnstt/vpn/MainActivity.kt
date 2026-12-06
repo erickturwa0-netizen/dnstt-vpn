@@ -90,6 +90,13 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getHardwareId" -> {
+                        val androidId = android.provider.Settings.Secure.getString(
+                            contentResolver,
+                            android.provider.Settings.Secure.ANDROID_ID
+                        )
+                        result.success(androidId ?: "")
+                    }
                     "prepare" -> {
                         val intent = VpnService.prepare(this)
                         if (intent != null) {
