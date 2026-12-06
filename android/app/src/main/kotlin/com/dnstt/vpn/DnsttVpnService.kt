@@ -352,7 +352,14 @@ class DnsttVpnService : VpnService() {
             channel.setPort(port)
             channel.setOrgIPAddress(client.inetAddress.hostAddress ?: "127.0.0.1")
             channel.setOrgPort(client.port)
-            channel.connect(45000)
+
+            // Attach both JSch streams BEFORE channel.connect(). This ensures the
+            // channel reader has a live receive pipe as soon as the server confirms
+            // the direct-tcpip channel.
+            val activeChannel = channel
+            val remoteInput = activeChannel.inputStream
+            val remoteOutput = activeChannel.outputStream
+            activeChannel.connect(45000)
 
             emitLog("INFO", "SSH direct-tcpip channel opened to $requestedTarget")
             output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
@@ -360,21 +367,18 @@ class DnsttVpnService : VpnService() {
 
             relayStage = "SOCKS5 bidirectional relay"
             client.soTimeout = 0
-            val activeChannel = channel ?: throw java.io.IOException("SSH direct-tcpip channel was not created")
-            val remoteInput = activeChannel.inputStream
-            val remoteOutput = activeChannel.outputStream
             val uplink = Thread({
                 try {
                     val uploaded = input.copyTo(remoteOutput)
                     remoteOutput.flush()
-                    emitLog("INFO", "SOCKS uplink sent $uploaded bytes to $requestedTarget; keeping SSH receive side open")
+                    // Keep the SSH channel's send side open while waiting for the
+                    // destination's response. Some servers abort the TCP flow if an
+                    // SSH EOF is propagated immediately after a small request body
+                    // (for example, a TLS ClientHello). The whole channel is closed
+                    // only after its receive side finishes below.
+                    emitLog("INFO", "SOCKS uplink sent $uploaded bytes to $requestedTarget; SSH channel remains open for reply")
                 } catch (e: Exception) {
                     if (!client.isClosed) emitLog("WARN", "SOCKS uplink failed for $requestedTarget: ${e.message}")
-                } finally {
-                    // Send SSH channel EOF only for the upload direction.
-                    // Do NOT disconnect the entire channel here: the peer may
-                    // still have response bytes to send (HTTP/HTTPS/WhatsApp).
-                    try { remoteOutput.close() } catch (_: Exception) {}
                 }
             }, "EtuzaSocksUp")
             uplink.isDaemon = true
