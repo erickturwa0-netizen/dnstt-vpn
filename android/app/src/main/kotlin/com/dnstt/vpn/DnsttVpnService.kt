@@ -45,7 +45,9 @@ class DnsttVpnService : VpnService() {
 
         var isRunning = AtomicBoolean(false)
         var stateCallback: ((String) -> Unit)? = null
-        private val usageExecutor = Executors.newSingleThreadExecutor()
+        private val usageExecutor = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "EtuzaUsageReporter").apply { isDaemon = true }
+        }
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
