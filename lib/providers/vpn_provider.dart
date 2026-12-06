@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../models/server.dart';
 import '../services/notification_service.dart';
 import '../services/vpn_service.dart';
+import '../services/usage_reporting_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 enum VpnStatus { disconnected, connecting, degraded, connected, disconnecting }
@@ -20,6 +21,10 @@ class VpnProvider extends ChangeNotifier {
   int _ping = 0;
   Duration _connectionTime = Duration.zero;
   Timer? _statsTimer;
+  Timer? _usageReportTimer;
+  int _pendingUsageBytes = 0;
+  bool _usageReportingActive = false;
+  String? _usageServerProfileId;
   DateTime? _connectedAt;
   String? _lastError;
   String _stage = '';
@@ -64,11 +69,49 @@ class VpnProvider extends ChangeNotifier {
     _downloadSpeed = down * 8 / 1000000;
     _totalUploadBytes += up;
     _totalDownloadBytes += down;
+    _pendingUsageBytes += up + down;
     SharedPreferences.getInstance().then((prefs) {
       prefs.setInt('vpn_total_upload_bytes', _totalUploadBytes);
       prefs.setInt('vpn_total_download_bytes', _totalDownloadBytes);
     });
     notifyListeners();
+  }
+
+  void _beginUsageReporting() {
+    if (_usageReportingActive) return;
+    _usageReportingActive = true;
+    _pendingUsageBytes = 0;
+    _usageServerProfileId = _connectedServer?.id;
+    unawaited(UsageReportingService.report(
+      event: 'connected',
+      serverProfileId: _usageServerProfileId,
+    ));
+    _usageReportTimer?.cancel();
+    _usageReportTimer = Timer.periodic(const Duration(seconds: 60), (_) {
+      if (!_usageReportingActive || _status != VpnStatus.connected) return;
+      final bytes = _pendingUsageBytes;
+      _pendingUsageBytes = 0;
+      unawaited(UsageReportingService.report(
+        event: 'heartbeat',
+        serverProfileId: _usageServerProfileId,
+        transferredBytes: bytes,
+      ));
+    });
+  }
+
+  void _finishUsageReporting() {
+    if (!_usageReportingActive) return;
+    _usageReportingActive = false;
+    _usageReportTimer?.cancel();
+    _usageReportTimer = null;
+    final bytes = _pendingUsageBytes;
+    _pendingUsageBytes = 0;
+    unawaited(UsageReportingService.report(
+      event: 'disconnected',
+      serverProfileId: _usageServerProfileId,
+      transferredBytes: bytes,
+    ));
+    _usageServerProfileId = null;
   }
 
   void _markTunnelConnected() {
@@ -114,24 +157,29 @@ class VpnProvider extends ChangeNotifier {
         case 'tunnel_started':
           // The outer DNSTT transport remains DNS over UDP.
           _markTunnelConnected();
+          _beginUsageReporting();
           break;
         case 'ssh_failed':
+          _finishUsageReporting();
           _lastError = 'SSH connection through DNSTT failed. Check the DNSTT-to-SSH route and server access; see Logs for the exact cause.';
           _status = VpnStatus.disconnected;
           _stage = '';
           NotificationService.showError('SSH Failed');
           break;
         case 'dnstt_failed':
+          _finishUsageReporting();
           _lastError = 'DNSTT failed to start. Verify the domain, public key, resolver and DNSTT logs.';
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
         case 'tunnel_failed':
+          _finishUsageReporting();
           _lastError = 'Tunnel failed. Review the VPN connection logs for the exact cause.';
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
         case 'disconnected':
+          _finishUsageReporting();
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
@@ -193,6 +241,7 @@ class VpnProvider extends ChangeNotifier {
     _status = VpnStatus.disconnecting;
     notifyListeners();
     try { await _vpnService.stop(); } catch (_) {}
+    _finishUsageReporting();
     _statsTimer?.cancel();
     _downloadSpeed = 0;
     _uploadSpeed = 0;
@@ -217,6 +266,8 @@ class VpnProvider extends ChangeNotifier {
   void dispose() {
     _statusSub?.cancel();
     _statsTimer?.cancel();
+    _finishUsageReporting();
+    _usageReportTimer?.cancel();
     super.dispose();
   }
 }
