@@ -201,11 +201,118 @@ class ServerProvider extends ChangeNotifier {
 
   Future<void> updateCustom(Server server) async {
     final idx = _customServers.indexWhere((s) => s.id == server.id);
-    if (idx < 0) return;
-    _customServers = List.from(_customServers)..[idx] = server.copyWith(isCustom: true);
-    if (_selected?.id == server.id) _selected = _customServers[idx];
+    if (idx >= 0 && _customServers[idx].configLocked) {
+      throw StateError('This imported configuration is read-only.');
+    }
+    final updated = server.copyWith(isCustom: true);
+    if (idx < 0) {
+      // Editing a server-list entry creates a local custom copy instead of
+      // mutating the remote server feed.
+      _customServers = [..._customServers, updated];
+    } else {
+      _customServers = List.from(_customServers)..[idx] = updated;
+    }
+    if (_selected?.id == server.id) _selected = updated;
     await _saveCustom();
     notifyListeners();
+  }
+
+  Future<Server> importVpnConfig(
+    String link, {
+    String? password,
+    required String currentHwid,
+  }) async {
+    final payload = await ConfigCrypto.decryptPayload(link, password: password);
+    if (payload['format'] != 'etuza-vpn-config' || payload['schema'] != 1) {
+      throw const FormatException('Unsupported ETUZA VPN config format.');
+    }
+
+    final profileValue = payload['profile'];
+    final policyValue = payload['policy'];
+    if (profileValue is! Map || policyValue is! Map) {
+      throw const FormatException('The VPN config is incomplete.');
+    }
+    final profile = Map<String, dynamic>.from(profileValue);
+    final policy = Map<String, dynamic>.from(policyValue);
+
+    final hwidEnabled = policy['hwidEnabled'] == true;
+    final expectedHwid = (policy['hwid'] as String? ?? '').trim();
+    if (hwidEnabled) {
+      if (expectedHwid.isEmpty || currentHwid.trim().isEmpty ||
+          expectedHwid != currentHwid.trim()) {
+        throw const FormatException(
+          'HWID LOCK: this config is registered to another device.',
+        );
+      }
+    }
+
+    DateTime? expiresAt;
+    if (policy['expiryEnabled'] == true) {
+      final rawExpiry = policy['expiresAt'] as String? ?? '';
+      expiresAt = DateTime.tryParse(rawExpiry);
+      if (expiresAt == null) {
+        throw const FormatException('The config expiry date is invalid.');
+      }
+      if (!DateTime.now().isBefore(expiresAt)) {
+        throw const FormatException('This VPN config has expired.');
+      }
+    }
+
+    final name = (profile['name'] as String? ?? '').trim();
+    final domain = (profile['domain'] as String? ?? '').trim();
+    final pubkey = (profile['pubkey'] as String? ?? '').trim();
+    final sshUser = (profile['ssh_user'] as String? ??
+            profile['sshUser'] as String? ?? '').trim();
+    final sshPass = profile['ssh_pass'] as String? ??
+        profile['sshPass'] as String? ?? '';
+    final sshHost = (profile['ssh_host'] as String? ??
+            profile['sshHost'] as String? ?? '').trim();
+    final sshPort = (profile['ssh_port'] as num?)?.toInt() ??
+        (profile['sshPort'] as num?)?.toInt() ?? 22;
+    var nameserver = (profile['nameserver'] as String? ?? '').trim();
+    if (nameserver.isNotEmpty && !nameserver.contains(':')) {
+      nameserver = '$nameserver:53';
+    }
+
+    if (name.isEmpty || domain.isEmpty || pubkey.isEmpty ||
+        sshUser.isEmpty || sshPass.isEmpty || sshHost.isEmpty ||
+        sshPort < 1 || sshPort > 65535 ||
+        DnsValidator.validate(nameserver) != null) {
+      throw const FormatException('The imported DNSTT/SSH profile is invalid.');
+    }
+
+    final server = Server(
+      name: name,
+      type: 'dnstt',
+      domain: domain,
+      pubkey: pubkey,
+      nameserver: nameserver,
+      transport: 'udp',
+      dnsQuerySize: (profile['dnsQuerySize'] as num?)?.toInt() ?? 100,
+      authoritativeMode: profile['authoritativeMode'] as bool? ?? true,
+      autoTune: profile['autoTune'] as bool? ?? true,
+      country: profile['country'] as String? ?? 'XX',
+      sshUser: sshUser,
+      sshPass: sshPass,
+      sshAuthMode: (profile['ssh_auth_mode'] as String? ??
+          profile['sshAuthMode'] as String? ?? 'password').toLowerCase(),
+      sshHost: sshHost,
+      sshPort: sshPort,
+      isCustom: true,
+      id: 'import_${DateTime.now().microsecondsSinceEpoch}',
+      configLocked: policy['lockConfig'] == true,
+      configHwid: hwidEnabled ? expectedHwid : null,
+      configExpiresAt: expiresAt,
+      configNote: policy['noteEnabled'] == true
+          ? (policy['note'] as String? ?? '').trim()
+          : null,
+    );
+
+    _customServers = [..._customServers, server];
+    _selected = server;
+    await _saveCustom();
+    notifyListeners();
+    return server;
   }
 
   Future<void> deleteCustom(String id) async {
@@ -222,45 +329,5 @@ class ServerProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  String exportEncryptedJson() {
-    return ConfigCrypto.encrypt(jsonEncode(servers.map((s) => s.toJson()).toList()));
-  }
 
-  Future<int> importFromContent(String content) async {
-    String plain = content.trim();
-    if (ConfigCrypto.looksEncrypted(plain)) {
-      plain = ConfigCrypto.decrypt(plain);
-    }
-    final decoded = jsonDecode(plain);
-    if (decoded is! List) throw FormatException('Invalid Config File');
-    final added = <Server>[];
-    for (final item in decoded) {
-      if (item is! Map<String, dynamic>) continue;
-      final name = item['name'] as String? ?? '';
-      final domain = item['domain'] as String? ?? '';
-      final pubkey = item['pubkey'] as String? ?? '';
-      final sshUser = item['ssh_user'] as String? ?? item['sshUser'] as String? ?? '';
-      final sshPass = item['ssh_pass'] as String? ?? item['sshPass'] as String? ?? '';
-      final sshAuthMode = (item['ssh_auth_mode'] as String? ?? item['sshAuthMode'] as String? ?? 'password').toLowerCase();
-      final sshHost = item['ssh_host'] as String? ?? item['sshHost'] as String? ?? '';
-      final sshPort = (item['ssh_port'] as num?)?.toInt() ?? (item['sshPort'] as num?)?.toInt() ?? 22;
-      var ns = item['nameserver'] as String? ?? '';
-      if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshUser.isEmpty || sshPass.isEmpty || sshHost.isEmpty) continue;
-      if (ns.isNotEmpty && !ns.contains(':')) ns = '${ns}:53';
-      if (DnsValidator.validate(ns) != null) continue;
-      added.add(Server(
-        name: name, domain: domain, pubkey: pubkey, nameserver: ns,
-        transport: item['transport'] as String? ?? 'udp',
-        country: item['country'] as String? ?? 'XX',
-        sshUser: sshUser, sshPass: sshPass, sshAuthMode: sshAuthMode,
-        sshHost: sshHost, sshPort: sshPort, isCustom: true,
-        id: '${DateTime.now().millisecondsSinceEpoch}_${added.length}',
-      ));
-    }
-    if (added.isEmpty) throw FormatException('Invalid Config File');
-    _customServers = [..._customServers, ...added];
-    await _saveCustom();
-    notifyListeners();
-    return added.length;
-  }
 }
