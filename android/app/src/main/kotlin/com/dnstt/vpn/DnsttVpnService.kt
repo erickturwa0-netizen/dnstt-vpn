@@ -6,12 +6,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -149,40 +151,84 @@ class DnsttVpnService : VpnService() {
         return key.lowercase()
     }
 
+    private fun getDnsttResolverCandidates(): List<String> {
+        val resolvers = linkedSetOf<String>()
+
+        // Keep the resolver explicitly selected in the server profile as first choice.
+        if (dnsServer.isNotBlank()) resolvers.add(dnsServer.trim())
+
+        // Mobile carriers and Wi-Fi networks may allow their own DNS servers while
+        // blocking public resolvers such as 8.8.8.8. Discover the active network DNS.
+        try {
+            val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val activeNetwork = connectivity.activeNetwork
+            val networkDns = activeNetwork
+                ?.let { connectivity.getLinkProperties(it)?.dnsServers }
+                .orEmpty()
+                .filterIsInstance<Inet4Address>()
+                .mapNotNull { it.hostAddress?.substringBefore('%') }
+                .filter { it.isNotBlank() && it != "0.0.0.0" && it != "127.0.0.1" }
+
+            networkDns.take(2).forEach { resolvers.add(it) }
+            if (networkDns.isNotEmpty()) {
+                emitLog("INFO", "Android active-network IPv4 DNS: ${networkDns.joinToString(", ")}")
+            } else {
+                emitLog("WARN", "Android active network did not expose an IPv4 DNS resolver")
+            }
+        } catch (e: Exception) {
+            emitLog("WARN", "Could not read Android active-network DNS: ${e.message}")
+        }
+
+        // Public and project-configured fallback resolvers; only reached if prior
+        // resolvers fail. The profile's configured resolver remains unchanged.
+        listOf("1.1.1.1", "169.255.187.58").forEach { resolvers.add(it) }
+        return resolvers.toList()
+    }
+
     private fun startDnsttClient(): Boolean {
         if (tunnelDomain.isBlank() || publicKey.isBlank()) {
             emitLog("ERROR", "DNSTT domain/public key is missing")
             return false
         }
-        // The bundled Go Mobile DNSTT client is UDP-only: Start() creates
-        // a net.ListenUDP("udp4") socket. Retry the profile's resolver only.
+
+        // The bundled Go Mobile DNSTT client is UDP-only (udp4).
+        // Try the profile resolver, the active network's DNS, then known fallbacks.
         val normalizedPublicKey = normalizeDnsttPublicKey(publicKey)
-        val resolver = dnsServer
+        val resolvers = getDnsttResolverCandidates()
         var lastError: Exception? = null
-        for (attempt in 1..3) {
+
+        for ((index, resolver) in resolvers.withIndex()) {
             try {
                 stopDnsttClient()
                 if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
                 if (isPortInUse(dnsttPort)) throw IllegalStateException("DNSTT local port $dnsttPort is occupied")
-                emitLog("INFO", "Starting DNSTT over DNS/UDP: resolver=$resolver:53 attempt=$attempt/3 domain=$tunnelDomain local=127.0.0.1:$dnsttPort")
+
+                emitLog(
+                    "INFO",
+                    "Starting DNSTT over DNS/UDP: resolver=$resolver:53 resolverAttempt=${index + 1}/${resolvers.size} domain=$tunnelDomain local=127.0.0.1:$dnsttPort"
+                )
                 dnsttClient = Mobile.newClient("$resolver:53", tunnelDomain, normalizedPublicKey, "127.0.0.1:$dnsttPort")
                 dnsttClient?.start()
                 if (dnsttClient?.isRunning != true) throw IllegalStateException("DNSTT UDP client did not enter running state")
                 if (!verifyTcpListener(dnsttPort, "DNSTT local stream")) throw IllegalStateException("DNSTT local TCP stream listener did not open")
+
                 emitLog("INFO", "DNSTT UDP/4 client and local stream listener are ready via $resolver:53")
                 emitState("dnstt_started")
                 return true
             } catch (e: Exception) {
                 lastError = e
-                emitLog("WARN", "DNSTT DNS/UDP resolver $resolver:53 attempt $attempt/3 failed: " + e.message)
+                emitLog("WARN", "DNSTT DNS/UDP resolver $resolver:53 failed: ${e.message}")
                 stopDnsttClient()
-                if (attempt < 3) {
-                    try { Thread.sleep(attempt * 700L) }
-                    catch (_: InterruptedException) { return false }
+                if (index < resolvers.lastIndex) {
+                    emitLog("INFO", "DNSTT switching to next DNS resolver")
                 }
             }
         }
-        emitLog("ERROR", "DNSTT DNS/UDP startup failed after 3 attempts on $resolver:53: " + (lastError?.message ?: "unknown error"))
+
+        emitLog(
+            "ERROR",
+            "DNSTT DNS/UDP startup failed on all resolvers [${resolvers.joinToString(", ")}]: ${lastError?.message ?: "unknown error"}"
+        )
         return false
     }
 
