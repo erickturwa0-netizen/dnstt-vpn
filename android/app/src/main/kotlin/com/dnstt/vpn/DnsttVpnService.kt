@@ -365,24 +365,32 @@ class DnsttVpnService : VpnService() {
             val remoteOutput = activeChannel.outputStream
             val uplink = Thread({
                 try {
-                    input.copyTo(remoteOutput)
+                    val uploaded = input.copyTo(remoteOutput)
                     remoteOutput.flush()
+                    emitLog("INFO", "SOCKS uplink sent $uploaded bytes to $requestedTarget; keeping SSH receive side open")
                 } catch (e: Exception) {
-                    if (!client.isClosed) emitLog("WARN", "SOCKS uplink ended for $requestedTarget: ${e.message}")
+                    if (!client.isClosed) emitLog("WARN", "SOCKS uplink failed for $requestedTarget: ${e.message}")
                 } finally {
-                    try { activeChannel.disconnect() } catch (_: Exception) {}
+                    // Send SSH channel EOF only for the upload direction.
+                    // Do NOT disconnect the entire channel here: the peer may
+                    // still have response bytes to send (HTTP/HTTPS/WhatsApp).
+                    try { remoteOutput.close() } catch (_: Exception) {}
                 }
             }, "EtuzaSocksUp")
             uplink.isDaemon = true
             uplink.start()
 
             try {
-                remoteInput.copyTo(output)
+                val downloaded = remoteInput.copyTo(output)
                 output.flush()
+                emitLog("INFO", "SOCKS downlink received $downloaded bytes from $requestedTarget")
             } catch (e: Exception) {
-                if (!client.isClosed) emitLog("WARN", "SOCKS downlink ended for $requestedTarget: ${e.message}")
+                if (!client.isClosed) emitLog("WARN", "SOCKS downlink failed for $requestedTarget: ${e.message}")
+            } finally {
+                // The receive side has ended (or the local client has gone).
+                try { activeChannel.disconnect() } catch (_: Exception) {}
+                try { client.close() } catch (_: Exception) {}
             }
-            try { activeChannel.disconnect() } catch (_: Exception) {}
             try { uplink.join(1000) } catch (_: InterruptedException) {}
         } catch (e: Exception) {
             if (e !is java.io.EOFException && !client.isClosed) {
