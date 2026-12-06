@@ -57,7 +57,10 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     super.dispose();
   }
 
+  bool get _readOnly => widget.edit?.configLocked ?? false;
+
   bool get _canSave =>
+      !_readOnly &&
       _name.text.trim().isNotEmpty &&
       _domain.text.trim().isNotEmpty &&
       _pubkey.text.trim().isNotEmpty &&
@@ -114,6 +117,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     List<TextInputFormatter>? formatters,
   }) {
     return TextField(
+      enabled: !_readOnly,
       controller: controller,
       keyboardType: keyboardType,
       textInputAction: action,
@@ -172,6 +176,10 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       sshPort: int.parse(_sshPort.text),
       isCustom: true,
       id: widget.edit?.id,
+      configLocked: widget.edit?.configLocked ?? false,
+      configHwid: widget.edit?.configHwid,
+      configExpiresAt: widget.edit?.configExpiresAt,
+      configNote: widget.edit?.configNote,
     );
 
     final provider = context.read<ServerProvider>();
@@ -206,6 +214,29 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         children: [
+          if (_readOnly)
+            Container(
+              margin: const EdgeInsets.only(bottom: 16),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFF3A2D12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.orangeAccent),
+              ),
+              child: const Row(children: [
+                Icon(Icons.lock, color: Colors.orangeAccent),
+                SizedBox(width: 10),
+                Expanded(child: Text('This imported Configure is locked and read-only.',
+                  style: TextStyle(color: Colors.white))),
+              ]),
+            ),
+          if (widget.edit?.configNote?.isNotEmpty == true)
+            Container(
+              margin: const EdgeInsets.only(bottom: 16),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: _panel, borderRadius: BorderRadius.circular(8)),
+              child: Text('NOTE: ${widget.edit!.configNote}', style: const TextStyle(color: Colors.white70)),
+            ),
           _field(_name, 'Profile Name'),
           const SizedBox(height: 18),
           _field(
@@ -223,7 +254,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             suffixIcon: IconButton(
               tooltip: 'Paste public key',
               icon: const Icon(Icons.content_paste, color: _accent),
-              onPressed: () async {
+              onPressed: _readOnly ? null : () async {
                 final data = await Clipboard.getData(Clipboard.kTextPlain);
                 if (data?.text != null) {
                   _pubkey.text = data!.text!.trim();
@@ -259,7 +290,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             suggestions: false,
             errorText: _dnsError,
             suffixIcon: TextButton(
-              onPressed: () {
+              onPressed: _readOnly ? null : () {
                 _dns.text = '8.8.8.8:53';
                 setState(() => _dnsError = null);
               },
@@ -284,7 +315,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               ChoiceChip(
                 label: const Text('Password'),
                 selected: _sshAuthMode == 'password',
-                onSelected: (_) => setState(() => _sshAuthMode = 'password'),
+                onSelected: _readOnly ? null : (_) => setState(() => _sshAuthMode = 'password'),
                 showCheckmark: false,
                 selectedColor: _accent,
                 labelStyle: TextStyle(
@@ -295,7 +326,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               ChoiceChip(
                 label: const Text('Keyboard Interactive'),
                 selected: _sshAuthMode == 'keyboard-interactive',
-                onSelected: (_) => setState(() => _sshAuthMode = 'keyboard-interactive'),
+                onSelected: _readOnly ? null : (_) => setState(() => _sshAuthMode = 'keyboard-interactive'),
                 showCheckmark: false,
                 selectedColor: _accent,
                 backgroundColor: _panel,
