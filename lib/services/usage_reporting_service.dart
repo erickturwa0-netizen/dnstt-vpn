@@ -8,7 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class UsageReportingService {
   static const String endpoint =
       'https://etuza.floot.app/_api/usage-event';
-  static const int _maxEventBytes = 268435456;
+  static const int _maxEventBytes = 1073741824;
   static const String _deviceIdKey = 'etuza_usage_device_id';
 
   static Future<String> _getDeviceId() async {
