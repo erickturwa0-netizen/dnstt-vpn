@@ -79,6 +79,16 @@ jobs:
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "flutter.sdk=$FLUTTER_ROOT" >> android/local.properties
 
+      - name: Install ETUZA launcher logo
+        run: |
+          set -e
+          test -s assets/etuza_tunnel_plus_logo.png
+          for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            mkdir -p "android/app/src/main/res/mipmap-$density"
+            cp assets/etuza_tunnel_plus_logo.png "android/app/src/main/res/mipmap-$density/ic_launcher.png"
+            cp assets/etuza_tunnel_plus_logo.png "android/app/src/main/res/mipmap-$density/ic_launcher_round.png"
+          done
+
       - name: Fetch pinned upstream Go DNSTT Android library
         run: |
           set -e
