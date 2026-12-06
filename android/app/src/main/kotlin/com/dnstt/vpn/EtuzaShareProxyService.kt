@@ -77,7 +77,13 @@ class EtuzaShareProxyService : Service() {
                 val interfaces = NetworkInterface.getNetworkInterfaces()
                 while (interfaces.hasMoreElements()) {
                     val networkInterface = interfaces.nextElement()
-                    if (!networkInterface.isUp || networkInterface.isLoopback) continue
+                    val interfaceName = networkInterface.name.lowercase()
+                    val isTetherOrLan = interfaceName.contains("wlan") ||
+                        interfaceName.contains("swlan") || interfaceName.contains("ap") ||
+                        interfaceName.contains("rndis") || interfaceName.contains("usb") ||
+                        interfaceName.contains("tether") || interfaceName.startsWith("br") ||
+                        interfaceName.startsWith("eth")
+                    if (!networkInterface.isUp || networkInterface.isLoopback || !isTetherOrLan) continue
                     val addresses = networkInterface.inetAddresses
                     while (addresses.hasMoreElements()) {
                         val address = addresses.nextElement()
