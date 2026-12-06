@@ -12,6 +12,7 @@ class MainActivity : FlutterActivity() {
     private val METHOD_CHANNEL = "com.dnstt.vpn/engine"
     private val EVENT_CHANNEL = "vpn_status"
     private val UPDATE_CHANNEL = "com.dnstt.vpn/updater"
+    private val SHARE_CHANNEL = "com.dnstt.vpn/share"
     private val VPN_REQUEST_CODE = 1001
 
     private var pendingResult: MethodChannel.Result? = null
@@ -46,6 +47,29 @@ class MainActivity : FlutterActivity() {
                                 result.error("DOWNLOAD_FAILED", e.message, null)
                             }
                         }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SHARE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getProxySharingInfo" -> result.success(EtuzaShareProxyService.info())
+                    "startProxySharing" -> {
+                        val port = call.argument<Int>("port") ?: 8080
+                        if (!DnsttVpnService.isRunning.get()) {
+                            result.error("VPN_NOT_CONNECTED", "Connect ETUZA VPN before enabling proxy sharing.", null)
+                        } else if (EtuzaShareProxyService.startProxy(this, port)) {
+                            result.success(EtuzaShareProxyService.info())
+                        } else {
+                            result.error("PROXY_START_FAILED", "Could not start the sharing proxy on port $port.", null)
+                        }
+                    }
+                    "stopProxySharing" -> {
+                        EtuzaShareProxyService.stopProxy(this)
+                        result.success(EtuzaShareProxyService.info())
                     }
                     else -> result.notImplemented()
                 }
