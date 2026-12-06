@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'providers/vpn_provider.dart';
 import 'providers/server_provider.dart';
@@ -43,7 +44,39 @@ class _DnsttVpnAppState extends State<DnsttVpnApp> {
   void initState() {
     super.initState();
     _updates = AppUpdateService(_navigatorKey);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _updates.start());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _updates.start();
+      Future<void>.delayed(const Duration(milliseconds: 900), () {
+        if (mounted) _showCommunityDialog();
+      });
+    });
+  }
+
+  void _showCommunityDialog() {
+    final context = _navigatorKey.currentState?.overlay?.context;
+    if (context == null) return;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('JOIN ETUZA COMMUNITY'),
+        content: const Text('Join our official community to receive updates, server news and support.'),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await launchUrl(Uri.parse('https://t.me/udp_vpns'), mode: LaunchMode.externalApplication);
+            },
+            child: const Text('TELEGRAM JOIN'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              await launchUrl(Uri.parse('https://whatsapp.com/channel/0029Vb9bk9I1XquXh1ddas3Y'), mode: LaunchMode.externalApplication);
+            },
+            child: const Text('WHATSAPP JOIN'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
