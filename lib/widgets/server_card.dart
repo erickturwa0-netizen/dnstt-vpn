@@ -38,8 +38,19 @@ class ServerCard extends StatelessWidget {
           ),
         ),
         title: Text(server.name, style: TextStyle(fontWeight: selected ? FontWeight.w700 : FontWeight.w500)),
-        subtitle: Text('${server.domain} • ${server.nameserver}',
-            style: const TextStyle(fontSize: 12, color: Colors.white54)),
+        subtitle: Text(
+          [
+            '${server.domain} • ${server.nameserver}',
+            if (server.configNote?.isNotEmpty == true) 'NOTE: ${server.configNote}',
+            if (server.configExpiresAt != null)
+              'Expires: ${server.configExpiresAt!.toLocal().toString().substring(0, 16)}',
+            if (server.configHwid != null) 'HWID locked',
+            if (server.configLocked) 'Read-only',
+          ].join(' • '),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 12, color: Colors.white54),
+        ),
         trailing: trailing ??
             (selected ? const Icon(Icons.check_circle, color: Color(0xFF00C853)) : null),
       ),

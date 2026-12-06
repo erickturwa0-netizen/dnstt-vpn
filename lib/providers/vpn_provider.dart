@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../models/server.dart';
 import '../services/notification_service.dart';
 import '../services/vpn_service.dart';
+import '../services/device_identity.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 enum VpnStatus { disconnected, connecting, degraded, connected, disconnecting }
@@ -148,6 +149,38 @@ class VpnProvider extends ChangeNotifier {
 
   Future<void> connect(Server server) async {
     if (_status == VpnStatus.connecting || _status == VpnStatus.connected) return;
+
+    final expiry = server.configExpiresAt;
+    if (expiry != null && !DateTime.now().isBefore(expiry)) {
+      _lastError = 'This imported configuration has expired.';
+      _addLog('CONNECT BLOCKED: configuration expired at ${expiry.toLocal()}');
+      _stage = '';
+      _status = VpnStatus.disconnected;
+      notifyListeners();
+      return;
+    }
+
+    if (server.configHwid?.isNotEmpty == true) {
+      try {
+        final currentHwid = await DeviceIdentity.getHardwareId();
+        if (currentHwid != server.configHwid) {
+          _lastError = 'HWID LOCK: this configuration belongs to another device.';
+          _addLog('CONNECT BLOCKED: HWID does not match');
+          _stage = '';
+          _status = VpnStatus.disconnected;
+          notifyListeners();
+          return;
+        }
+      } catch (e) {
+        _lastError = 'Could not verify the device HWID: $e';
+        _addLog('CONNECT BLOCKED: HWID verification failed');
+        _stage = '';
+        _status = VpnStatus.disconnected;
+        notifyListeners();
+        return;
+      }
+    }
+
     _status = VpnStatus.connecting;
     _downloadSpeed = 0;
     _uploadSpeed = 0;
@@ -178,6 +211,7 @@ class VpnProvider extends ChangeNotifier {
         sshPort: server.sshPort,
         transport: 'udp',
         sshAuthMode: server.sshAuthMode,
+        expiresAt: server.configExpiresAt,
       );
     } catch (e) {
       _lastError = 'Connection failed: $e';
@@ -206,6 +240,13 @@ class VpnProvider extends ChangeNotifier {
   void _startStats() {
     _statsTimer?.cancel();
     _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final expiry = _connectedServer?.configExpiresAt;
+      if (expiry != null && !DateTime.now().isBefore(expiry) &&
+          _status == VpnStatus.connected) {
+        _addLog('CONFIG EXPIRED: disconnecting VPN automatically');
+        disconnect();
+        return;
+      }
       if (_connectedAt != null) {
         _connectionTime = DateTime.now().difference(_connectedAt!);
       }

@@ -3,6 +3,7 @@ package com.dnstt.vpn
 import android.app.Activity
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -90,6 +91,13 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getHardwareId" -> {
+                        val androidId = android.provider.Settings.Secure.getString(
+                            contentResolver,
+                            android.provider.Settings.Secure.ANDROID_ID
+                        )
+                        result.success(androidId ?: "")
+                    }
                     "prepare" -> {
                         val intent = VpnService.prepare(this)
                         if (intent != null) {
@@ -154,7 +162,12 @@ class MainActivity : FlutterActivity() {
             intent.putExtra("socks_listen_port", (args["socks_listen_port"] as? Int) ?: 10880)
             intent.putExtra("mtu", (args["mtu"] as? Int) ?: 1280)
             intent.putExtra("transport", args["transport"] as? String ?: "udp")
+            intent.putExtra("config_expires_at", (args["config_expires_at"] as? Number)?.toLong() ?: 0L)
         }
-        startForegroundService(intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
     }
 }
