@@ -19,6 +19,12 @@ class Server {
   final bool isCustom;
   final String? id;
 
+  // Import/export policy metadata. These do not alter the DNSTT/SSH engine.
+  final bool configLocked;
+  final String? configHwid;
+  final DateTime? configExpiresAt;
+  final String? configNote;
+
   Server({
     required this.name,
     this.type = 'dnstt',
@@ -38,6 +44,10 @@ class Server {
     this.sshPort = 22,
     this.isCustom = false,
     this.id,
+    this.configLocked = false,
+    this.configHwid,
+    this.configExpiresAt,
+    this.configNote,
   });
 
   factory Server.fromJson(Map<String, dynamic> json, {bool custom = false}) {
@@ -51,7 +61,7 @@ class Server {
       domain: json['domain'] as String? ?? json['dnsQuery'] as String? ?? '',
       pubkey: json['publicKey'] as String? ?? json['pubkey'] as String? ?? '',
       nameserver: ns,
-      transport: 'udp',
+      transport: json['transport'] as String? ?? 'udp',
       dnsQuerySize: (json['dnsQuerySize'] as num?)?.toInt() ?? 100,
       authoritativeMode: json['authoritativeMode'] as bool? ?? true,
       autoTune: json['autoTune'] as bool? ?? true,
@@ -71,6 +81,10 @@ class Server {
           (json['sshPort'] as num?)?.toInt() ?? 22,
       isCustom: custom || (json['isCustom'] as bool? ?? false),
       id: json['id'] as String?,
+      configLocked: json['configLocked'] as bool? ?? false,
+      configHwid: json['configHwid'] as String?,
+      configExpiresAt: DateTime.tryParse(json['configExpiresAt'] as String? ?? ''),
+      configNote: json['configNote'] as String?,
     );
   }
 
@@ -93,6 +107,10 @@ class Server {
         'ssh_host': sshHost,
         'ssh_port': sshPort,
         'isCustom': isCustom,
+        'configLocked': configLocked,
+        if (configHwid != null) 'configHwid': configHwid,
+        if (configExpiresAt != null) 'configExpiresAt': configExpiresAt!.toIso8601String(),
+        if (configNote != null && configNote!.isNotEmpty) 'configNote': configNote,
         if (id != null) 'id': id,
       };
 
@@ -113,6 +131,10 @@ class Server {
     bool? autoTune,
     bool? isCustom,
     String? id,
+    bool? configLocked,
+    String? configHwid,
+    DateTime? configExpiresAt,
+    String? configNote,
   }) {
     return Server(
       name: name ?? this.name,
@@ -133,6 +155,10 @@ class Server {
       id: id ?? this.id,
       type: type,
       isActive: isActive,
+      configLocked: configLocked ?? this.configLocked,
+      configHwid: configHwid ?? this.configHwid,
+      configExpiresAt: configExpiresAt ?? this.configExpiresAt,
+      configNote: configNote ?? this.configNote,
     );
   }
 
