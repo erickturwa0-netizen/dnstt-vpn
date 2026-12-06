@@ -17,6 +17,11 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.Executors
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+import org.json.JSONObject
 import java.net.ServerSocket
 import java.net.Socket
 import com.jcraft.jsch.ChannelDirectTCPIP
@@ -40,6 +45,7 @@ class DnsttVpnService : VpnService() {
 
         var isRunning = AtomicBoolean(false)
         var stateCallback: ((String) -> Unit)? = null
+        private val usageExecutor = Executors.newSingleThreadExecutor()
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
@@ -69,6 +75,7 @@ class DnsttVpnService : VpnService() {
 
     private val uploadBytes = java.util.concurrent.atomic.AtomicLong(0)
     private val downloadBytes = java.util.concurrent.atomic.AtomicLong(0)
+    private val pendingUsageBytes = AtomicLong(0)
     @Volatile private var trafficStatsThread: Thread? = null
 
     // Go-based dnstt client from gomobile library
@@ -543,6 +550,7 @@ class DnsttVpnService : VpnService() {
             updateNotification("connected")
             emitLog("INFO", "Rust TUN engine started; DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
             emitLog("INFO", "DNS UDP queries are converted to DNS-over-TCP through SSH SOCKS5; other UDP is not carried")
+            reportUsage("connected", 0L)
             emitState("tunnel_started")
         } catch (e: Exception) {
             emitLog("ERROR", "$stage stage failed: ${e.message}")
@@ -564,9 +572,11 @@ class DnsttVpnService : VpnService() {
 
     private fun startTrafficStats() {
         trafficStatsThread?.interrupt()
+        pendingUsageBytes.set(0L)
         trafficStatsThread = Thread {
             var previousUpload = 0L
             var previousDownload = 0L
+            var lastUsageReportAt = android.os.SystemClock.elapsedRealtime()
             while (shouldRun.get()) {
                 try {
                     Thread.sleep(1000)
@@ -579,6 +589,13 @@ class DnsttVpnService : VpnService() {
                     val downDelta = (currentDownload - previousDownload).coerceAtLeast(0)
                     previousUpload = currentUpload
                     previousDownload = currentDownload
+                    pendingUsageBytes.addAndGet(upDelta + downDelta)
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastUsageReportAt >= 60_000L) {
+                        val reportBytes = pendingUsageBytes.getAndSet(0L)
+                        reportUsage("heartbeat", reportBytes)
+                        lastUsageReportAt = now
+                    }
                     android.os.Handler(android.os.Looper.getMainLooper()).post {
                         MainActivity.eventSink?.success("traffic|$upDelta|$downDelta|$currentUpload|$currentDownload")
                     }
@@ -589,9 +606,57 @@ class DnsttVpnService : VpnService() {
         }.apply { name = "EtuzaTrafficStats"; isDaemon = true; start() }
     }
 
+    private fun reportUsage(event: String, transferredBytes: Long) {
+        try {
+            val preferences = getSharedPreferences("etuza_usage", Context.MODE_PRIVATE)
+            val deviceId = preferences.getString("device_id", null) ?: UUID.randomUUID()
+                .toString().replace("-", "")
+                .also { preferences.edit().putString("device_id", it).apply() }
+            val safeBytes = transferredBytes.coerceIn(0L, 1_073_741_824L)
+            usageExecutor.execute {
+                var connection: HttpURLConnection? = null
+                try {
+                    connection = (URL("https://etuza.floot.app/_api/usage-event").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 8_000
+                        readTimeout = 8_000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json")
+                    }
+                    val payload = JSONObject()
+                        .put("deviceId", deviceId)
+                        .put("event", event)
+                        .put("transferredBytes", safeBytes)
+                        .toString()
+                    connection.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                    val responseCode = connection.responseCode
+                    emitLog(
+                        if (responseCode in 200..299) "INFO" else "WARN",
+                        "Usage report $event: HTTP $responseCode, bytes=$safeBytes"
+                    )
+                    try {
+                        val responseStream = if (responseCode in 200..299) connection.inputStream else connection.errorStream
+                        responseStream?.close()
+                    } catch (_: Exception) { }
+                } catch (error: Exception) {
+                    emitLog("WARN", "Usage report $event failed: ${error.message}")
+                } finally {
+                    connection?.disconnect()
+                }
+            }
+        } catch (error: Exception) {
+            emitLog("WARN", "Could not queue usage report $event: ${error.message}")
+        }
+    }
+
     private fun disconnect() {
         shouldRun.set(false)
+        val wasConnected = isRunning.getAndSet(false)
         trafficStatsThread?.interrupt()
+        if (wasConnected) {
+            val finalBytes = pendingUsageBytes.getAndSet(0L)
+            reportUsage("disconnected", finalBytes)
+        }
         trafficStatsThread = null
         emitLog("INFO", "Stopping Rust TUN, SSH and DNSTT components")
         rustTunEngine.stop()
@@ -602,7 +667,6 @@ class DnsttVpnService : VpnService() {
         sshSession = null
         stopDnsttClient()
         releaseWakeLock()
-        isRunning.set(false)
         emitState("disconnected")
         stopForeground(STOP_FOREGROUND_REMOVE)
         getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
