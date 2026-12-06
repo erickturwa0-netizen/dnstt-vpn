@@ -161,6 +161,7 @@ class MainActivity : FlutterActivity() {
             intent.putExtra("socks_listen_port", (args["socks_listen_port"] as? Int) ?: 10880)
             intent.putExtra("mtu", (args["mtu"] as? Int) ?: 1280)
             intent.putExtra("transport", args["transport"] as? String ?: "udp")
+            intent.putExtra("config_expires_at", (args["config_expires_at"] as? Number)?.toLong() ?: 0L)
         }
         startForegroundService(intent)
     }
