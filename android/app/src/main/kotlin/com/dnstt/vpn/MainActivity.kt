@@ -32,22 +32,68 @@ class MainActivity : FlutterActivity() {
                     "downloadApk" -> {
                         val url = call.argument<String>("url")
                         val version = call.argument<String>("version") ?: "latest"
-                        if (url.isNullOrBlank() || !url.startsWith("https://")) {
-                            result.error("BAD_URL", "A valid HTTPS APK URL is required", null)
+                        val parsed = try { android.net.Uri.parse(url ?: "") } catch (_: Exception) { null }
+                        if (parsed == null || parsed.scheme != "https" || parsed.host != "github.com") {
+                            result.error("BAD_URL", "A trusted HTTPS GitHub APK URL is required", null)
                         } else {
                             try {
-                                val request = android.app.DownloadManager.Request(android.net.Uri.parse(url))
-                                    .setTitle("ETUZA TUNNEL PLUS $version")
-                                    .setDescription("Downloading app update in background")
-                                    .setMimeType("application/vnd.android.package-archive")
-                                    .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                    .setDestinationInExternalFilesDir(this, android.os.Environment.DIRECTORY_DOWNLOADS, "etuza-tunnel-$version.apk")
+                                val prefs = getSharedPreferences("etuza_updates", MODE_PRIVATE)
                                 val manager = getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
-                                result.success(manager.enqueue(request))
+                                val savedVersion = prefs.getString("version", null)
+                                val savedId = prefs.getLong("download_id", -1L)
+                                var existingStatus: Int? = null
+                                if (savedVersion == version && savedId >= 0L) {
+                                    val cursor = manager.query(android.app.DownloadManager.Query().setFilterById(savedId))
+                                    try {
+                                        if (cursor != null && cursor.moveToFirst()) {
+                                            existingStatus = cursor.getInt(cursor.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS))
+                                        }
+                                    } finally {
+                                        cursor?.close()
+                                    }
+                                }
+
+                                if (existingStatus == android.app.DownloadManager.STATUS_PENDING ||
+                                    existingStatus == android.app.DownloadManager.STATUS_RUNNING ||
+                                    existingStatus == android.app.DownloadManager.STATUS_PAUSED ||
+                                    existingStatus == android.app.DownloadManager.STATUS_SUCCESSFUL) {
+                                    result.success(savedId)
+                                } else {
+                                    val request = android.app.DownloadManager.Request(parsed)
+                                        .setTitle("ETUZA TUNNEL PLUS $version")
+                                        .setDescription("Downloading app update automatically in the background")
+                                        .setMimeType("application/vnd.android.package-archive")
+                                        .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                        .setDestinationInExternalFilesDir(
+                                            this,
+                                            android.os.Environment.DIRECTORY_DOWNLOADS,
+                                            "etuza-tunnel-$version.apk"
+                                        )
+                                    val id = manager.enqueue(request)
+                                    prefs.edit()
+                                        .putString("version", version)
+                                        .putLong("download_id", id)
+                                        .putString("state", "downloading")
+                                        .remove("apk_uri")
+                                        .apply()
+                                    result.success(id)
+                                }
                             } catch (e: Exception) {
                                 result.error("DOWNLOAD_FAILED", e.message, null)
                             }
                         }
+                    }
+                    "getUpdateDownloadState" -> {
+                        val prefs = getSharedPreferences("etuza_updates", MODE_PRIVATE)
+                        result.success(mapOf(
+                            "version" to prefs.getString("version", ""),
+                            "state" to prefs.getString("state", ""),
+                            "downloadId" to prefs.getLong("download_id", -1L)
+                        ))
+                    }
+                    "clearUpdateState" -> {
+                        getSharedPreferences("etuza_updates", MODE_PRIVATE).edit().clear().apply()
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }
@@ -134,6 +180,13 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // If the user has just enabled "Allow from this source", resume a
+        // downloaded update without requiring them to press Download again.
+        UpdateDownloadReceiver.resumePendingUpdate(this)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
