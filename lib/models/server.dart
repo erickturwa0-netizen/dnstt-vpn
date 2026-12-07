@@ -6,6 +6,9 @@ class Server {
   final String nameserver;
   // DNSTT's default transport is DNS over UDP.
   final String transport;
+  // SuperDNS compatibility settings: UDP resolver preflight only; DNSTT remains the tunnel.
+  final bool superDnsEnabled;
+  final int superDnsFrequency;
   final int dnsQuerySize;
   final bool authoritativeMode;
   final bool autoTune;
@@ -32,6 +35,8 @@ class Server {
     required this.pubkey,
     required this.nameserver,
     this.transport = 'udp',
+    this.superDnsEnabled = false,
+    this.superDnsFrequency = 3,
     this.dnsQuerySize = 100,
     this.authoritativeMode = true,
     this.autoTune = true,
@@ -54,6 +59,7 @@ class Server {
     String ns = json['resolver'] as String? ??
         json['nameserver'] as String? ??
         '8.8.8.8';
+    if (ns.startsWith('udp://')) ns = ns.substring(6);
     if (!ns.contains(':')) ns = '$ns:53';
     return Server(
       name: json['name'] as String? ?? 'Unknown',
@@ -62,6 +68,8 @@ class Server {
       pubkey: json['publicKey'] as String? ?? json['pubkey'] as String? ?? '',
       nameserver: ns,
       transport: json['transport'] as String? ?? 'udp',
+      superDnsEnabled: json['superDnsEnabled'] as bool? ?? false,
+      superDnsFrequency: (json['superDnsFrequency'] as num?)?.toInt() ?? 3,
       dnsQuerySize: (json['dnsQuerySize'] as num?)?.toInt() ?? 100,
       authoritativeMode: json['authoritativeMode'] as bool? ?? true,
       autoTune: json['autoTune'] as bool? ?? true,
@@ -96,6 +104,8 @@ class Server {
         'nameserver': nameserver,
         'transport': transport,
         'dnsTransport': transport,
+        'superDnsEnabled': superDnsEnabled,
+        'superDnsFrequency': superDnsFrequency,
         'dnsQuerySize': dnsQuerySize,
         'authoritativeMode': authoritativeMode,
         'autoTune': autoTune,
@@ -126,6 +136,8 @@ class Server {
     int? sshPort,
     String? country,
     String? transport,
+    bool? superDnsEnabled,
+    int? superDnsFrequency,
     int? dnsQuerySize,
     bool? authoritativeMode,
     bool? autoTune,
@@ -148,6 +160,8 @@ class Server {
       sshPort: sshPort ?? this.sshPort,
       country: country ?? this.country,
       transport: transport ?? this.transport,
+      superDnsEnabled: superDnsEnabled ?? this.superDnsEnabled,
+      superDnsFrequency: superDnsFrequency ?? this.superDnsFrequency,
       dnsQuerySize: dnsQuerySize ?? this.dnsQuerySize,
       authoritativeMode: authoritativeMode ?? this.authoritativeMode,
       autoTune: autoTune ?? this.autoTune,
@@ -162,7 +176,10 @@ class Server {
     );
   }
 
-  String get udpTarget => nameserver.contains(':') ? nameserver : '$nameserver:53';
+  String get udpTarget {
+    final value = nameserver.startsWith('udp://') ? nameserver.substring(6) : nameserver;
+    return value.contains(':') ? value : '$value:53';
+  }
 
   @override
   String toString() => name;
