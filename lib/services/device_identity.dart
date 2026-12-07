@@ -12,6 +12,15 @@ class DeviceIdentity {
     return id;
   }
 
+  static Future<String> getAccessDeviceId() async {
+    final value = await _channel.invokeMethod<String>('getAccessDeviceId');
+    final id = value?.trim() ?? '';
+    if (id.isEmpty) {
+      throw StateError('Android did not return a stable access device ID.');
+    }
+    return id;
+  }
+
   static Future<String> getHardwareId() async {
     final value = await _channel.invokeMethod<String>('getHardwareId');
     final id = value?.trim() ?? '';
