@@ -162,6 +162,8 @@ class MainActivity : FlutterActivity() {
             intent.putExtra("socks_listen_port", (args["socks_listen_port"] as? Int) ?: 10880)
             intent.putExtra("mtu", (args["mtu"] as? Int) ?: 1280)
             intent.putExtra("transport", args["transport"] as? String ?: "udp")
+            intent.putExtra("super_dns_enabled", args["super_dns_enabled"] as? Boolean ?: false)
+            intent.putExtra("super_dns_frequency", (args["super_dns_frequency"] as? Int ?: 3).coerceIn(1, 10))
             intent.putExtra("config_expires_at", (args["config_expires_at"] as? Number)?.toLong() ?: 0L)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
