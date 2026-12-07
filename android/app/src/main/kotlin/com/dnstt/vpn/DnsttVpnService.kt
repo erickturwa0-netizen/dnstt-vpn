@@ -55,6 +55,15 @@ class DnsttVpnService : VpnService() {
                 .toString().replace("-", "")
                 .also { preferences.edit().putString("device_id", it).apply() }
         }
+
+        fun getAccessDeviceId(context: Context): String {
+            val androidId = android.provider.Settings.Secure.getString(
+                context.contentResolver,
+                android.provider.Settings.Secure.ANDROID_ID
+            )?.trim()
+            return androidId?.takeIf { it.isNotEmpty() && it != "9774d56d682e549c" }
+                ?: getUsageDeviceId(context)
+        }
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
@@ -177,7 +186,7 @@ class DnsttVpnService : VpnService() {
         accessGracePending = false
         hasValidAccessGrant = false
         lastKnownPolicyEnabled = null
-        val deviceId = getUsageDeviceId(this)
+        val deviceId = getAccessDeviceId(this)
         Thread({ evaluateAccessPolicy(deviceId) }, "EtuzaAccessPolicy").apply {
             isDaemon = true
             start()
