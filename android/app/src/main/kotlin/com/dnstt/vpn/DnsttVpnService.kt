@@ -222,51 +222,61 @@ class DnsttVpnService : VpnService() {
         return resolvers.toList()
     }
 
-    private fun startDnsttClient(): Boolean {
+    /**
+     * Starts one DNSTT attempt using the supplied resolver.
+     *
+     * The Go mobile client's Start() completes its DNS/KCP/Noise/smux setup before
+     * returning. Its local TCP listener is therefore already created; probing that
+     * listener with a throwaway TCP connection would consume an unnecessary tunnel
+     * stream and is not a remote-connectivity test.
+     */
+    private fun startDnsttClient(resolver: String, attempt: Int, total: Int): Boolean {
         if (tunnelDomain.isBlank() || publicKey.isBlank()) {
             emitLog("ERROR", "DNSTT domain/public key is missing")
             return false
         }
 
-        // The bundled Go Mobile DNSTT client is UDP-only (udp4).
-        // Try the profile resolver, the active network's DNS, then known fallbacks.
-        val normalizedPublicKey = normalizeDnsttPublicKey(publicKey)
-        val resolvers = getDnsttResolverCandidates()
-        var lastError: Exception? = null
-
-        for ((index, resolver) in resolvers.withIndex()) {
-            try {
-                stopDnsttClient()
-                if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
-                if (isPortInUse(dnsttPort)) throw IllegalStateException("DNSTT local port $dnsttPort is occupied")
-
-                emitLog(
-                    "INFO",
-                    "Starting DNSTT over DNS/UDP: resolver=$resolver:53 resolverAttempt=${index + 1}/${resolvers.size} domain=$tunnelDomain local=127.0.0.1:$dnsttPort"
-                )
-                dnsttClient = Mobile.newClient("$resolver:53", tunnelDomain, normalizedPublicKey, "127.0.0.1:$dnsttPort")
-                dnsttClient?.start()
-                if (dnsttClient?.isRunning != true) throw IllegalStateException("DNSTT UDP client did not enter running state")
-                if (!verifyTcpListener(dnsttPort, "DNSTT local stream")) throw IllegalStateException("DNSTT local TCP stream listener did not open")
-
-                emitLog("INFO", "DNSTT UDP/4 client and local stream listener are ready via $resolver:53")
-                emitState("dnstt_started")
-                return true
-            } catch (e: Exception) {
-                lastError = e
-                emitLog("WARN", "DNSTT DNS/UDP resolver $resolver:53 failed: ${e.message}")
-                stopDnsttClient()
-                if (index < resolvers.lastIndex) {
-                    emitLog("INFO", "DNSTT switching to next DNS resolver")
-                }
+        return try {
+            val normalizedPublicKey = normalizeDnsttPublicKey(publicKey)
+            stopDnsttClient()
+            if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
+            if (isPortInUse(dnsttPort)) {
+                throw IllegalStateException("DNSTT local port $dnsttPort is occupied")
             }
-        }
 
-        emitLog(
-            "ERROR",
-            "DNSTT DNS/UDP startup failed on all resolvers [${resolvers.joinToString(", ")}]: ${lastError?.message ?: "unknown error"}"
-        )
-        return false
+            emitLog(
+                "INFO",
+                "DNSTT attempt $attempt/$total: resolver=$resolver:53 domain=$tunnelDomain local=127.0.0.1:$dnsttPort"
+            )
+            val client = Mobile.newClient(
+                "$resolver:53",
+                tunnelDomain,
+                normalizedPublicKey,
+                "127.0.0.1:$dnsttPort"
+            )
+            dnsttClient = client
+            client.start()
+
+            if (client.isRunning != true) {
+                throw IllegalStateException("DNSTT client did not enter running state")
+            }
+
+            // Start() completes the underlying DNSTT session setup. Do not open a
+            // dummy TCP socket here: accepting it creates an extra remote smux stream.
+            emitLog(
+                "INFO",
+                "DNSTT session established via $resolver:53; local stream listener is ready on 127.0.0.1:$dnsttPort"
+            )
+            emitState("dnstt_started")
+            true
+        } catch (e: Exception) {
+            emitLog(
+                "WARN",
+                "DNSTT attempt $attempt/$total via $resolver:53 failed: ${e.javaClass.simpleName}: ${e.message}"
+            )
+            stopDnsttClient()
+            false
+        }
     }
 
     private fun verifyTcpListener(port: Int, label: String): Boolean {
@@ -509,6 +519,24 @@ class DnsttVpnService : VpnService() {
         socksAcceptThread = null
     }
 
+    private fun isRetryableSshPathFailure(error: Exception): Boolean {
+        val messages = mutableListOf<String>()
+        var cause: Throwable? = error
+        while (cause != null) {
+            cause.message?.let { messages.add(it) }
+            cause = cause.cause
+        }
+        val detail = messages.joinToString(" | ")
+        return listOf(
+            "timed out",
+            "timeout",
+            "connection reset",
+            "broken pipe",
+            "end of stream"
+        ).any { detail.contains(it, ignoreCase = true) }
+    }
+
+
 
     private fun connect() {
         if (isRunning.get()) return
@@ -534,38 +562,95 @@ class DnsttVpnService : VpnService() {
             if (transportType != "udp") {
                 throw IllegalArgumentException("Only DNSTT over DNS/UDP is supported")
             }
-            // Start DNSTT while the device's ordinary network is still active.
-            // Keep the first implementation limited to DNSTT over DNS/UDP and SSH/TCP.
-            if (!startDnsttClient()) throw IllegalStateException("DNSTT startup failed")
-            stage = "SSH"
-            emitLog("INFO", "Opening SSH through DNSTT local TCP forward 127.0.0.1:$dnsttPort (profile SSH target: $sshHost:$sshPort)")
-            // Mobile.newClient exposes a raw TCP stream listener, not a local SOCKS5
-            // server. The DNSTT server forwards this stream to its configured SSH target.
-            // Connect JSch directly to the local DNSTT endpoint; do not send a SOCKS5 greeting.
-            val session = JSch().getSession(sshUsername, "127.0.0.1", dnsttPort)
-            if (sshAuthMode == "keyboard-interactive") {
-                session.setUserInfo(SinglePasswordKeyboardInteractive(sshPassword))
-            } else {
-                session.setPassword(sshPassword)
+            // A resolver that completes the DNSTT handshake may still have a poor
+            // data path for the following SSH stream. Retry the complete DNSTT+SSH
+            // sequence with the next permitted resolver only for transport timeouts/
+            // resets; authentication failures should be surfaced immediately.
+            val resolvers = getDnsttResolverCandidates()
+            var connectedSession: com.jcraft.jsch.Session? = null
+            var lastAttemptError: Exception? = null
+
+            for ((index, resolver) in resolvers.withIndex()) {
+                stage = "DNSTT"
+                val attempt = index + 1
+                if (!startDnsttClient(resolver, attempt, resolvers.size)) {
+                    lastAttemptError = IllegalStateException(
+                        "DNSTT handshake failed through resolver $resolver:53"
+                    )
+                    continue
+                }
+
+                stage = "SSH"
+                var candidateSession: com.jcraft.jsch.Session? = null
+                try {
+                    emitLog(
+                        "INFO",
+                        "Opening SSH through DNSTT stream 127.0.0.1:$dnsttPort; configured backend target=$sshHost:$sshPort"
+                    )
+                    candidateSession = JSch().getSession(sshUsername, "127.0.0.1", dnsttPort)
+                    if (sshAuthMode == "keyboard-interactive") {
+                        candidateSession.setUserInfo(SinglePasswordKeyboardInteractive(sshPassword))
+                    } else {
+                        candidateSession.setPassword(sshPassword)
+                    }
+
+                    val config = Properties()
+                    config.setProperty("StrictHostKeyChecking", "no")
+                    config.setProperty(
+                        "PreferredAuthentications",
+                        if (sshAuthMode == "keyboard-interactive") "keyboard-interactive" else "password"
+                    )
+                    config.setProperty("compression.s2c", "none")
+                    config.setProperty("compression.c2s", "none")
+                    candidateSession.setConfig(config)
+                    candidateSession.setServerAliveInterval(15000)
+                    candidateSession.setServerAliveCountMax(3)
+
+                    emitLog(
+                        "INFO",
+                        "SSH attempt $attempt/${resolvers.size}: waiting for SSH banner and authentication over DNSTT (45-second timeout)"
+                    )
+                    candidateSession.connect(45000)
+                    if (!candidateSession.isConnected) {
+                        throw IllegalStateException("SSH authentication did not establish a session")
+                    }
+
+                    sshSession = candidateSession
+                    emitLog(
+                        "INFO",
+                        "SSH $sshAuthMode authentication succeeded via DNS resolver $resolver; starting SOCKS5 port $proxyPort"
+                    )
+                    emitState("ssh_connected")
+                    startSshSocksProxy(candidateSession)
+                    if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) {
+                        throw IllegalStateException("SSH SOCKS5 listener did not start")
+                    }
+
+                    connectedSession = candidateSession
+                    break
+                } catch (e: Exception) {
+                    try { candidateSession?.disconnect() } catch (_: Exception) {}
+                    sshSession = null
+                    stopSshSocksProxy()
+                    lastAttemptError = e
+
+                    if (isRetryableSshPathFailure(e) && index < resolvers.lastIndex) {
+                        emitLog(
+                            "WARN",
+                            "SSH stream timed out or reset via resolver $resolver:53; retrying DNSTT+SSH with the next resolver. Cause: ${e.message}"
+                        )
+                        stopDnsttClient()
+                        continue
+                    }
+                    throw e
+                }
             }
-            val config = Properties()
-            config.setProperty("StrictHostKeyChecking", "no")
-            config.setProperty(
-                "PreferredAuthentications",
-                if (sshAuthMode == "keyboard-interactive") "keyboard-interactive" else "password"
-            )
-            config.setProperty("compression.s2c", "none")
-            config.setProperty("compression.c2s", "none")
-            session.setConfig(config)
-            session.setServerAliveInterval(15000)
-            session.setServerAliveCountMax(3)
-            session.connect(45000)
-            if (!session.isConnected) throw IllegalStateException("SSH authentication failed")
-            sshSession = session
-            emitLog("INFO", "SSH $sshAuthMode authentication succeeded; starting dynamic SOCKS5 port $proxyPort")
-            emitState("ssh_connected")
-            startSshSocksProxy(session)
-            if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
+
+            if (connectedSession == null) {
+                throw lastAttemptError
+                    ?: IllegalStateException("No DNS resolver produced a working DNSTT+SSH connection")
+            }
+
             stage = "TUN"
             val activeMtu = mtu.coerceIn(576, 1500)
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
