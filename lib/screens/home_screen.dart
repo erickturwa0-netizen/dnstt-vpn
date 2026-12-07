@@ -13,6 +13,30 @@ const _cyan = Color(0xFF35E6A0);
 const _muted = Color(0xFFA3ABBF);
 const _line = Color(0xFF1E4532);
 
+class _BoosterMetric extends StatelessWidget {
+  const _BoosterMetric({required this.value, required this.label});
+
+  final String value;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 5),
+      decoration: BoxDecoration(
+        color: _bg,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: _line),
+      ),
+      child: Column(children: [
+        Text(value, style: const TextStyle(color: _cyan, fontSize: 18, fontWeight: FontWeight.w900)),
+        const SizedBox(height: 2),
+        Text(label, textAlign: TextAlign.center, style: const TextStyle(color: _muted, fontSize: 9)),
+      ]),
+    );
+  }
+}
+
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -183,6 +207,75 @@ class _HomeScreenState extends State<HomeScreen> {
               style: TextStyle(color: _muted, fontSize: 11)),
           ),
         ],
+      ]),
+    );
+  }
+
+
+  Widget _boosterStatusCard(bool connected) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _panel,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: connected ? _cyan.withOpacity(.55) : _line),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: _cyan.withOpacity(.13),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(Icons.speed_rounded, color: _cyan),
+          ),
+          const SizedBox(width: 10),
+          const Expanded(child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('ETUZA BOOSTER',
+                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, letterSpacing: .8)),
+              SizedBox(height: 3),
+              Text('Automatic DNS and connection optimization',
+                style: TextStyle(color: _muted, fontSize: 10)),
+            ],
+          )),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+            decoration: BoxDecoration(
+              color: connected ? _cyan.withOpacity(.14) : Colors.white.withOpacity(.06),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              connected ? 'ACTIVE' : 'READY',
+              style: TextStyle(
+                color: connected ? _cyan : _muted,
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        const Row(children: [
+          Expanded(child: _BoosterMetric(value: '20', label: 'DNS workers')),
+          SizedBox(width: 8),
+          Expanded(child: _BoosterMetric(value: '50', label: 'Queued queries')),
+          SizedBox(width: 8),
+          Expanded(child: _BoosterMetric(value: '20', label: 'Pooled channels')),
+        ]),
+        const SizedBox(height: 10),
+        const Text(
+          'Reuses DNS-over-TCP connections through SSH to reduce repeated setup time. UDP/443 receives a fast TCP-fallback signal for apps that support fallback.',
+          style: TextStyle(color: _muted, fontSize: 10, height: 1.4),
+        ),
+        const SizedBox(height: 5),
+        const Text(
+          'Note: this does not create extra internet bandwidth. General UDP/voice/gaming traffic still needs a UDP relay on the VPN server.',
+          style: TextStyle(color: Colors.white54, fontSize: 10, height: 1.4),
+        ),
       ]),
     );
   }
@@ -497,6 +590,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 ]),
                 const SizedBox(height: 16),
                 _superDnsCard(connected),
+                const SizedBox(height: 12),
+                _boosterStatusCard(connected),
                 const SizedBox(height: 12),
                 _InfoCard(
                   icon: Icons.dns_outlined, eyebrow: 'CURRENT SERVER',
