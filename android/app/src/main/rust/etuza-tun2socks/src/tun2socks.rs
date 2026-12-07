@@ -2,6 +2,7 @@ use futures::{SinkExt, StreamExt};
 use log::{error, info, warn};
 use netstack_smoltcp::{AnyIpPktFrame, StackBuilder};
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::fd::{IntoRawFd, OwnedFd, RawFd};
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, Semaphore};
+use tokio::sync::{mpsc, oneshot, Semaphore, Mutex as AsyncMutex};
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
@@ -21,6 +22,13 @@ static DOWNLOAD_BYTES: AtomicU64 = AtomicU64::new(0);
 
 const DNS_WORKERS: usize = 20;
 const DNS_WORK_CHANNEL_CAPACITY: usize = 50;
+const DNS_POOL_MAX_PER_RESOLVER: usize = 20;
+const DNS_CONNECT_TIMEOUT: Duration = Duration::from_secs(7);
+const DNS_QUERY_TIMEOUT: Duration = Duration::from_secs(8);
+
+static DNS_POOL_OPENED: AtomicU64 = AtomicU64::new(0);
+static DNS_POOL_REUSED: AtomicU64 = AtomicU64::new(0);
+static DNS_POOL_RETRIES: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 struct ProxyConfig {
@@ -34,6 +42,141 @@ struct DnsPacket {
     destination_ip: Ipv4Addr,
     source_port: u16,
     payload: Vec<u8>,
+}
+
+/// Keeps reusable DNS-over-TCP streams through the local SOCKS5/SSH bridge.
+/// One DNS query uses a stream exclusively; after the length-prefixed response
+/// is read, the stream returns to the pool for the next query.
+struct DnsConnectionPool {
+    proxy: ProxyConfig,
+    connections: AsyncMutex<HashMap<Ipv4Addr, Vec<TcpStream>>>,
+}
+
+impl DnsConnectionPool {
+    fn new(proxy: ProxyConfig) -> Self {
+        Self {
+            proxy,
+            connections: AsyncMutex::new(HashMap::new()),
+        }
+    }
+
+    async fn forward(&self, dns: &DnsPacket) -> io::Result<Vec<u8>> {
+        let destination = dns.destination_ip;
+        let mut cached = {
+            let mut pools = self.connections.lock().await;
+            pools.get_mut(&destination).and_then(|streams| streams.pop())
+        };
+
+        if cached.is_some() {
+            let reused = DNS_POOL_REUSED.fetch_add(1, Ordering::Relaxed) + 1;
+            if reused == 1 || reused % 100 == 0 {
+                info!(
+                    "DNS connection pool reuse count={reused}, opened={}, retries={}",
+                    DNS_POOL_OPENED.load(Ordering::Relaxed),
+                    DNS_POOL_RETRIES.load(Ordering::Relaxed)
+                );
+            }
+        }
+
+        let target = SocketAddr::new(IpAddr::V4(destination), 53);
+        let mut last_error = None;
+
+        // A pooled TCP connection may have been closed by the resolver while
+        // idle. Retry once with a fresh SOCKS5/SSH channel before dropping DNS.
+        for attempt in 0..2 {
+            let mut stream = match cached.take() {
+                Some(stream) => stream,
+                None => {
+                    let connected = tokio::time::timeout(
+                        DNS_CONNECT_TIMEOUT,
+                        socks5_connect(&self.proxy, target),
+                    )
+                    .await;
+                    match connected {
+                        Ok(Ok(stream)) => {
+                            DNS_POOL_OPENED.fetch_add(1, Ordering::Relaxed);
+                            stream
+                        }
+                        Ok(Err(error)) => {
+                            last_error = Some(error);
+                            if attempt == 0 {
+                                DNS_POOL_RETRIES.fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
+                            break;
+                        }
+                        Err(_) => {
+                            last_error = Some(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "DNS SOCKS5/SSH connect timed out",
+                            ));
+                            if attempt == 0 {
+                                DNS_POOL_RETRIES.fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
+                            break;
+                        }
+                    }
+                }
+            };
+
+            match tokio::time::timeout(
+                DNS_QUERY_TIMEOUT,
+                exchange_dns_over_tcp(&mut stream, &dns.payload),
+            )
+            .await
+            {
+                Ok(Ok(response)) => {
+                    UPLOAD_BYTES.fetch_add(dns.payload.len() as u64, Ordering::Relaxed);
+                    DOWNLOAD_BYTES.fetch_add(response.len() as u64, Ordering::Relaxed);
+                    let mut pools = self.connections.lock().await;
+                    let streams = pools.entry(destination).or_default();
+                    if streams.len() < DNS_POOL_MAX_PER_RESOLVER {
+                        streams.push(stream);
+                    }
+                    return Ok(response);
+                }
+                Ok(Err(error)) => last_error = Some(error),
+                Err(_) => {
+                    last_error = Some(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "DNS-over-TCP response timed out",
+                    ));
+                }
+            }
+
+            // Do not return an errored stream to the pool: the response frame
+            // may have been partially consumed and the next DNS frame misaligned.
+            if attempt == 0 {
+                DNS_POOL_RETRIES.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        Err(last_error.unwrap_or_else(|| {
+            io::Error::new(io::ErrorKind::Other, "DNS-over-TCP failed after retry")
+        }))
+    }
+}
+
+async fn exchange_dns_over_tcp(
+    stream: &mut TcpStream,
+    payload: &[u8],
+) -> io::Result<Vec<u8>> {
+    let length = u16::try_from(payload.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "DNS packet too large"))?;
+    stream.write_all(&length.to_be_bytes()).await?;
+    stream.write_all(payload).await?;
+    stream.flush().await?;
+
+    let mut size = [0u8; 2];
+    stream.read_exact(&mut size).await?;
+    let response_length = u16::from_be_bytes(size) as usize;
+    if response_length == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Empty DNS response"));
+    }
+    let mut response = vec![0u8; response_length];
+    stream.read_exact(&mut response).await?;
+    Ok(response)
 }
 
 pub fn stats() -> (u64, u64) {
@@ -136,9 +279,13 @@ async fn run_tun2socks(
     let (egress_tx, mut egress_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (dns_tx, mut dns_rx) = mpsc::channel::<DnsPacket>(DNS_WORK_CHANNEL_CAPACITY);
 
-    // Keep at most 20 DNS exchanges active and buffer no more than 50 queued queries.
-    let dns_proxy = proxy.clone();
+    // Keep at most 20 DNS exchanges active, queue up to 50 packets, and reuse
+    // established DNS-over-TCP channels instead of creating one SSH channel per query.
+    let dns_pool = Arc::new(DnsConnectionPool::new(proxy.clone()));
     let dns_egress = egress_tx.clone();
+    info!(
+        "DNS BOOSTER active: {DNS_WORKERS} workers, queue={DNS_WORK_CHANNEL_CAPACITY}, persistent DNS/TCP pool up to {DNS_POOL_MAX_PER_RESOLVER} channels per resolver"
+    );
     let dns_workers_task = tokio::spawn(async move {
         let semaphore = Arc::new(Semaphore::new(DNS_WORKERS));
         while let Some(dns) = dns_rx.recv().await {
@@ -146,11 +293,11 @@ async fn run_tun2socks(
                 Ok(permit) => permit,
                 Err(_) => break,
             };
-            let proxy = dns_proxy.clone();
+            let pool = Arc::clone(&dns_pool);
             let output = dns_egress.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                match forward_dns_over_tcp(&proxy, &dns).await {
+                match pool.forward(&dns).await {
                     Ok(response) => {
                         let reply = build_dns_reply(&dns, &response);
                         let _ = output.send(reply);
@@ -234,6 +381,7 @@ async fn run_tun2socks(
         }
     });
 
+    let udp_fallback_egress = egress_tx.clone();
     let reader_task = tokio::spawn(async move {
         let mut buffer = vec![0u8; 65535];
         while RUNNING.load(Ordering::SeqCst) {
@@ -250,9 +398,16 @@ async fn run_tun2socks(
                     continue;
                 }
 
-                // DNS is the UDP traffic ETUZA can reliably carry through its
-                // TCP-only SSH SOCKS5 bridge. Other UDP is dropped for TCP fallback.
+                // The SSH SOCKS5 bridge carries TCP. For UDP/443 (QUIC/HTTP3),
+                // return ICMP Port Unreachable so compatible apps can switch to
+                // HTTPS over TCP immediately instead of waiting for QUIC timeouts.
+                // Other non-DNS UDP remains unsupported and is dropped.
                 if is_ipv4_udp(packet) {
+                    if udp_destination_port_ipv4(packet) == Some(443) {
+                        if let Some(reply) = build_udp_port_unreachable(packet) {
+                            let _ = udp_fallback_egress.send(reply);
+                        }
+                    }
                     continue;
                 }
 
@@ -343,30 +498,9 @@ async fn relay_tcp_stream(
     }
 }
 
-async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>> {
-    let target = SocketAddr::new(IpAddr::V4(dns.destination_ip), 53);
-    let mut stream = socks5_connect(proxy, target).await?;
-    let length = u16::try_from(dns.payload.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "DNS packet too large"))?;
-    stream.write_all(&length.to_be_bytes()).await?;
-    stream.write_all(&dns.payload).await?;
-    stream.flush().await?;
-
-    let mut size = [0u8; 2];
-    stream.read_exact(&mut size).await?;
-    let response_length = u16::from_be_bytes(size) as usize;
-    if response_length == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Empty DNS response"));
-    }
-    let mut response = vec![0u8; response_length];
-    stream.read_exact(&mut response).await?;
-    UPLOAD_BYTES.fetch_add(dns.payload.len() as u64, Ordering::Relaxed);
-    DOWNLOAD_BYTES.fetch_add(response.len() as u64, Ordering::Relaxed);
-    Ok(response)
-}
-
 async fn socks5_connect(proxy: &ProxyConfig, target: SocketAddr) -> io::Result<TcpStream> {
     let mut stream = TcpStream::connect((proxy.host.as_str(), proxy.port)).await?;
+    stream.set_nodelay(true)?;
     stream.write_all(&[0x05, 0x01, 0x00]).await?;
     let mut greeting = [0u8; 2];
     stream.read_exact(&mut greeting).await?;
@@ -462,6 +596,79 @@ fn is_ipv4_udp(packet: &[u8]) -> bool {
     packet.len() >= 20 && (packet[0] >> 4) == 4 && packet[9] == 17
 }
 
+fn udp_destination_port_ipv4(packet: &[u8]) -> Option<u16> {
+    if packet.len() < 28 || (packet[0] >> 4) != 4 || packet[9] != 17 {
+        return None;
+    }
+    let header_length = ((packet[0] & 0x0f) as usize) * 4;
+    if header_length < 20 || packet.len() < header_length + 8 {
+        return None;
+    }
+    let fragment = u16::from_be_bytes([packet[6], packet[7]]);
+    if fragment & 0x1fff != 0 {
+        return None;
+    }
+    let total_length = u16::from_be_bytes([packet[2], packet[3]]) as usize;
+    if total_length < header_length + 8 || packet.len() < header_length + 8 {
+        return None;
+    }
+    Some(u16::from_be_bytes([
+        packet[header_length + 2],
+        packet[header_length + 3],
+    ]))
+}
+
+fn build_udp_port_unreachable(packet: &[u8]) -> Option<Vec<u8>> {
+    if udp_destination_port_ipv4(packet) != Some(443) {
+        return None;
+    }
+    let header_length = ((packet[0] & 0x0f) as usize) * 4;
+    let original_length = u16::from_be_bytes([packet[2], packet[3]]) as usize;
+    let quote_length = original_length.min(header_length + 8);
+    if packet.len() < quote_length || quote_length < header_length + 8 {
+        return None;
+    }
+
+    let original_source = Ipv4Addr::new(packet[12], packet[13], packet[14], packet[15]);
+    let original_destination = Ipv4Addr::new(packet[16], packet[17], packet[18], packet[19]);
+    if original_source.is_unspecified()
+        || original_source.is_multicast()
+        || original_source == Ipv4Addr::BROADCAST
+        || original_destination.is_multicast()
+        || original_destination == Ipv4Addr::BROADCAST
+    {
+        return None;
+    }
+
+    // ICMP Destination Unreachable / Port Unreachable (Type 3, Code 3).
+    let icmp_length = 8 + quote_length;
+    let total_length = 20 + icmp_length;
+    if total_length > u16::MAX as usize {
+        return None;
+    }
+
+    let mut reply = vec![0u8; total_length];
+    reply[0] = 0x45;
+    reply[2..4].copy_from_slice(&(total_length as u16).to_be_bytes());
+    reply[6..8].copy_from_slice(&0x4000u16.to_be_bytes());
+    reply[8] = 64;
+    reply[9] = 1; // ICMP
+    reply[12..16].copy_from_slice(&original_destination.octets());
+    reply[16..20].copy_from_slice(&original_source.octets());
+
+    let icmp_offset = 20;
+    reply[icmp_offset] = 3;
+    reply[icmp_offset + 1] = 3;
+    reply[icmp_offset + 8..].copy_from_slice(&packet[..quote_length]);
+
+    let icmp_checksum = ipv4_checksum(&reply[icmp_offset..]);
+    reply[icmp_offset + 2..icmp_offset + 4]
+        .copy_from_slice(&icmp_checksum.to_be_bytes());
+    let ip_checksum = ipv4_checksum(&reply[..20]);
+    reply[10..12].copy_from_slice(&ip_checksum.to_be_bytes());
+    Some(reply)
+}
+
 fn build_dns_reply(query: &DnsPacket, payload: &[u8]) -> Vec<u8> {
     let udp_length = 8 + payload.len();
     let total_length = 20 + udp_length;
@@ -480,6 +687,55 @@ fn build_dns_reply(query: &DnsPacket, payload: &[u8]) -> Vec<u8> {
     packet[24..26].copy_from_slice(&(udp_length as u16).to_be_bytes());
     packet[28..].copy_from_slice(payload);
     packet
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn udp_packet(destination_port: u16) -> Vec<u8> {
+        let mut packet = vec![0u8; 20 + 8 + 12];
+        packet[0] = 0x45;
+        let total = packet.len() as u16;
+        packet[2..4].copy_from_slice(&total.to_be_bytes());
+        packet[8] = 64;
+        packet[9] = 17;
+        packet[12..16].copy_from_slice(&[10, 8, 0, 2]);
+        packet[16..20].copy_from_slice(&[142, 250, 72, 14]);
+        packet[20..22].copy_from_slice(&53000u16.to_be_bytes());
+        packet[22..24].copy_from_slice(&destination_port.to_be_bytes());
+        packet[24..26].copy_from_slice(&20u16.to_be_bytes());
+        packet[28..].copy_from_slice(b"test-payload");
+        let checksum = ipv4_checksum(&packet[..20]);
+        packet[10..12].copy_from_slice(&checksum.to_be_bytes());
+        packet
+    }
+
+    #[test]
+    fn identifies_udp_443_for_quic_fallback() {
+        let packet = udp_packet(443);
+        assert!(is_ipv4_udp(&packet));
+        assert_eq!(udp_destination_port_ipv4(&packet), Some(443));
+    }
+
+    #[test]
+    fn does_not_send_port_unreachable_for_dns_or_other_udp() {
+        assert_eq!(build_udp_port_unreachable(&udp_packet(53)), None);
+        assert_eq!(build_udp_port_unreachable(&udp_packet(123)), None);
+    }
+
+    #[test]
+    fn builds_valid_icmp_port_unreachable_for_quic() {
+        let original = udp_packet(443);
+        let reply = build_udp_port_unreachable(&original).expect("ICMP response expected");
+        assert_eq!(reply[9], 1); // ICMP protocol
+        assert_eq!(reply[20], 3); // Destination Unreachable
+        assert_eq!(reply[21], 3); // Port Unreachable
+        assert_eq!(ipv4_checksum(&reply[..20]), 0);
+        assert_eq!(ipv4_checksum(&reply[20..]), 0);
+        assert_eq!(&reply[28..], &original[..28]);
+    }
 }
 
 fn ipv4_checksum(header: &[u8]) -> u16 {

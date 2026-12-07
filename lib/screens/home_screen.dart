@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/vpn_provider.dart';
 import '../providers/server_provider.dart';
+import '../utils/dns_validator.dart';
 
 const _bg = Color(0xFF050D09);
 const _panel = Color(0xFF0D1D17);
@@ -10,6 +12,30 @@ const _blue = Color(0xFF16C784);
 const _cyan = Color(0xFF35E6A0);
 const _muted = Color(0xFFA3ABBF);
 const _line = Color(0xFF1E4532);
+
+class _BoosterMetric extends StatelessWidget {
+  const _BoosterMetric({required this.value, required this.label});
+
+  final String value;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 5),
+      decoration: BoxDecoration(
+        color: _bg,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: _line),
+      ),
+      child: Column(children: [
+        Text(value, style: const TextStyle(color: _cyan, fontSize: 18, fontWeight: FontWeight.w900)),
+        const SizedBox(height: 2),
+        Text(label, textAlign: TextAlign.center, style: const TextStyle(color: _muted, fontSize: 9)),
+      ]),
+    );
+  }
+}
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -21,6 +47,239 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   bool _showFloatingLogs = false;
   bool _accessDialogVisible = false;
+  bool _superDnsEnabled = false;
+  int _superDnsFrequency = 3;
+  bool _superDnsLoading = true;
+  bool _superDnsSaving = false;
+  final TextEditingController _superDnsResolver = TextEditingController(text: '8.8.8.8:53');
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSuperDnsSettings();
+  }
+
+  @override
+  void dispose() {
+    _superDnsResolver.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadSuperDnsSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _superDnsEnabled = prefs.getBool('home_superdns_enabled') ?? false;
+      _superDnsResolver.text = prefs.getString('home_superdns_resolver') ?? '8.8.8.8:53';
+      _superDnsFrequency = ((prefs.getInt('home_superdns_frequency') ?? 3).clamp(1, 10)).toInt();
+      _superDnsLoading = false;
+    });
+  }
+
+  Future<void> _saveSuperDnsSettings({bool validateResolver = true}) async {
+    if (validateResolver && _superDnsEnabled) {
+      final error = DnsValidator.validate(_superDnsResolver.text);
+      if (error != null) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+        return;
+      }
+    }
+    setState(() => _superDnsSaving = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('home_superdns_enabled', _superDnsEnabled);
+      await prefs.setString('home_superdns_resolver', DnsValidator.normalize(_superDnsResolver.text));
+      await prefs.setInt('home_superdns_frequency', _superDnsFrequency);
+      if (!mounted) return;
+      setState(() => _superDnsSaving = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(_superDnsEnabled
+            ? 'SuperDNS settings saved. Will apply on next VPN connection.'
+            : 'SuperDNS disabled. Profile DNS will be used.'),
+      ));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _superDnsSaving = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not save SuperDNS: $e')));
+    }
+  }
+
+  Widget _superDnsCard(bool connected) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _panel,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _superDnsEnabled ? _cyan.withOpacity(.55) : _line),
+        boxShadow: _superDnsEnabled
+            ? [BoxShadow(color: _cyan.withOpacity(.08), blurRadius: 16)]
+            : null,
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Container(
+            width: 38, height: 38,
+            decoration: BoxDecoration(color: _blue.withOpacity(.14), borderRadius: BorderRadius.circular(10)),
+            child: const Icon(Icons.dns, color: _cyan),
+          ),
+          const SizedBox(width: 10),
+          const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('SUPER DNS', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, letterSpacing: .8)),
+            SizedBox(height: 3),
+            Text('Custom UDP resolver for DNSTT', style: TextStyle(color: _muted, fontSize: 10)),
+          ])),
+          Switch(
+            value: _superDnsEnabled,
+            activeColor: _cyan,
+            onChanged: _superDnsLoading ? null : (value) {
+              setState(() => _superDnsEnabled = value);
+              _saveSuperDnsSettings(validateResolver: value);
+            },
+          ),
+        ]),
+        if (_superDnsLoading)
+          const Padding(padding: EdgeInsets.only(top: 10), child: LinearProgressIndicator(minHeight: 2))
+        else if (_superDnsEnabled) ...[
+          const SizedBox(height: 12),
+          TextField(
+            controller: _superDnsResolver,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            enableSuggestions: false,
+            style: const TextStyle(color: Colors.white, fontSize: 14),
+            decoration: InputDecoration(
+              labelText: 'Custom DNS Resolver',
+              hintText: 'udp://169.255.187.58 or 8.8.8.8:53',
+              labelStyle: const TextStyle(color: _muted),
+              hintStyle: const TextStyle(color: Colors.white38, fontSize: 11),
+              filled: true,
+              fillColor: _bg,
+              prefixIcon: const Icon(Icons.network_check, color: _cyan),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(children: [
+            const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Frequency', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+              SizedBox(height: 2),
+              Text('Resolver response retry count', style: TextStyle(color: _muted, fontSize: 10)),
+            ])),
+            DropdownButton<int>(
+              value: _superDnsFrequency,
+              dropdownColor: _panelHigh,
+              style: const TextStyle(color: Colors.white),
+              items: List.generate(10, (index) => index + 1)
+                  .map((value) => DropdownMenuItem<int>(value: value, child: Text('$value')))
+                  .toList(),
+              onChanged: (value) {
+                if (value == null) return;
+                setState(() => _superDnsFrequency = value);
+                _saveSuperDnsSettings();
+              },
+            ),
+          ]),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            height: 42,
+            child: OutlinedButton.icon(
+              onPressed: _superDnsSaving || _superDnsLoading
+                  ? null
+                  : () => _saveSuperDnsSettings(),
+              icon: _superDnsSaving
+                  ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.save_outlined, size: 17),
+              label: const Text('SAVE SUPER DNS SETTINGS'),
+            ),
+          ),
+          const SizedBox(height: 7),
+          Text(
+            connected
+                ? 'VPN is connected. Changes apply after disconnecting and connecting again.'
+                : 'Requires a working DNSTT profile and a reachable UDP DNS resolver. DNS alone is not a VPN tunnel.',
+            style: const TextStyle(color: _muted, fontSize: 10, height: 1.35),
+          ),
+        ] else ...[
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text('OFF — ETUZA will use the DNS resolver saved in the selected server profile.',
+              style: TextStyle(color: _muted, fontSize: 11)),
+          ),
+        ],
+      ]),
+    );
+  }
+
+
+  Widget _boosterStatusCard(bool connected) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _panel,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: connected ? _cyan.withOpacity(.55) : _line),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: _cyan.withOpacity(.13),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(Icons.speed_rounded, color: _cyan),
+          ),
+          const SizedBox(width: 10),
+          const Expanded(child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('ETUZA BOOSTER',
+                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, letterSpacing: .8)),
+              SizedBox(height: 3),
+              Text('Automatic DNS and connection optimization',
+                style: TextStyle(color: _muted, fontSize: 10)),
+            ],
+          )),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+            decoration: BoxDecoration(
+              color: connected ? _cyan.withOpacity(.14) : Colors.white.withOpacity(.06),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              connected ? 'ACTIVE' : 'READY',
+              style: TextStyle(
+                color: connected ? _cyan : _muted,
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        const Row(children: [
+          Expanded(child: _BoosterMetric(value: '20', label: 'DNS workers')),
+          SizedBox(width: 8),
+          Expanded(child: _BoosterMetric(value: '50', label: 'Queued queries')),
+          SizedBox(width: 8),
+          Expanded(child: _BoosterMetric(value: '20', label: 'Pooled channels')),
+        ]),
+        const SizedBox(height: 10),
+        const Text(
+          'Reuses DNS-over-TCP connections through SSH to reduce repeated setup time. UDP/443 receives a fast TCP-fallback signal for apps that support fallback.',
+          style: TextStyle(color: _muted, fontSize: 10, height: 1.4),
+        ),
+        const SizedBox(height: 5),
+        const Text(
+          'Note: this does not create extra internet bandwidth. General UDP/voice/gaming traffic still needs a UDP relay on the VPN server.',
+          style: TextStyle(color: Colors.white54, fontSize: 10, height: 1.4),
+        ),
+      ]),
+    );
+  }
+
 
   String _duration(Duration d) {
     final h = d.inHours.toString().padLeft(2, '0');
@@ -330,6 +589,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   )),
                 ]),
                 const SizedBox(height: 16),
+                _superDnsCard(connected),
+                const SizedBox(height: 12),
+                _boosterStatusCard(connected),
+                const SizedBox(height: 12),
                 _InfoCard(
                   icon: Icons.dns_outlined, eyebrow: 'CURRENT SERVER',
                   title: server?.name ?? 'No server selected',
