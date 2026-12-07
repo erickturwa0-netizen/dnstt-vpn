@@ -210,6 +210,8 @@ class VpnProvider extends ChangeNotifier {
         sshHost: server.sshHost,
         sshPort: server.sshPort,
         transport: 'udp',
+        superDnsEnabled: server.superDnsEnabled,
+        superDnsFrequency: server.superDnsFrequency,
         sshAuthMode: server.sshAuthMode,
         expiresAt: server.configExpiresAt,
       );
