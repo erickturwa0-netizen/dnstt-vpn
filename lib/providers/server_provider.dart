@@ -291,8 +291,6 @@ class ServerProvider extends ChangeNotifier {
       pubkey: pubkey,
       nameserver: nameserver,
       transport: 'udp',
-      superDnsEnabled: profile['superDnsEnabled'] as bool? ?? false,
-      superDnsFrequency: ((profile['superDnsFrequency'] as num?)?.toInt() ?? 3).clamp(1, 10).toInt(),
       dnsQuerySize: (profile['dnsQuerySize'] as num?)?.toInt() ?? 100,
       authoritativeMode: profile['authoritativeMode'] as bool? ?? true,
       autoTune: profile['autoTune'] as bool? ?? true,
