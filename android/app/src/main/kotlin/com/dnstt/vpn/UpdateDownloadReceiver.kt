@@ -60,6 +60,7 @@ class UpdateDownloadReceiver : BroadcastReceiver() {
                     return
                 }
 
+                prefs.edit().putString("state", "installing").apply()
                 val installer = context.packageManager.packageInstaller
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
                 params.setAppPackageName(context.packageName)
@@ -185,6 +186,20 @@ class UpdateDownloadReceiver : BroadcastReceiver() {
                             confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         )
                     } else {
+                        val uriValue = prefs.getString("apk_uri", null)
+                        if (uriValue != null) {
+                            showFallbackInstallNotification(context, Uri.parse(uriValue), version, message)
+                        }
+                    }
+                }
+
+                PackageInstaller.STATUS_FAILURE_BLOCKED -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        !context.packageManager.canRequestPackageInstalls()) {
+                        prefs.edit().putString("state", "awaiting_install_permission").apply()
+                        showInstallPermissionNotification(context)
+                    } else {
+                        prefs.edit().putString("state", "install_failed").putString("last_error", message).apply()
                         val uriValue = prefs.getString("apk_uri", null)
                         if (uriValue != null) {
                             showFallbackInstallNotification(context, Uri.parse(uriValue), version, message)
