@@ -31,6 +31,7 @@ class VpnService {
     String transport = 'udp',
     String sshAuthMode = 'password',
     DateTime? expiresAt,
+    String? serverProfileId,
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -56,6 +57,7 @@ class VpnService {
         'transport': selectedTransport.isEmpty ? 'udp' : selectedTransport,
         'mtu': [1280, 1350, 1400, 1500].contains(mtu) ? mtu : 1280,
         'config_expires_at': expiresAt?.millisecondsSinceEpoch ?? 0,
+        'server_profile_id': serverProfileId,
       });
     } on PlatformException catch (e) {
       debugPrint('VPN start failed: ${e.message}');
