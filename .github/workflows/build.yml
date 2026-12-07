@@ -125,6 +125,9 @@ jobs:
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           cargo install cargo-ndk --locked
 
+      - name: Rust Booster and QUIC fallback unit tests
+        run: cargo test --manifest-path android/app/src/main/rust/etuza-tun2socks/Cargo.toml --lib
+
       - name: Build Rust TUN-to-SOCKS5 engine (ARMv7 + ARM64)
         run: |
           set -euo pipefail
