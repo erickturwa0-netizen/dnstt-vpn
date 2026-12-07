@@ -4,6 +4,7 @@ import '../models/server.dart';
 import '../services/notification_service.dart';
 import '../services/vpn_service.dart';
 import '../services/device_identity.dart';
+import '../services/access_code_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 enum VpnStatus { disconnected, connecting, degraded, connected, disconnecting }
@@ -24,6 +25,7 @@ class VpnProvider extends ChangeNotifier {
   DateTime? _connectedAt;
   String? _lastError;
   String _stage = '';
+  bool _accessCodeRequired = false;
   final List<String> _logs = <String>[];
   List<String> get logs => List.unmodifiable(_logs);
 
@@ -45,6 +47,7 @@ class VpnProvider extends ChangeNotifier {
   bool get isConnecting => _status == VpnStatus.connecting || _status == VpnStatus.degraded;
   String? get lastError => _lastError;
   String get stage => _stage;
+  bool get accessCodeRequired => _accessCodeRequired;
 
   final VpnService _vpnService = VpnService();
 
@@ -73,6 +76,7 @@ class VpnProvider extends ChangeNotifier {
   }
 
   void _markTunnelConnected() {
+    _accessCodeRequired = false;
     _stage = 'DNSTT UDP + SSH + SOCKS5 tunnel established';
     _status = VpnStatus.connected;
     _connectedAt = DateTime.now();
@@ -116,6 +120,16 @@ class VpnProvider extends ChangeNotifier {
           // The outer DNSTT transport remains DNS over UDP.
           _markTunnelConnected();
           break;
+        case 'access_code_required':
+          _accessCodeRequired = true;
+          _status = VpnStatus.disconnected;
+          _statsTimer?.cancel();
+          _downloadSpeed = 0;
+          _uploadSpeed = 0;
+          _stage = 'ACCESS CODE REQUIRED';
+          _lastError = 'Enter a valid ETUZA access code to continue using this server.';
+          NotificationService.showDisconnected();
+          break;
         case 'ssh_failed':
           _lastError = 'SSH connection through DNSTT failed. Check the DNSTT-to-SSH route and server access; see Logs for the exact cause.';
           _status = VpnStatus.disconnected;
@@ -148,6 +162,11 @@ class VpnProvider extends ChangeNotifier {
   }
 
   Future<void> connect(Server server) async {
+    if (_accessCodeRequired) {
+      _lastError = 'Enter the access code before reconnecting.';
+      notifyListeners();
+      return;
+    }
     if (_status == VpnStatus.connecting || _status == VpnStatus.connected) return;
 
     final expiry = server.configExpiresAt;
@@ -212,6 +231,7 @@ class VpnProvider extends ChangeNotifier {
         transport: 'udp',
         sshAuthMode: server.sshAuthMode,
         expiresAt: server.configExpiresAt,
+        serverProfileId: server.id,
       );
     } catch (e) {
       _lastError = 'Connection failed: $e';
@@ -219,6 +239,35 @@ class VpnProvider extends ChangeNotifier {
       _status = VpnStatus.disconnected;
       _stage = '';
       notifyListeners();
+    }
+  }
+
+  Future<bool> redeemAccessCode(String code) async {
+    if (code.trim().isEmpty) {
+      _lastError = 'Enter the access code first.';
+      notifyListeners();
+      return false;
+    }
+    _addLog('ACCESS CODE: submitting one-time code for this device');
+    try {
+      final expiresAt = await AccessCodeService.redeem(code);
+      _accessCodeRequired = false;
+      _lastError = null;
+      _stage = expiresAt == null
+          ? 'Access code accepted; reconnecting'
+          : 'Access accepted until ${expiresAt.toLocal()}';
+      final server = _connectedServer;
+      notifyListeners();
+      if (server != null) {
+        _addLog('ACCESS CODE ACCEPTED: reconnecting ${server.name}');
+        await connect(server);
+      }
+      return true;
+    } catch (error) {
+      _lastError = error.toString().replaceFirst('Exception: ', '');
+      _addLog('ACCESS CODE REJECTED: $_lastError');
+      notifyListeners();
+      return false;
     }
   }
 
