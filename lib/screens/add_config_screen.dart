@@ -45,7 +45,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     super.initState();
     _sshAuthMode = widget.edit?.sshAuthMode ?? 'password';
     _superDnsEnabled = widget.edit?.superDnsEnabled ?? false;
-    _superDnsFrequency = (widget.edit?.superDnsFrequency ?? 3).clamp(1, 10);
+    _superDnsFrequency = (widget.edit?.superDnsFrequency ?? 3).clamp(1, 10).toInt();
   }
 
   @override
