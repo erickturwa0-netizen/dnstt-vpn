@@ -91,6 +91,9 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getUsageDeviceId" -> {
+                        result.success(DnsttVpnService.getUsageDeviceId(this))
+                    }
                     "getHardwareId" -> {
                         val androidId = android.provider.Settings.Secure.getString(
                             contentResolver,
@@ -148,6 +151,7 @@ class MainActivity : FlutterActivity() {
         intent.action = DnsttVpnService.ACTION_START
         if (args != null) {
             intent.putExtra("server_name", args["server_name"] as? String ?: "ETUZA server")
+            intent.putExtra("server_profile_id", args["server_profile_id"] as? String)
             intent.putExtra("pubkey", args["pubkey"] as? String)
             intent.putExtra("domain", args["domain"] as? String)
             intent.putExtra("nameserver", args["nameserver"] as? String)
