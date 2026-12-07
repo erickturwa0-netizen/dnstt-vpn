@@ -105,6 +105,15 @@ class AppUpdateService with WidgetsBindingObserver {
         'awaiting_user_action',
         'installed',
       };
+      if (nativeVersion == latest && state == 'install_failed') {
+        if (!silent) {
+          _showMessage(
+            'Update downloaded',
+            'Android could not finish installing v$latest automatically. Check the ETUZA update notification or allow app installs from this source in Android Settings.',
+          );
+        }
+        return;
+      }
       if (nativeVersion == latest && activeStates.contains(state)) return;
 
       final assets = release['assets'] as List<dynamic>? ?? const [];
@@ -237,6 +246,7 @@ class AppUpdateService with WidgetsBindingObserver {
       await prefs.setInt('pending_update_download_id', id);
       await prefs.setString('pending_update_state', 'downloading');
     } catch (_) {
+      _promptedVersion = null;
       await prefs.setString('pending_update_state', 'download_failed');
       _showMessage(
         'Update download failed',
