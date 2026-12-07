@@ -94,6 +94,9 @@ class MainActivity : FlutterActivity() {
                     "getUsageDeviceId" -> {
                         result.success(DnsttVpnService.getUsageDeviceId(this))
                     }
+                    "getAccessDeviceId" -> {
+                        result.success(DnsttVpnService.getAccessDeviceId(this))
+                    }
                     "getHardwareId" -> {
                         val androidId = android.provider.Settings.Secure.getString(
                             contentResolver,
