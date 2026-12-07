@@ -66,6 +66,8 @@ class DnsttVpnService : VpnService() {
     private var sshAuthMode: String = "password"
     private var mtu: Int = 1280
     private var transportType: String = "udp"
+    private var superDnsEnabled: Boolean = false
+    private var superDnsFrequency: Int = 3
     private var sshSession: com.jcraft.jsch.Session? = null
     private var socksServer: ServerSocket? = null
     private var socksAcceptThread: Thread? = null
@@ -111,8 +113,11 @@ class DnsttVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                val resolver = intent.getStringExtra("nameserver") ?: "8.8.8.8:53"
-                dnsServer = resolver.substringBeforeLast(':').ifBlank { "8.8.8.8" }
+                val resolver = (intent.getStringExtra("nameserver") ?: "8.8.8.8:53").trim()
+                val udpResolver = if (resolver.startsWith("udp://", ignoreCase = true)) resolver.substring(6) else resolver
+                dnsServer = udpResolver.substringBeforeLast(':').ifBlank { "8.8.8.8" }
+                superDnsEnabled = intent.getBooleanExtra("super_dns_enabled", false)
+                superDnsFrequency = intent.getIntExtra("super_dns_frequency", 3).coerceIn(1, 10)
                 tunnelDomain = intent.getStringExtra("domain") ?: ""
                 publicKey = intent.getStringExtra("pubkey") ?: ""
                 sshUsername = intent.getStringExtra("ssh_user") ?: ""
@@ -222,6 +227,75 @@ class DnsttVpnService : VpnService() {
         return resolvers.toList()
     }
 
+    /**
+     * Checks that the selected UDP DNS resolver returns a DNS response for the
+     * configured tunnel zone. This is only a resolver reachability check; it is
+     * not the DNSTT/Noise handshake and does not prove that the tunnel server works.
+     */
+    private fun probeSuperDnsResolver(resolver: String): Boolean {
+        val domain = try {
+            java.net.IDN.toASCII(tunnelDomain.trim().trimEnd('.'))
+        } catch (e: Exception) {
+            emitLog("WARN", "SuperDNS probe skipped: invalid tunnel domain: ${e.message}")
+            return false
+        }
+        val labels = domain.split('.')
+        if (labels.isEmpty() || labels.any { it.isEmpty() || it.length > 63 } || domain.length > 253) {
+            emitLog("WARN", "SuperDNS probe skipped: tunnel domain is not a valid DNS name")
+            return false
+        }
+
+        val id = (System.nanoTime().toInt() and 0xffff)
+        val query = java.io.ByteArrayOutputStream()
+        val out = java.io.DataOutputStream(query)
+        out.writeShort(id)
+        out.writeShort(0x0100) // standard recursive query
+        out.writeShort(1)      // one question
+        out.writeShort(0)
+        out.writeShort(0)
+        out.writeShort(0)
+        labels.forEach { label ->
+            val bytes = label.toByteArray(Charsets.US_ASCII)
+            out.writeByte(bytes.size)
+            out.write(bytes)
+        }
+        out.writeByte(0)
+        out.writeShort(1) // A
+        out.writeShort(1) // IN
+        out.flush()
+        val payload = query.toByteArray()
+
+        for (attempt in 1..superDnsFrequency) {
+            try {
+                java.net.DatagramSocket().use { socket ->
+                    if (!protect(socket)) {
+                        throw IllegalStateException("Android could not protect DNS probe socket from VPN routing")
+                    }
+                    socket.soTimeout = 900
+                    val destination = InetAddress.getByName(resolver)
+                    socket.send(java.net.DatagramPacket(payload, payload.size, destination, 53))
+                    val responseBuffer = ByteArray(2048)
+                    val response = java.net.DatagramPacket(responseBuffer, responseBuffer.size)
+                    socket.receive(response)
+                    if (response.length < 12) throw java.io.IOException("DNS response was shorter than 12 bytes")
+                    val data = response.data
+                    val responseId = ((data[0].toInt() and 0xff) shl 8) or (data[1].toInt() and 0xff)
+                    val flags = ((data[2].toInt() and 0xff) shl 8) or (data[3].toInt() and 0xff)
+                    if (responseId != id || (flags and 0x8000) == 0) {
+                        throw java.io.IOException("Received a non-matching DNS response")
+                    }
+                    val rcode = flags and 0x000f
+                    emitLog("INFO", "SuperDNS UDP resolver $resolver:53 answered on check $attempt/$superDnsFrequency (DNS rcode=$rcode)")
+                    return true
+                }
+            } catch (e: Exception) {
+                emitLog("WARN", "SuperDNS UDP resolver $resolver:53 check $attempt/$superDnsFrequency failed: ${e.message}")
+                if (attempt < superDnsFrequency) Thread.sleep(150)
+            }
+        }
+        return false
+    }
+
     private fun startDnsttClient(): Boolean {
         if (tunnelDomain.isBlank() || publicKey.isBlank()) {
             emitLog("ERROR", "DNSTT domain/public key is missing")
@@ -236,6 +310,9 @@ class DnsttVpnService : VpnService() {
 
         for ((index, resolver) in resolvers.withIndex()) {
             try {
+                if (superDnsEnabled && !probeSuperDnsResolver(resolver)) {
+                    throw java.io.IOException("SuperDNS resolver did not answer after $superDnsFrequency check(s)")
+                }
                 stopDnsttClient()
                 if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
                 if (isPortInUse(dnsttPort)) throw IllegalStateException("DNSTT local port $dnsttPort is occupied")
@@ -519,6 +596,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "Server: $serverName")
             emitLog("INFO", "DNSTT domain: $tunnelDomain")
             emitLog("INFO", "DNS resolver: $dnsServer:53")
+            emitLog(if (superDnsEnabled) "INFO" else "INFO", if (superDnsEnabled) "SuperDNS compatibility mode enabled: custom UDP resolver, checks=$superDnsFrequency" else "SuperDNS compatibility mode disabled")
             emitLog("INFO", "Transport: DNSTT over DNS/UDP")
             emitLog("INFO", "DNSTT local endpoint: 127.0.0.1:$dnsttPort")
             emitLog("INFO", "Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN")

@@ -54,6 +54,7 @@ class Server {
     String ns = json['resolver'] as String? ??
         json['nameserver'] as String? ??
         '8.8.8.8';
+    if (ns.startsWith('udp://')) ns = ns.substring(6);
     if (!ns.contains(':')) ns = '$ns:53';
     return Server(
       name: json['name'] as String? ?? 'Unknown',
@@ -162,7 +163,10 @@ class Server {
     );
   }
 
-  String get udpTarget => nameserver.contains(':') ? nameserver : '$nameserver:53';
+  String get udpTarget {
+    final value = nameserver.startsWith('udp://') ? nameserver.substring(6) : nameserver;
+    return value.contains(':') ? value : '$value:53';
+  }
 
   @override
   String toString() => name;
