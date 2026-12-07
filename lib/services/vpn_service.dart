@@ -57,7 +57,7 @@ class VpnService {
         'socks_listen_port': listenPort,
         'transport': selectedTransport.isEmpty ? 'udp' : selectedTransport,
         'super_dns_enabled': superDnsEnabled,
-        'super_dns_frequency': superDnsFrequency.clamp(1, 10),
+        'super_dns_frequency': superDnsFrequency.clamp(1, 10).toInt(),
         'mtu': [1280, 1350, 1400, 1500].contains(mtu) ? mtu : 1280,
         'config_expires_at': expiresAt?.millisecondsSinceEpoch ?? 0,
       });
