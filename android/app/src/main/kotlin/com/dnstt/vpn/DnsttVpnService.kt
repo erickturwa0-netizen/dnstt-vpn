@@ -48,6 +48,22 @@ class DnsttVpnService : VpnService() {
         private val usageExecutor = Executors.newSingleThreadExecutor { task ->
             Thread(task, "EtuzaUsageReporter").apply { isDaemon = true }
         }
+
+        fun getUsageDeviceId(context: Context): String {
+            val preferences = context.applicationContext.getSharedPreferences("etuza_usage", Context.MODE_PRIVATE)
+            return preferences.getString("device_id", null)?.takeIf { it.length >= 16 } ?: UUID.randomUUID()
+                .toString().replace("-", "")
+                .also { preferences.edit().putString("device_id", it).apply() }
+        }
+
+        fun getAccessDeviceId(context: Context): String {
+            val androidId = android.provider.Settings.Secure.getString(
+                context.contentResolver,
+                android.provider.Settings.Secure.ANDROID_ID
+            )?.trim()
+            return androidId?.takeIf { it.isNotEmpty() && it != "9774d56d682e549c" }
+                ?: getUsageDeviceId(context)
+        }
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
@@ -73,6 +89,12 @@ class DnsttVpnService : VpnService() {
     private val shouldRun = AtomicBoolean(false)
     private val expiryHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var expiryRunnable: Runnable? = null
+    private val accessPolicyHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var accessPolicyRunnable: Runnable? = null
+    @Volatile private var accessGracePending = false
+    @Volatile private var hasValidAccessGrant = false
+    @Volatile private var lastKnownPolicyEnabled: Boolean? = null
+    private var serverProfileId: String? = null
 
     private fun scheduleConfigExpiry(expiryMillis: Long): Boolean {
         expiryRunnable?.let { expiryHandler.removeCallbacks(it) }
@@ -121,6 +143,9 @@ class DnsttVpnService : VpnService() {
                 val dnsttLocal = intent.getStringExtra("dnstt_local") ?: "127.0.0.1:2222"
                 dnsttPort = dnsttLocal.substringAfterLast(':', "2222").toIntOrNull()?.coerceIn(1024, 65535) ?: 2222
                 serverName = intent.getStringExtra("server_name") ?: "ETUZA server"
+                serverProfileId = intent.getStringExtra("server_profile_id")
+                accessGracePending = false
+                hasValidAccessGrant = false
                 sshHost = intent.getStringExtra("ssh_host")?.takeIf { it.isNotBlank() } ?: (intent.getStringExtra("domain") ?: "")
                 sshPort = intent.getIntExtra("ssh_port", 22).coerceIn(1, 65535)
                 mtu = intent.getIntExtra("mtu", 1280).coerceIn(576, 1500)
@@ -152,6 +177,136 @@ class DnsttVpnService : VpnService() {
     private fun emitState(event: String) {
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             stateCallback?.invoke(event)
+        }
+    }
+
+    private fun beginAccessPolicyMonitoring() {
+        accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
+        accessPolicyRunnable = null
+        accessGracePending = false
+        hasValidAccessGrant = false
+        lastKnownPolicyEnabled = null
+        val deviceId = getAccessDeviceId(this)
+        Thread({ evaluateAccessPolicy(deviceId) }, "EtuzaAccessPolicy").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun scheduleAccessPolicyCheck(deviceId: String, delayMillis: Long) {
+        accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
+        val task = Runnable {
+            if (!shouldRun.get()) return@Runnable
+            Thread({ evaluateAccessPolicy(deviceId) }, "EtuzaAccessPolicy").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        accessPolicyRunnable = task
+        accessPolicyHandler.postDelayed(task, delayMillis.coerceAtLeast(1_000L))
+    }
+
+    private fun fetchAccessPolicy(deviceId: String): JSONObject? {
+        var connection: HttpURLConnection? = null
+        return try {
+            val encodedId = java.net.URLEncoder.encode(deviceId, "UTF-8")
+            connection = (URL("https://etuza.floot.app/_api/access-policy?deviceId=$encodedId").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 7_000
+                readTimeout = 7_000
+                useCaches = false
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Cache-Control", "no-cache")
+            }
+            val status = connection.responseCode
+            if (status !in 200..299) throw IllegalStateException("HTTP $status from access policy")
+            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            val envelope = JSONObject(body)
+            envelope.optJSONObject("json") ?: envelope
+        } catch (error: Exception) {
+            emitLog("WARN", "Access policy request failed: ${error.message}")
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun evaluateAccessPolicy(deviceId: String) {
+        if (!shouldRun.get()) return
+        val policy = fetchAccessPolicy(deviceId)
+        if (policy == null) {
+            if (shouldRun.get() && lastKnownPolicyEnabled == true) {
+                emitLog("WARN", "Access policy could not be verified while code enforcement is ON")
+                requireAccessCode()
+            } else if (shouldRun.get()) {
+                scheduleAccessPolicyCheck(deviceId, 10_000L)
+            }
+            return
+        }
+        if (!shouldRun.get()) return
+
+        val enabled = policy.optBoolean("enabled", false)
+        val allowed = policy.optBoolean("allowed", false)
+        if (!enabled) {
+            accessGracePending = false
+            hasValidAccessGrant = false
+            val shouldLogDisabled = lastKnownPolicyEnabled != false
+            lastKnownPolicyEnabled = false
+            if (shouldLogDisabled) {
+                emitLog("INFO", "Website access-code requirement is OFF; no code is needed")
+            }
+            // Recheck periodically so an administrator can enable the gate while
+            // this VPN session is already connected.
+            scheduleAccessPolicyCheck(deviceId, 60_000L)
+            return
+        }
+
+        lastKnownPolicyEnabled = true
+        if (allowed) {
+            hasValidAccessGrant = true
+            accessGracePending = false
+            val expiryText = policy.optString("expiresAt", "")
+            val expiryMillis = try {
+                java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }.parse(expiryText)?.time ?: 0L
+            } catch (_: Exception) { 0L }
+            val untilExpiry = if (expiryMillis > 0L) {
+                (expiryMillis - System.currentTimeMillis()).coerceAtLeast(5_000L)
+            } else {
+                60_000L
+            }
+            // Periodic policy refresh also observes an administrator turning
+            // the feature OFF while this device is already connected.
+            val nextCheck = minOf(untilExpiry, 60_000L)
+            emitLog("INFO", "Device access grant verified; next validation is scheduled")
+            scheduleAccessPolicyCheck(deviceId, nextCheck)
+            return
+        }
+
+        if (hasValidAccessGrant) {
+            requireAccessCode()
+            return
+        }
+        if (!accessGracePending) {
+            accessGracePending = true
+            val graceSeconds = policy.optInt("graceSeconds", 60).coerceIn(15, 300)
+            emitLog("INFO", "Access code is required; allowing a $graceSeconds-second grace period")
+            scheduleAccessPolicyCheck(deviceId, graceSeconds * 1_000L)
+            return
+        }
+        requireAccessCode()
+    }
+
+    private fun requireAccessCode() {
+        if (!shouldRun.get()) return
+        emitLog("WARN", "Access code missing or expired; stopping VPN tunnel")
+        accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
+        accessPolicyRunnable = null
+        accessPolicyHandler.post {
+            if (!shouldRun.get()) return@post
+            disconnect()
+            emitState("access_code_required")
         }
     }
 
@@ -582,6 +737,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "DNS UDP queries are converted to DNS-over-TCP through SSH SOCKS5; other UDP is not carried")
             reportUsage("connected", 0L)
             emitState("tunnel_started")
+            beginAccessPolicyMonitoring()
         } catch (e: Exception) {
             emitLog("ERROR", "$stage stage failed: ${e.message}")
             emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
@@ -638,10 +794,7 @@ class DnsttVpnService : VpnService() {
 
     private fun reportUsage(event: String, transferredBytes: Long) {
         try {
-            val preferences = getSharedPreferences("etuza_usage", Context.MODE_PRIVATE)
-            val deviceId = preferences.getString("device_id", null) ?: UUID.randomUUID()
-                .toString().replace("-", "")
-                .also { preferences.edit().putString("device_id", it).apply() }
+            val deviceId = getUsageDeviceId(this)
             val safeBytes = transferredBytes.coerceIn(0L, 1_073_741_824L)
             usageExecutor.execute {
                 var connection: HttpURLConnection? = null
@@ -653,11 +806,16 @@ class DnsttVpnService : VpnService() {
                         doOutput = true
                         setRequestProperty("Content-Type", "application/json")
                     }
-                    val payload = JSONObject()
+                    val payloadObject = JSONObject()
                         .put("deviceId", deviceId)
                         .put("event", event)
                         .put("transferredBytes", safeBytes)
-                        .toString()
+                    val profileId = serverProfileId
+                    if (!profileId.isNullOrBlank() &&
+                        profileId.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) {
+                        payloadObject.put("serverProfileId", profileId)
+                    }
+                    val payload = payloadObject.toString()
                     connection.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
                     val responseCode = connection.responseCode
                     emitLog(
@@ -682,6 +840,11 @@ class DnsttVpnService : VpnService() {
     private fun disconnect() {
         expiryRunnable?.let { expiryHandler.removeCallbacks(it) }
         expiryRunnable = null
+        accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
+        accessPolicyRunnable = null
+        accessGracePending = false
+        hasValidAccessGrant = false
+        lastKnownPolicyEnabled = null
         shouldRun.set(false)
         val wasConnected = isRunning.getAndSet(false)
         trafficStatsThread?.interrupt()

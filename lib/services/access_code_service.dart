@@ -1,0 +1,51 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import 'device_identity.dart';
+
+class AccessCodeService {
+  static const String _endpoint =
+      'https://etuza.floot.app/_api/access-redeem';
+
+  static Future<DateTime?> redeem(String code) async {
+    final deviceId = await DeviceIdentity.getAccessDeviceId();
+    final response = await http
+        .post(
+          Uri.parse(_endpoint),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'deviceId': deviceId,
+            'code': code.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(response.body);
+      // SuperJSON wraps plain response data under the "json" key.
+      if (decoded is Map<String, dynamic> && decoded.containsKey('json')) {
+        decoded = decoded['json'];
+      }
+    } catch (_) {
+      throw Exception('The access server returned an unreadable response.');
+    }
+
+    final data = decoded is Map<String, dynamic>
+        ? decoded
+        : <String, dynamic>{};
+    if (response.statusCode < 200 ||
+        response.statusCode >= 300 ||
+        data['ok'] != true) {
+      throw Exception(
+        data['error']?.toString() ??
+            'Access code rejected. Check the code and try again.',
+      );
+    }
+
+    final expiry = data['expiresAt']?.toString();
+    if (expiry == null || expiry.isEmpty) return null;
+    return DateTime.tryParse(expiry);
+  }
+}

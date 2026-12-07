@@ -20,6 +20,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   bool _showFloatingLogs = false;
+  bool _accessDialogVisible = false;
 
   String _duration(Duration d) {
     final h = d.inHours.toString().padLeft(2, '0');
@@ -31,6 +32,72 @@ class _HomeScreenState extends State<HomeScreen> {
   String _data(double mb) => mb >= 1024
       ? '${(mb / 1024).toStringAsFixed(2)} GB'
       : '${mb.toStringAsFixed(1)} MB';
+
+  Future<void> _showAccessCodeDialog(VpnProvider vpn) async {
+    final controller = TextEditingController();
+    String? errorText;
+    bool submitting = false;
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => PopScope(
+          canPop: false,
+          child: StatefulBuilder(
+            builder: (dialogContext, setDialogState) => AlertDialog(
+              backgroundColor: _panel,
+              title: const Text('ETUZA ACCESS CODE', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+              content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('Your connection grace period has ended. Enter the one-time code supplied by the ETUZA administrator. The code is linked to this device.', style: TextStyle(color: _muted, fontSize: 12, height: 1.45)),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.characters,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  style: const TextStyle(color: Colors.white, fontFamily: 'monospace'),
+                  decoration: InputDecoration(
+                    labelText: 'One-time access code',
+                    hintText: 'ETZ-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX',
+                    errorText: errorText,
+                    labelStyle: const TextStyle(color: _cyan),
+                    hintStyle: const TextStyle(color: _muted, fontSize: 10),
+                    enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: _line), borderRadius: BorderRadius.circular(10)),
+                    focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: _cyan), borderRadius: BorderRadius.circular(10)),
+                    errorBorder: OutlineInputBorder(borderSide: BorderSide(color: Colors.redAccent), borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ]),
+              actions: [
+                FilledButton.icon(
+                  onPressed: submitting ? null : () async {
+                    setDialogState(() { submitting = true; errorText = null; });
+                    final accepted = await vpn.redeemAccessCode(controller.text.trim());
+                    if (!mounted) return;
+                    if (accepted) {
+                      Navigator.of(dialogContext).pop();
+                    } else {
+                      setDialogState(() {
+                        submitting = false;
+                        errorText = vpn.lastError ?? 'Code not accepted. Check it and try again.';
+                      });
+                    }
+                  },
+                  icon: submitting
+                      ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.lock_open, size: 17),
+                  label: Text(submitting ? 'VERIFYING…' : 'VERIFY CODE'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } finally {
+      controller.dispose();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -50,6 +117,16 @@ class _HomeScreenState extends State<HomeScreen> {
         : vpn.status == VpnStatus.degraded ? 'DEGRADED'
         : connecting ? (vpn.status == VpnStatus.disconnecting ? 'DISCONNECTING' : 'CONNECTING')
         : 'DISCONNECTED';
+
+    if (vpn.accessCodeRequired && !_accessDialogVisible) {
+      _accessDialogVisible = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _showAccessCodeDialog(vpn).whenComplete(() {
+          if (mounted) setState(() => _accessDialogVisible = false);
+        });
+      });
+    }
 
     return Scaffold(
       backgroundColor: _bg,
@@ -180,7 +257,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           color: Colors.transparent,
                           child: InkWell(
                             customBorder: const CircleBorder(),
-                            onTap: connecting ? null : () async {
+                            onTap: (connecting || vpn.accessCodeRequired) ? null : () async {
                               if (connected) {
                                 await context.read<VpnProvider>().disconnect();
                                 return;
