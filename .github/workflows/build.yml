@@ -60,8 +60,9 @@ jobs:
           [ -f android_manifest_backup.xml ] && cp android_manifest_backup.xml android/app/src/main/AndroidManifest.xml || true
           [ -f android_app_build_backup.gradle ] && cp android_app_build_backup.gradle android/app/build.gradle || true
 
-          rm -rf test
           mkdir -p test
+          # Keep focused unit tests added by feature branches; replace only the
+          # generated Flutter template test that does not apply to this custom UI.
           echo "void main() {}" > test/widget_test.dart
 
           if [ -f android/app/build.gradle ]; then
@@ -160,6 +161,9 @@ jobs:
 
       - name: pub get
         run: flutter pub get
+
+      - name: SuperDNS DNS resolver tests
+        run: flutter test test/utils/dns_validator_test.dart
 
       - name: Dart analyze
         run: |
