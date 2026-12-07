@@ -29,6 +29,8 @@ class VpnService {
     required String sshHost,
     int sshPort = 22,
     String transport = 'udp',
+    bool superDnsEnabled = false,
+    int superDnsFrequency = 3,
     String sshAuthMode = 'password',
     DateTime? expiresAt,
   }) async {
@@ -54,6 +56,8 @@ class VpnService {
         'socks_listen_address': listenAddress,
         'socks_listen_port': listenPort,
         'transport': selectedTransport.isEmpty ? 'udp' : selectedTransport,
+        'super_dns_enabled': superDnsEnabled,
+        'super_dns_frequency': superDnsFrequency.clamp(1, 10),
         'mtu': [1280, 1350, 1400, 1500].contains(mtu) ? mtu : 1280,
         'config_expires_at': expiresAt?.millisecondsSinceEpoch ?? 0,
       });
