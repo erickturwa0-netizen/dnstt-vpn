@@ -910,7 +910,15 @@ class DnsttVpnService : VpnService() {
             throw IllegalStateException("Rust TUN-to-SOCKS5 engine failed to start")
         }
         startTrafficStats()
-        emitLog("INFO", "Rust packet engine active: TCP via SSH SOCKS5 CONNECT; DNS UDP via SSH DNS-over-TCP")
+        emitLog(
+            "INFO",
+            "DNS BOOSTER active: 20 concurrent workers, 50-query queue, persistent DNS/TCP connections per resolver"
+        )
+        emitLog(
+            "INFO",
+            "QUIC fallback assist active for UDP/443; compatible apps may retry HTTPS over TCP. General UDP relay still requires a server-side UDP gateway."
+        )
+        emitLog("INFO", "Rust packet engine active: TCP via SSH SOCKS5 CONNECT; DNS UDP via pooled SSH DNS-over-TCP")
     }
 
     private fun startTrafficStats() {
