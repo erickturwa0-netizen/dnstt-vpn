@@ -30,6 +30,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   );
 
   bool _obscure = true;
+  bool _superDnsEnabled = false;
+  int _superDnsFrequency = 3;
   String _sshAuthMode = 'password';
   String? _dnsError;
 
@@ -42,6 +44,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   void initState() {
     super.initState();
     _sshAuthMode = widget.edit?.sshAuthMode ?? 'password';
+    _superDnsEnabled = widget.edit?.superDnsEnabled ?? false;
+    _superDnsFrequency = (widget.edit?.superDnsFrequency ?? 3).clamp(1, 10);
   }
 
   @override
@@ -169,6 +173,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       pubkey: _pubkey.text.trim(),
       nameserver: normalizedDns,
       transport: 'udp',
+      superDnsEnabled: _superDnsEnabled,
+      superDnsFrequency: _superDnsFrequency,
       sshUser: _user.text.trim(),
       sshPass: _pass.text,
       sshAuthMode: _sshAuthMode,
@@ -266,17 +272,74 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
 
           _sectionTitle('DNS Transport'),
           Container(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
               color: _panel,
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: const Color(0xFF777B88)),
             ),
-            child: const Row(
+            child: Column(
               children: [
-                Icon(Icons.check_circle, color: _accent, size: 18),
-                SizedBox(width: 10),
-                Text('DNS over UDP (fixed)', style: TextStyle(color: Colors.white)),
+                const ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.check_circle, color: _accent, size: 18),
+                  title: Text('DNS over UDP', style: TextStyle(color: Colors.white)),
+                  subtitle: Text(
+                    'Current DNSTT engine sends DNS tunnel packets over UDP port 53.',
+                    style: TextStyle(color: _muted, fontSize: 12),
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _superDnsEnabled,
+                  activeColor: _accent,
+                  onChanged: _readOnly ? null : (value) => setState(() => _superDnsEnabled = value),
+                  title: const Text('SuperDNS – Custom UDP Resolver',
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                  subtitle: const Text(
+                    'Uses the selected custom DNS first and checks that it answers before starting DNSTT.',
+                    style: TextStyle(color: _muted, fontSize: 12),
+                  ),
+                ),
+                if (_superDnsEnabled) ...[
+                  const Divider(color: Colors.white24, height: 1),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Row(
+                      children: [
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Tunnel frequency', style: TextStyle(color: Colors.white)),
+                              SizedBox(height: 3),
+                              Text('DNS resolver check attempts (1–10)',
+                                style: TextStyle(color: _muted, fontSize: 12)),
+                            ],
+                          ),
+                        ),
+                        DropdownButton<int>(
+                          value: _superDnsFrequency,
+                          dropdownColor: _panel,
+                          style: const TextStyle(color: Colors.white, fontSize: 16),
+                          items: List.generate(10, (index) => index + 1)
+                              .map((value) => DropdownMenuItem<int>(
+                                    value: value,
+                                    child: Text(value.toString()),
+                                  )).toList(),
+                          onChanged: _readOnly ? null : (value) {
+                            if (value != null) setState(() => _superDnsFrequency = value);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Text(
+                    'Frequency here controls resolver reachability retries; it does not independently increase internet speed. DoH and DoT are not enabled in this DNSTT engine.',
+                    style: TextStyle(color: _muted, fontSize: 11, height: 1.4),
+                  ),
+                  const SizedBox(height: 8),
+                ],
               ],
             ),
           ),
@@ -285,7 +348,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           _field(
             _dns,
             'DNS Resolver',
-            helper: 'IP or domain (host:port)',
+            helper: 'IPv4/hostname, host:53 or udp://IP (UDP port 53)',
             keyboardType: TextInputType.url,
             suggestions: false,
             errorText: _dnsError,
