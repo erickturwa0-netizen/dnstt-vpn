@@ -84,6 +84,7 @@ class DnsttVpnService : VpnService() {
     @Volatile private var accessPolicyRunnable: Runnable? = null
     @Volatile private var accessGracePending = false
     @Volatile private var hasValidAccessGrant = false
+    @Volatile private var lastKnownPolicyEnabled: Boolean? = null
     private var serverProfileId: String? = null
 
     private fun scheduleConfigExpiry(expiryMillis: Long): Boolean {
@@ -175,6 +176,7 @@ class DnsttVpnService : VpnService() {
         accessPolicyRunnable = null
         accessGracePending = false
         hasValidAccessGrant = false
+        lastKnownPolicyEnabled = null
         val deviceId = getUsageDeviceId(this)
         Thread({ evaluateAccessPolicy(deviceId) }, "EtuzaAccessPolicy").apply {
             isDaemon = true
@@ -224,7 +226,12 @@ class DnsttVpnService : VpnService() {
         if (!shouldRun.get()) return
         val policy = fetchAccessPolicy(deviceId)
         if (policy == null) {
-            if (shouldRun.get()) scheduleAccessPolicyCheck(deviceId, 10_000L)
+            if (shouldRun.get() && lastKnownPolicyEnabled == true) {
+                emitLog("WARN", "Access policy could not be verified while code enforcement is ON")
+                requireAccessCode()
+            } else if (shouldRun.get()) {
+                scheduleAccessPolicyCheck(deviceId, 10_000L)
+            }
             return
         }
         if (!shouldRun.get()) return
@@ -234,12 +241,18 @@ class DnsttVpnService : VpnService() {
         if (!enabled) {
             accessGracePending = false
             hasValidAccessGrant = false
-            emitLog("INFO", "Website access-code requirement is OFF; no code is needed")
-            accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
-            accessPolicyRunnable = null
+            val wasEnabled = lastKnownPolicyEnabled == true
+            lastKnownPolicyEnabled = false
+            if (wasEnabled || lastKnownPolicyEnabled == false && accessPolicyRunnable == null) {
+                emitLog("INFO", "Website access-code requirement is OFF; no code is needed")
+            }
+            // Recheck periodically so an administrator can enable the gate while
+            // this VPN session is already connected.
+            scheduleAccessPolicyCheck(deviceId, 60_000L)
             return
         }
 
+        lastKnownPolicyEnabled = true
         if (allowed) {
             hasValidAccessGrant = true
             accessGracePending = false
@@ -249,11 +262,14 @@ class DnsttVpnService : VpnService() {
                     timeZone = java.util.TimeZone.getTimeZone("UTC")
                 }.parse(expiryText)?.time ?: 0L
             } catch (_: Exception) { 0L }
-            val nextCheck = if (expiryMillis > 0L) {
+            val untilExpiry = if (expiryMillis > 0L) {
                 (expiryMillis - System.currentTimeMillis()).coerceAtLeast(5_000L)
             } else {
                 60_000L
             }
+            // Periodic policy refresh also observes an administrator turning
+            // the feature OFF while this device is already connected.
+            val nextCheck = minOf(untilExpiry, 60_000L)
             emitLog("INFO", "Device access grant verified; next validation is scheduled")
             scheduleAccessPolicyCheck(deviceId, nextCheck)
             return
@@ -819,6 +835,7 @@ class DnsttVpnService : VpnService() {
         accessPolicyRunnable = null
         accessGracePending = false
         hasValidAccessGrant = false
+        lastKnownPolicyEnabled = null
         shouldRun.set(false)
         val wasConnected = isRunning.getAndSet(false)
         trafficStatsThread?.interrupt()
