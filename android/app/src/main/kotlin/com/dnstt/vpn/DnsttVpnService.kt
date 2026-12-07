@@ -241,9 +241,9 @@ class DnsttVpnService : VpnService() {
         if (!enabled) {
             accessGracePending = false
             hasValidAccessGrant = false
-            val wasEnabled = lastKnownPolicyEnabled == true
+            val shouldLogDisabled = lastKnownPolicyEnabled != false
             lastKnownPolicyEnabled = false
-            if (wasEnabled || lastKnownPolicyEnabled == false && accessPolicyRunnable == null) {
+            if (shouldLogDisabled) {
                 emitLog("INFO", "Website access-code requirement is OFF; no code is needed")
             }
             // Recheck periodically so an administrator can enable the gate while
@@ -803,7 +803,7 @@ class DnsttVpnService : VpnService() {
                         .put("transferredBytes", safeBytes)
                     val profileId = serverProfileId
                     if (!profileId.isNullOrBlank() &&
-                        profileId.matches(Regex("^[0-9a-fA-F-]{36}$"))) {
+                        profileId.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) {
                         payloadObject.put("serverProfileId", profileId)
                     }
                     val payload = payloadObject.toString()
