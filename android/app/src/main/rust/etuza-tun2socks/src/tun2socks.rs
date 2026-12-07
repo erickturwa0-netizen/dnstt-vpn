@@ -68,7 +68,14 @@ impl DnsConnectionPool {
         };
 
         if cached.is_some() {
-            DNS_POOL_REUSED.fetch_add(1, Ordering::Relaxed);
+            let reused = DNS_POOL_REUSED.fetch_add(1, Ordering::Relaxed) + 1;
+            if reused == 1 || reused % 100 == 0 {
+                info!(
+                    "DNS connection pool reuse count={reused}, opened={}, retries={}",
+                    DNS_POOL_OPENED.load(Ordering::Relaxed),
+                    DNS_POOL_RETRIES.load(Ordering::Relaxed)
+                );
+            }
         }
 
         let target = SocketAddr::new(IpAddr::V4(destination), 53);
@@ -699,7 +706,7 @@ mod tests {
         packet[20..22].copy_from_slice(&53000u16.to_be_bytes());
         packet[22..24].copy_from_slice(&destination_port.to_be_bytes());
         packet[24..26].copy_from_slice(&20u16.to_be_bytes());
-        packet[28..].copy_from_slice(b"test-dns-or-quic");
+        packet[28..].copy_from_slice(b"test-payload");
         let checksum = ipv4_checksum(&packet[..20]);
         packet[10..12].copy_from_slice(&checksum.to_be_bytes());
         packet
