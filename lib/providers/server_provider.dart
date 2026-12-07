@@ -120,6 +120,7 @@ class ServerProvider extends ChangeNotifier {
           var ns = (item['resolver'] as String? ??
                   item['nameserver'] as String? ??
                   '8.8.8.8:53').trim();
+          if (ns.toLowerCase().startsWith('udp://')) ns = ns.substring(6);
           if (ns.isNotEmpty && !ns.contains(':')) ns = '${ns}:53';
 
           final rawTransport = (item['dnsTransport'] as String? ??
@@ -274,10 +275,7 @@ class ServerProvider extends ChangeNotifier {
             profile['sshHost'] as String? ?? '').trim();
     final sshPort = (profile['ssh_port'] as num?)?.toInt() ??
         (profile['sshPort'] as num?)?.toInt() ?? 22;
-    var nameserver = (profile['nameserver'] as String? ?? '').trim();
-    if (nameserver.isNotEmpty && !nameserver.contains(':')) {
-      nameserver = '$nameserver:53';
-    }
+    var nameserver = DnsValidator.normalize((profile['nameserver'] as String? ?? '').trim());
 
     if (name.isEmpty || domain.isEmpty || pubkey.isEmpty ||
         sshUser.isEmpty || sshPass.isEmpty || sshHost.isEmpty ||
@@ -293,6 +291,8 @@ class ServerProvider extends ChangeNotifier {
       pubkey: pubkey,
       nameserver: nameserver,
       transport: 'udp',
+      superDnsEnabled: profile['superDnsEnabled'] as bool? ?? false,
+      superDnsFrequency: ((profile['superDnsFrequency'] as num?)?.toInt() ?? 3).clamp(1, 10),
       dnsQuerySize: (profile['dnsQuerySize'] as num?)?.toInt() ?? 100,
       authoritativeMode: profile['authoritativeMode'] as bool? ?? true,
       autoTune: profile['autoTune'] as bool? ?? true,
