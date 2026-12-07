@@ -69,7 +69,7 @@ class Server {
       nameserver: ns,
       transport: json['transport'] as String? ?? 'udp',
       superDnsEnabled: json['superDnsEnabled'] as bool? ?? false,
-      superDnsFrequency: (json['superDnsFrequency'] as num?)?.toInt() ?? 3,
+      superDnsFrequency: ((json['superDnsFrequency'] as num?)?.toInt() ?? 3).clamp(1, 10).toInt(),
       dnsQuerySize: (json['dnsQuerySize'] as num?)?.toInt() ?? 100,
       authoritativeMode: json['authoritativeMode'] as bool? ?? true,
       autoTune: json['autoTune'] as bool? ?? true,
