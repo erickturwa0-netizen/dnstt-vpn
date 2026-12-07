@@ -9,7 +9,7 @@ class AccessCodeService {
       'https://etuza.floot.app/_api/access-redeem';
 
   static Future<DateTime?> redeem(String code) async {
-    final deviceId = await DeviceIdentity.getUsageDeviceId();
+    final deviceId = await DeviceIdentity.getAccessDeviceId();
     final response = await http
         .post(
           Uri.parse(_endpoint),
