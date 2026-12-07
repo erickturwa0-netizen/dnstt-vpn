@@ -1,4 +1,4 @@
-# ETUZA v591 integrated build: usage reporting + SuperDNS Home + SSH TCP failover
+# ETUZA v592: usage reporting + SuperDNS + SSH failover + automatic self-update
 name: Build DNSTT VPN APK
 
 on:
