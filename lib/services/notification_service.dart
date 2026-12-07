@@ -64,7 +64,7 @@ class NotificationService {
     await _plugin.show(
       2001,
       'ETUZA TUNNEL PLUS update available',
-      'Version $version is ready. Tap to open ETUZA and update.',
+      'Version $version is downloading automatically in the background.',
       const NotificationDetails(
         android: AndroidNotificationDetails(
           updateChannelId,
