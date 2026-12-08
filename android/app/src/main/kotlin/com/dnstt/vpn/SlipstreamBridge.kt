@@ -17,7 +17,8 @@ class SlipstreamBridge {
 
         fun init(context: Context) {
             val candidate = File(context.applicationInfo.nativeLibraryDir, "libslipstream_client.so")
-            binaryPath = if (candidate.exists() && candidate.canExecute()) candidate.absolutePath else null
+            val executable = candidate.exists() && (candidate.canExecute() || candidate.setExecutable(true, true))
+            binaryPath = if (executable) candidate.absolutePath else null
             Log.i(TAG, if (binaryPath != null) "Slipstream client binary ready" else "Slipstream client binary unavailable for this ABI")
         }
 
@@ -106,7 +107,15 @@ class SlipstreamBridge {
         try {
             current?.destroy()
             Thread.sleep(200)
-            if (current != null && isRunning()) current.destroyForcibly()
+            if (current != null) {
+                val stillRunning = try {
+                    current.exitValue()
+                    false
+                } catch (_: IllegalThreadStateException) {
+                    true
+                }
+                if (stillRunning) current.destroyForcibly()
+            }
         } catch (error: Exception) {
             Log.w(TAG, "Error stopping Slipstream: ${error.message}")
             try { current?.destroyForcibly() } catch (_: Exception) {}
