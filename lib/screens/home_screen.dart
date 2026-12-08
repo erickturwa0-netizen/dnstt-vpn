@@ -67,10 +67,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _loadSuperDnsSettings() async {
     final prefs = await SharedPreferences.getInstance();
+    var savedResolver = (prefs.getString('home_superdns_resolver') ?? '169.255.187.58:53').trim();
+    // Migrate the previous app default, but preserve any other user-entered resolver.
+    if (const {'8.8.8.8', '8.8.8.8:53', 'udp://8.8.8.8'}.contains(savedResolver.toLowerCase())) {
+      savedResolver = '169.255.187.58:53';
+      await prefs.setString('home_superdns_resolver', savedResolver);
+    }
     if (!mounted) return;
     setState(() {
       _superDnsEnabled = prefs.getBool('home_superdns_enabled') ?? false;
-      _superDnsResolver.text = prefs.getString('home_superdns_resolver') ?? '169.255.187.58:53';
+      _superDnsResolver.text = savedResolver;
       _superDnsFrequency = ((prefs.getInt('home_superdns_frequency') ?? 3).clamp(1, 10)).toInt();
       _superDnsLoading = false;
     });
