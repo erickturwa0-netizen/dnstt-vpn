@@ -140,7 +140,7 @@ class ServerProvider extends ChangeNotifier {
           if (name.isEmpty || domain.isEmpty || (!isSlipstream && pubkey.isEmpty) ||
               sshUser.isEmpty || sshPass.isEmpty || sshHost.isEmpty ||
               sshPort < 1 || sshPort > 65535 || !ns.endsWith(':53')) {
-            debugPrint('ETUZA: skipped invalid DNSTT profile "$name"');
+            debugPrint('ETUZA: skipped invalid DNS-tunnel profile "$name"');
             continue;
           }
 
@@ -167,7 +167,7 @@ class ServerProvider extends ChangeNotifier {
           parsed.add(Server.fromJson(normalized));
         }
         if (parsed.isEmpty && serverRows.isNotEmpty) {
-          throw const FormatException('No compatible active DNSTT + SSH profiles were found in ETUZA Server Manager');
+          throw const FormatException('No compatible active DNSTT + SSH or Slipstream + SSH profiles were found in ETUZA Server Manager');
         }
         _remoteServers = parsed;
         _lastUpdatedCount = parsed.length;
