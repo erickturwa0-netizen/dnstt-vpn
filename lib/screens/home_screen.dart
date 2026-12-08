@@ -51,7 +51,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _superDnsFrequency = 3;
   bool _superDnsLoading = true;
   bool _superDnsSaving = false;
-  final TextEditingController _superDnsResolver = TextEditingController(text: '8.8.8.8:53');
+  final TextEditingController _superDnsResolver = TextEditingController(text: '169.255.187.58:53');
 
   @override
   void initState() {
@@ -70,7 +70,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
     setState(() {
       _superDnsEnabled = prefs.getBool('home_superdns_enabled') ?? false;
-      _superDnsResolver.text = prefs.getString('home_superdns_resolver') ?? '8.8.8.8:53';
+      _superDnsResolver.text = prefs.getString('home_superdns_resolver') ?? '169.255.187.58:53';
       _superDnsFrequency = ((prefs.getInt('home_superdns_frequency') ?? 3).clamp(1, 10)).toInt();
       _superDnsLoading = false;
     });
@@ -104,6 +104,107 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _editSuperDnsSettings() async {
+    final resolver = TextEditingController(text: _superDnsResolver.text);
+    var frequency = _superDnsFrequency;
+    String? resolverError;
+
+    try {
+      final saved = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (dialogContext, setDialogState) => AlertDialog(
+            backgroundColor: _panel,
+            title: const Text('EDIT SUPER DNS', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: resolver,
+                    keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    style: const TextStyle(color: Colors.white),
+                    onChanged: (_) {
+                      if (resolverError != null) {
+                        setDialogState(() => resolverError = null);
+                      }
+                    },
+                    decoration: InputDecoration(
+                      labelText: 'DNS Resolver',
+                      hintText: '169.255.187.58:53',
+                      errorText: resolverError,
+                      labelStyle: const TextStyle(color: _cyan),
+                      hintStyle: const TextStyle(color: _muted, fontSize: 11),
+                      filled: true,
+                      fillColor: _bg,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<int>(
+                    value: frequency,
+                    dropdownColor: _panelHigh,
+                    decoration: InputDecoration(
+                      labelText: 'Resolver retry checks',
+                      labelStyle: const TextStyle(color: _cyan),
+                      filled: true,
+                      fillColor: _bg,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    items: List.generate(10, (index) => index + 1)
+                        .map((value) => DropdownMenuItem<int>(
+                              value: value,
+                              child: Text('$value', style: const TextStyle(color: Colors.white)),
+                            ))
+                        .toList(),
+                    onChanged: (value) {
+                      if (value != null) setDialogState(() => frequency = value);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'SuperDNS selects a UDP resolver for the active DNSTT connection. It is not a standalone VPN tunnel.',
+                    style: TextStyle(color: _muted, fontSize: 11, height: 1.4),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('CANCEL'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final error = DnsValidator.validate(resolver.text);
+                  if (error != null) {
+                    setDialogState(() => resolverError = error);
+                    return;
+                  }
+                  Navigator.of(dialogContext).pop(true);
+                },
+                child: const Text('SAVE'),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      if (saved == true && mounted) {
+        setState(() {
+          _superDnsResolver.text = DnsValidator.normalize(resolver.text);
+          _superDnsFrequency = frequency;
+        });
+        await _saveSuperDnsSettings();
+      }
+    } finally {
+      resolver.dispose();
+    }
+  }
+
   Widget _superDnsCard(bool connected) {
     return Container(
       padding: const EdgeInsets.all(14),
@@ -118,99 +219,78 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           Container(
-            width: 38, height: 38,
+            width: 38,
+            height: 38,
             decoration: BoxDecoration(color: _blue.withOpacity(.14), borderRadius: BorderRadius.circular(10)),
             child: const Icon(Icons.dns, color: _cyan),
           ),
           const SizedBox(width: 10),
-          const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('SUPER DNS', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, letterSpacing: .8)),
-            SizedBox(height: 3),
-            Text('Custom UDP resolver for DNSTT', style: TextStyle(color: _muted, fontSize: 10)),
-          ])),
+          const Expanded(child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('SUPER DNS', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, letterSpacing: .8)),
+              SizedBox(height: 3),
+              Text('Independent DNS profile for DNSTT', style: TextStyle(color: _muted, fontSize: 10)),
+            ],
+          )),
           Switch(
             value: _superDnsEnabled,
             activeColor: _cyan,
-            onChanged: _superDnsLoading ? null : (value) {
+            onChanged: (_superDnsLoading || _superDnsSaving) ? null : (value) async {
+              if (value) {
+                final error = DnsValidator.validate(_superDnsResolver.text);
+                if (error != null) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+                  return;
+                }
+              }
               setState(() => _superDnsEnabled = value);
-              _saveSuperDnsSettings(validateResolver: value);
+              await _saveSuperDnsSettings(validateResolver: value);
             },
           ),
+          PopupMenuButton<String>(
+            tooltip: 'SuperDNS options',
+            icon: const Icon(Icons.more_vert, color: _muted),
+            onSelected: (action) {
+              if (action == 'edit') _editSuperDnsSettings();
+            },
+            itemBuilder: (menuContext) => const [
+              PopupMenuItem<String>(
+                value: 'edit',
+                child: Row(children: [
+                  Icon(Icons.edit_outlined, size: 18),
+                  SizedBox(width: 10),
+                  Text('Edit'),
+                ]),
+              ),
+            ],
+          ),
         ]),
-        if (_superDnsLoading)
-          const Padding(padding: EdgeInsets.only(top: 10), child: LinearProgressIndicator(minHeight: 2))
-        else if (_superDnsEnabled) ...[
-          const SizedBox(height: 12),
-          TextField(
-            controller: _superDnsResolver,
-            keyboardType: TextInputType.url,
-            autocorrect: false,
-            enableSuggestions: false,
-            style: const TextStyle(color: Colors.white, fontSize: 14),
-            decoration: InputDecoration(
-              labelText: 'Custom DNS Resolver',
-              hintText: 'udp://169.255.187.58 or 8.8.8.8:53',
-              labelStyle: const TextStyle(color: _muted),
-              hintStyle: const TextStyle(color: Colors.white38, fontSize: 11),
-              filled: true,
-              fillColor: _bg,
-              prefixIcon: const Icon(Icons.network_check, color: _cyan),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Row(children: [
-            const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Frequency', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
-              SizedBox(height: 2),
-              Text('Resolver response retry count', style: TextStyle(color: _muted, fontSize: 10)),
-            ])),
-            DropdownButton<int>(
-              value: _superDnsFrequency,
-              dropdownColor: _panelHigh,
-              style: const TextStyle(color: Colors.white),
-              items: List.generate(10, (index) => index + 1)
-                  .map((value) => DropdownMenuItem<int>(value: value, child: Text('$value')))
-                  .toList(),
-              onChanged: (value) {
-                if (value == null) return;
-                setState(() => _superDnsFrequency = value);
-                _saveSuperDnsSettings();
-              },
-            ),
-          ]),
-          const SizedBox(height: 8),
-          SizedBox(
-            width: double.infinity,
-            height: 42,
-            child: OutlinedButton.icon(
-              onPressed: _superDnsSaving || _superDnsLoading
-                  ? null
-                  : () => _saveSuperDnsSettings(),
-              icon: _superDnsSaving
-                  ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.save_outlined, size: 17),
-              label: const Text('SAVE SUPER DNS SETTINGS'),
-            ),
-          ),
-          const SizedBox(height: 7),
-          Text(
-            connected
-                ? 'VPN is connected. Changes apply after disconnecting and connecting again.'
-                : 'Requires a working DNSTT profile and a reachable UDP DNS resolver. DNS alone is not a VPN tunnel.',
-            style: const TextStyle(color: _muted, fontSize: 10, height: 1.35),
-          ),
-        ] else ...[
+        if (_superDnsLoading || _superDnsSaving)
           const Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: Text('OFF — ETUZA will use the DNS resolver saved in the selected server profile.',
-              style: TextStyle(color: _muted, fontSize: 11)),
+            padding: EdgeInsets.only(top: 8),
+            child: LinearProgressIndicator(minHeight: 2),
           ),
-        ],
+        const SizedBox(height: 6),
+        Text(
+          _superDnsEnabled
+              ? 'ON • ${_superDnsResolver.text} • checks: $_superDnsFrequency'
+              : 'OFF • ${_superDnsResolver.text}',
+          style: const TextStyle(color: _muted, fontSize: 11),
+        ),
+        if (_superDnsEnabled)
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Text(
+              connected
+                  ? 'Changes apply after disconnecting and reconnecting.'
+                  : 'Uses the configured resolver first, then connection fallbacks if it is unreachable.',
+              style: const TextStyle(color: _muted, fontSize: 10, height: 1.35),
+            ),
+          ),
       ]),
     );
   }
-
 
   Widget _boosterStatusCard(bool connected) {
     return Container(
