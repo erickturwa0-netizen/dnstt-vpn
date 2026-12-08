@@ -27,6 +27,11 @@ dependencies:
   cryptography: ^2.7.0
   path: ^1.9.0
 
+# Keep app_links on the Gradle-compatible 6.4.0 release for Flutter 3.24.5.
+# supabase_flutter accepts >=6.2.0 <8.0.0, so deep-link auth stays supported.
+dependency_overrides:
+  app_links: 6.4.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
