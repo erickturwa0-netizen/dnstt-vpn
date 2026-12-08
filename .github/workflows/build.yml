@@ -165,6 +165,11 @@ jobs:
           chmod 755 "$SLIPSTREAM_LIB"
           ls -lh "$SLIPSTREAM_LIB"
 
+      - name: Install native OpenSSL development files for picoquic
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config
+
       - name: Build Slipstream Android ARMv7 client from pinned Rust source
         run: |
           set -euo pipefail
