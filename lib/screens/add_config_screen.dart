@@ -26,7 +26,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     text: (widget.edit?.sshPort ?? 22).toString(),
   );
   late final _dns = TextEditingController(
-    text: widget.edit?.nameserver ?? '8.8.8.8:53',
+    text: widget.edit?.nameserver ?? '169.255.187.58:53',
   );
 
   bool _obscure = true;
@@ -296,10 +296,10 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             errorText: _dnsError,
             suffixIcon: TextButton(
               onPressed: _readOnly ? null : () {
-                _dns.text = '8.8.8.8:53';
+                _dns.text = '169.255.187.58:53';
                 setState(() => _dnsError = null);
               },
-              child: const Text('Local', style: TextStyle(color: _accent)),
+              child: const Text('Default', style: TextStyle(color: _accent)),
             ),
           ),
           _sectionTitle('SSH Credentials'),

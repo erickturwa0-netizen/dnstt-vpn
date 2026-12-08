@@ -119,7 +119,7 @@ class ServerProvider extends ChangeNotifier {
               (item['ssh_port'] as num?)?.toInt() ?? 22;
           var ns = (item['resolver'] as String? ??
                   item['nameserver'] as String? ??
-                  '8.8.8.8:53').trim();
+                  '169.255.187.58:53').trim();
           if (ns.toLowerCase().startsWith('udp://')) ns = ns.substring(6);
           if (ns.isNotEmpty && !ns.contains(':')) ns = '${ns}:53';
 
@@ -275,7 +275,7 @@ class ServerProvider extends ChangeNotifier {
             profile['sshHost'] as String? ?? '').trim();
     final sshPort = (profile['ssh_port'] as num?)?.toInt() ??
         (profile['sshPort'] as num?)?.toInt() ?? 22;
-    final nameserver = DnsValidator.normalize((profile['nameserver'] as String? ?? '').trim());
+    final nameserver = DnsValidator.normalize((profile['nameserver'] as String? ?? '169.255.187.58:53').trim());
 
     if (name.isEmpty || domain.isEmpty || pubkey.isEmpty ||
         sshUser.isEmpty || sshPass.isEmpty || sshHost.isEmpty ||
