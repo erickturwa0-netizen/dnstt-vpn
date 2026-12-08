@@ -6,7 +6,7 @@ import 'device_identity.dart';
 
 class AccessCodeService {
   static const String _endpoint =
-      'https://etuza.floot.app/_api/access-redeem';
+      'https://etuza-tunnel-plus-web.vercel.app/api/access-redeem';
 
   static Future<DateTime?> redeem(String code) async {
     final deviceId = await DeviceIdentity.getAccessDeviceId();

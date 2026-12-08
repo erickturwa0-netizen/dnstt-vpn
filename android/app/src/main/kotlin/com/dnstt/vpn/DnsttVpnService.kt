@@ -221,7 +221,7 @@ class DnsttVpnService : VpnService() {
         var connection: HttpURLConnection? = null
         return try {
             val encodedId = java.net.URLEncoder.encode(deviceId, "UTF-8")
-            connection = (URL("https://etuza.floot.app/_api/access-policy?deviceId=$encodedId").openConnection() as HttpURLConnection).apply {
+            connection = (URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 7_000
                 readTimeout = 7_000
@@ -268,7 +268,7 @@ class DnsttVpnService : VpnService() {
             }
             // Recheck periodically so an administrator can enable the gate while
             // this VPN session is already connected.
-            scheduleAccessPolicyCheck(deviceId, 60_000L)
+            scheduleAccessPolicyCheck(deviceId, 15_000L)
             return
         }
 
@@ -301,8 +301,13 @@ class DnsttVpnService : VpnService() {
         }
         if (!accessGracePending) {
             accessGracePending = true
-            val graceSeconds = policy.optInt("graceSeconds", 60).coerceIn(15, 300)
-            emitLog("INFO", "Access code is required; allowing a $graceSeconds-second grace period")
+            val graceSeconds = policy.optInt("graceSeconds", 60).coerceIn(0, 300)
+            if (policy.optBoolean("blocked", false) || graceSeconds <= 0) {
+                emitLog("WARN", "The saved one-time grace period has expired; access code is required now")
+                requireAccessCode()
+                return
+            }
+            emitLog("INFO", "Access code is required; ${graceSeconds}s remain in the one-time grace period")
             scheduleAccessPolicyCheck(deviceId, graceSeconds * 1_000L)
             return
         }
