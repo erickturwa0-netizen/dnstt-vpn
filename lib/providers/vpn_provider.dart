@@ -108,6 +108,10 @@ class VpnProvider extends ChangeNotifier {
           _stage = 'Connecting DNSTT...';
           _status = VpnStatus.connecting;
           break;
+        case 'slipstream_started':
+          _stage = 'Connecting Slipstream...';
+          _status = VpnStatus.connecting;
+          break;
         case 'ssh_connected':
           _stage = 'SSH authenticated';
           _status = VpnStatus.connecting;
@@ -117,7 +121,6 @@ class VpnProvider extends ChangeNotifier {
           _status = VpnStatus.degraded;
           break;
         case 'tunnel_started':
-          // The outer DNSTT transport remains DNS over UDP.
           _markTunnelConnected();
           break;
         case 'access_code_required':
