@@ -141,12 +141,13 @@ class ConfigScreen extends StatelessWidget {
                                 Text(server.configLocked ? 'Edit (Read-only)' : 'Edit'),
                               ]),
                             ),
-                            const PopupMenuItem<String>(
+                            PopupMenuItem<String>(
                               value: 'export',
+                              enabled: !server.configLocked,
                               child: Row(children: [
-                                Icon(Icons.ios_share, size: 18),
-                                SizedBox(width: 10),
-                                Text('Export'),
+                                Icon(server.configLocked ? Icons.lock : Icons.ios_share, size: 18),
+                                const SizedBox(width: 10),
+                                Text(server.configLocked ? 'Export (Blocked)' : 'Export'),
                               ]),
                             ),
                             const PopupMenuItem<String>(
