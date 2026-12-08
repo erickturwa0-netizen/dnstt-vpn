@@ -155,6 +155,27 @@ jobs:
           chmod 755 "$SLIPSTREAM_LIB"
           ls -lh "$SLIPSTREAM_LIB"
 
+      - name: Build Slipstream Android ARMv7 client from pinned Rust source
+        run: |
+          set -euo pipefail
+          SLIPSTREAM_SRC="$RUNNER_TEMP/slipstream-rust"
+          JNI_LIBS="$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
+          git clone --filter=blob:none https://github.com/Mygod/slipstream-rust.git "$SLIPSTREAM_SRC"
+          git -C "$SLIPSTREAM_SRC" checkout 7de506b222c83ae97a19a618e33fe26899af1bd5
+          cd "$SLIPSTREAM_SRC"
+          cargo ndk -t armeabi-v7a --platform 24 build --release \
+            --package slipstream-client --features openssl-vendored
+          SLIPSTREAM_BIN="$SLIPSTREAM_SRC/target/armv7-linux-androideabi/release/slipstream-client"
+          SLIPSTREAM_LIB="$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
+          test -s "$SLIPSTREAM_BIN"
+          mkdir -p "$(dirname "$SLIPSTREAM_LIB")"
+          install -m 755 "$SLIPSTREAM_BIN" "$SLIPSTREAM_LIB"
+          file "$SLIPSTREAM_LIB"
+          readelf -h "$SLIPSTREAM_LIB" | tee "$GITHUB_WORKSPACE/slipstream_armv7_elf.txt"
+          grep -q 'Class:.*ELF32' "$GITHUB_WORKSPACE/slipstream_armv7_elf.txt"
+          grep -q 'Machine:.*ARM' "$GITHUB_WORKSPACE/slipstream_armv7_elf.txt"
+          ls -lh "$SLIPSTREAM_LIB"
+
       - name: Configure Maven Central mirror
         run: |
           python3 - <<'PY'
@@ -233,6 +254,7 @@ jobs:
           grep -q 'lib/arm64-v8a/' apk_contents.txt
           grep -q 'lib/armeabi-v7a/' apk_contents.txt
           grep -q 'lib/arm64-v8a/libslipstream_client.so' apk_contents.txt
+          grep -q 'lib/armeabi-v7a/libslipstream_client.so' apk_contents.txt
           SIZE=$(stat -c%s "$APK")
           MAX=$((30 * 1024 * 1024))
           echo "APK size: $SIZE bytes (maximum: $MAX bytes)"
