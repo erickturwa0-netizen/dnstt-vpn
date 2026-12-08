@@ -165,18 +165,28 @@ jobs:
           cp "$SLIPSTREAM_SRC/Cargo.lock" "$BOOTSTRAP/Cargo.lock"
 
           export ANDROID_ABI=arm64-v8a
-          cargo ndk -t arm64-v8a --platform 24 build --manifest-path "$BOOTSTRAP/Cargo.toml" --release
-          find "$SLIPSTREAM_SRC/target" -type f -path '*/openssl-sys-*/output' -print
-          OPENSSL_OUTPUT="$(find "$SLIPSTREAM_SRC/target" -type f -path '*/openssl-sys-*/output' | grep 'aarch64-linux-android' | head -n 1)"
-          if [ -z "$OPENSSL_OUTPUT" ]; then
-            echo "Could not locate openssl-sys build output for aarch64-linux-android"
-            find "$SLIPSTREAM_SRC/target" -type f \( -name 'libcrypto.a' -o -name 'libssl.a' \) -print
-            exit 1
+          cargo ndk -t arm64-v8a --platform 24 build --manifest-path "$BOOTSTRAP/Cargo.toml" --target-dir "$SLIPSTREAM_SRC/target" --release
+          echo "Cargo target directory: $CARGO_TARGET_DIR"
+          echo "OpenSSL output files under runner temp:"
+          find "$RUNNER_TEMP" -type f -path '*/openssl-sys-*/output' -print || true
+          echo "OpenSSL libraries under runner temp:"
+          find "$RUNNER_TEMP" -type f \( -name 'libcrypto.a' -o -name 'libssl.a' \) -print || true
+          OPENSSL_OUTPUT="$(find "$RUNNER_TEMP" -type f -path '*/openssl-sys-*/output' | grep 'aarch64-linux-android' | head -n 1 || true)"
+          if [ -n "$OPENSSL_OUTPUT" ]; then
+            echo "OpenSSL ARM64 build output: $OPENSSL_OUTPUT"
+            cat "$OPENSSL_OUTPUT"
+            export DEP_OPENSSL_ROOT="$(sed -n 's/^cargo:root=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
+            export DEP_OPENSSL_INCLUDE="$(sed -n 's/^cargo:include=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
+          else
+            OPENSSL_CRYPTO_LIBRARY="$(find "$RUNNER_TEMP" -type f -path '*aarch64-linux-android*' -name 'libcrypto.a' | head -n 1 || true)"
+            OPENSSL_SSL_LIBRARY="$(find "$RUNNER_TEMP" -type f -path '*aarch64-linux-android*' -name 'libssl.a' | head -n 1 || true)"
+            if [ -z "$OPENSSL_CRYPTO_LIBRARY" ] || [ -z "$OPENSSL_SSL_LIBRARY" ]; then
+              echo "No Android ARM64 OpenSSL static libraries found. Full search results above."
+              exit 1
+            fi
+            DEP_OPENSSL_ROOT="$(dirname "$(dirname "$OPENSSL_CRYPTO_LIBRARY")")"
+            DEP_OPENSSL_INCLUDE="$DEP_OPENSSL_ROOT/include"
           fi
-          echo "OpenSSL ARM64 build output: $OPENSSL_OUTPUT"
-          cat "$OPENSSL_OUTPUT"
-          export DEP_OPENSSL_ROOT="$(sed -n 's/^cargo:root=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
-          export DEP_OPENSSL_INCLUDE="$(sed -n 's/^cargo:include=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
           export DEP_OPENSSL_ROOT DEP_OPENSSL_INCLUDE
           export OPENSSL_ROOT_DIR="$DEP_OPENSSL_ROOT"
           export OPENSSL_INCLUDE_DIR="$DEP_OPENSSL_INCLUDE"
@@ -185,28 +195,33 @@ jobs:
           export OPENSSL_SSL_LIBRARY="$(find "$DEP_OPENSSL_ROOT" -type f -name 'libssl.a' | head -n 1)"
           if [ -z "$OPENSSL_CRYPTO_LIBRARY" ] || [ -z "$OPENSSL_SSL_LIBRARY" ]; then
             echo "OpenSSL static libraries missing under $DEP_OPENSSL_ROOT"
-            find "$SLIPSTREAM_SRC/target" -type f \( -name 'libcrypto.a' -o -name 'libssl.a' \) -print
             exit 1
           fi
+          echo "Resolved OpenSSL ARM64 root: $DEP_OPENSSL_ROOT"
           echo "OpenSSL ARM64 root: $DEP_OPENSSL_ROOT"
           echo "OpenSSL ARM64 crypto: $OPENSSL_CRYPTO_LIBRARY"
           echo "OpenSSL ARM64 ssl: $OPENSSL_SSL_LIBRARY"
 
           export PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build/arm64-v8a"
-          cargo ndk -t arm64-v8a --platform 24 build -p slipstream-client --bin slipstream-client --release --features openssl-vendored,picoquic-minimal-build 2>&1 | tee "$GITHUB_WORKSPACE/slipstream_build.log"
+          cargo ndk -t arm64-v8a --platform 24 build --target-dir "$SLIPSTREAM_SRC/target" -p slipstream-client --bin slipstream-client --release --features openssl-vendored,picoquic-minimal-build 2>&1 | tee "$GITHUB_WORKSPACE/slipstream_build.log"
 
           export ANDROID_ABI=armeabi-v7a
-          cargo ndk -t armeabi-v7a --platform 24 build --manifest-path "$BOOTSTRAP/Cargo.toml" --release
-          OPENSSL_OUTPUT="$(find "$SLIPSTREAM_SRC/target" -type f -path '*/openssl-sys-*/output' | grep 'armv7-linux-androideabi' | head -n 1)"
-          if [ -z "$OPENSSL_OUTPUT" ]; then
-            echo "Could not locate openssl-sys build output for armv7-linux-androideabi"
-            find "$SLIPSTREAM_SRC/target" -type f \( -name 'libcrypto.a' -o -name 'libssl.a' \) -print
-            exit 1
+          cargo ndk -t armeabi-v7a --platform 24 build --manifest-path "$BOOTSTRAP/Cargo.toml" --target-dir "$SLIPSTREAM_SRC/target" --release
+          OPENSSL_OUTPUT="$(find "$RUNNER_TEMP" -type f -path '*/openssl-sys-*/output' | grep 'armv7-linux-androideabi' | head -n 1 || true)"
+          if [ -n "$OPENSSL_OUTPUT" ]; then
+            export DEP_OPENSSL_ROOT="$(sed -n 's/^cargo:root=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
+            export DEP_OPENSSL_INCLUDE="$(sed -n 's/^cargo:include=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
+          else
+            OPENSSL_CRYPTO_LIBRARY="$(find "$RUNNER_TEMP" -type f -path '*armv7-linux-androideabi*' -name 'libcrypto.a' | head -n 1 || true)"
+            OPENSSL_SSL_LIBRARY="$(find "$RUNNER_TEMP" -type f -path '*armv7-linux-androideabi*' -name 'libssl.a' | head -n 1 || true)"
+            if [ -z "$OPENSSL_CRYPTO_LIBRARY" ] || [ -z "$OPENSSL_SSL_LIBRARY" ]; then
+              echo "No Android ARMv7 OpenSSL static libraries found."
+              find "$RUNNER_TEMP" -type f \( -name 'libcrypto.a' -o -name 'libssl.a' \) -print || true
+              exit 1
+            fi
+            DEP_OPENSSL_ROOT="$(dirname "$(dirname "$OPENSSL_CRYPTO_LIBRARY")")"
+            DEP_OPENSSL_INCLUDE="$DEP_OPENSSL_ROOT/include"
           fi
-          echo "OpenSSL ARMv7 build output: $OPENSSL_OUTPUT"
-          cat "$OPENSSL_OUTPUT"
-          export DEP_OPENSSL_ROOT="$(sed -n 's/^cargo:root=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
-          export DEP_OPENSSL_INCLUDE="$(sed -n 's/^cargo:include=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
           export DEP_OPENSSL_ROOT DEP_OPENSSL_INCLUDE
           export OPENSSL_ROOT_DIR="$DEP_OPENSSL_ROOT"
           export OPENSSL_INCLUDE_DIR="$DEP_OPENSSL_INCLUDE"
@@ -215,15 +230,15 @@ jobs:
           export OPENSSL_SSL_LIBRARY="$(find "$DEP_OPENSSL_ROOT" -type f -name 'libssl.a' | head -n 1)"
           if [ -z "$OPENSSL_CRYPTO_LIBRARY" ] || [ -z "$OPENSSL_SSL_LIBRARY" ]; then
             echo "OpenSSL static libraries missing under $DEP_OPENSSL_ROOT"
-            find "$SLIPSTREAM_SRC/target" -type f \( -name 'libcrypto.a' -o -name 'libssl.a' \) -print
             exit 1
           fi
+          echo "Resolved OpenSSL ARMv7 root: $DEP_OPENSSL_ROOT"
           echo "OpenSSL ARMv7 root: $DEP_OPENSSL_ROOT"
           echo "OpenSSL ARMv7 crypto: $OPENSSL_CRYPTO_LIBRARY"
           echo "OpenSSL ARMv7 ssl: $OPENSSL_SSL_LIBRARY"
 
           export PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build/armeabi-v7a"
-          cargo ndk -t armeabi-v7a --platform 24 build -p slipstream-client --bin slipstream-client --release --features openssl-vendored,picoquic-minimal-build 2>&1 | tee -a "$GITHUB_WORKSPACE/slipstream_build.log"
+          cargo ndk -t armeabi-v7a --platform 24 build --target-dir "$SLIPSTREAM_SRC/target" -p slipstream-client --bin slipstream-client --release --features openssl-vendored,picoquic-minimal-build 2>&1 | tee -a "$GITHUB_WORKSPACE/slipstream_build.log"
           install -m 755 "$SLIPSTREAM_SRC/target/aarch64-linux-android/release/slipstream-client" "$JNI_LIBS/arm64-v8a/libslipstream_client.so"
           install -m 755 "$SLIPSTREAM_SRC/target/armv7-linux-androideabi/release/slipstream-client" "$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
           file "$JNI_LIBS/arm64-v8a/libslipstream_client.so" "$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
