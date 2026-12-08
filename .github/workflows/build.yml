@@ -238,7 +238,7 @@ jobs:
           }
           '''
           if "fn find_openssl_archive(" not in source:
-              source = source.rstrip() + "\\n\\n" + helper
+              source = source.rstrip() + chr(10) * 2 + helper
           path.write_text(source)
           PY
           cd "$SLIPSTREAM_SRC"
