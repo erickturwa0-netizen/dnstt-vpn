@@ -161,13 +161,46 @@ class VpnProvider extends ChangeNotifier {
     });
   }
 
-  Future<void> connect(Server server) async {
-    if (_accessCodeRequired) {
-      _lastError = 'Enter the access code before reconnecting.';
+  Future<bool> _refreshAccessGateState() async {
+    if (!_accessCodeRequired) return true;
+    try {
+      final policy = await AccessCodeService.checkPolicy();
+      final enabled = policy['enabled'] == true;
+      final allowed = policy['allowed'] == true;
+      if (!enabled || allowed) {
+        _accessCodeRequired = false;
+        _lastError = null;
+        _addLog(!enabled
+            ? 'ACCESS GATE: administrator switched the gate OFF; reconnect is allowed'
+            : 'ACCESS GATE: this device has a valid active authorization');
+        notifyListeners();
+        return true;
+      }
+      _lastError = 'Access Code Gate is ON. Enter a valid one-time code to reconnect.';
+      _addLog('ACCESS GATE: server still requires a valid code');
       notifyListeners();
-      return;
+      return false;
+    } catch (error) {
+      _lastError = 'Cannot verify the access policy. Connection remains blocked for safety: $error';
+      _addLog('ACCESS GATE CHECK FAILED: $error');
+      notifyListeners();
+      return false;
     }
+  }
+
+  Future<bool> refreshAccessGate() async {
+    final server = _connectedServer;
+    final allowed = await _refreshAccessGateState();
+    if (!allowed) return false;
+    if (server != null && _status == VpnStatus.disconnected) {
+      await connect(server);
+    }
+    return true;
+  }
+
+  Future<void> connect(Server server) async {
     if (_status == VpnStatus.connecting || _status == VpnStatus.connected) return;
+    if (_accessCodeRequired && !await _refreshAccessGateState()) return;
 
     final expiry = server.configExpiresAt;
     if (expiry != null && !DateTime.now().isBefore(expiry)) {

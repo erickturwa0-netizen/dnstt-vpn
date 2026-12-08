@@ -8,6 +8,33 @@ class AccessCodeService {
   static const String _endpoint =
       'https://etuza-tunnel-plus-web.vercel.app/api/access-redeem';
 
+  static Future<Map<String, dynamic>> checkPolicy() async {
+    final deviceId = await DeviceIdentity.getAccessDeviceId();
+    final uri = Uri.https(
+      'etuza-tunnel-plus-web.vercel.app',
+      '/api/access-policy',
+      {'deviceId': deviceId},
+    );
+    final response = await http.get(uri, headers: const {'Cache-Control': 'no-cache'})
+        .timeout(const Duration(seconds: 10));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception('Access policy check failed (HTTP ${response.statusCode}).');
+    }
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic> && decoded.containsKey('json')) {
+        decoded = decoded['json'];
+      }
+    } catch (_) {
+      throw Exception('The access server returned an unreadable policy response.');
+    }
+    if (decoded is! Map<String, dynamic> || !decoded.containsKey('enabled') || !decoded.containsKey('allowed')) {
+      throw Exception('The access server returned an incomplete policy response.');
+    }
+    return decoded;
+  }
+
   static Future<DateTime?> redeem(String code) async {
     final deviceId = await DeviceIdentity.getAccessDeviceId();
     final response = await http

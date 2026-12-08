@@ -278,10 +278,13 @@ class DnsttVpnService : VpnService() {
             accessGracePending = false
             val expiryText = policy.optString("expiresAt", "")
             val expiryMillis = try {
-                java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
-                    timeZone = java.util.TimeZone.getTimeZone("UTC")
-                }.parse(expiryText)?.time ?: 0L
-            } catch (_: Exception) { 0L }
+                // Supabase JSONB timestamptz uses ISO-8601 with an explicit UTC
+                // offset and may include microseconds. OffsetDateTime handles both
+                // "+00:00" and "Z" forms without silently dropping the expiry.
+                java.time.OffsetDateTime.parse(expiryText).toInstant().toEpochMilli()
+            } catch (_: Exception) {
+                try { java.time.Instant.parse(expiryText).toEpochMilli() } catch (_: Exception) { 0L }
+            }
             val untilExpiry = if (expiryMillis > 0L) {
                 (expiryMillis - System.currentTimeMillis()).coerceAtLeast(5_000L)
             } else {

@@ -415,6 +415,23 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ]),
               actions: [
+                TextButton.icon(
+                  onPressed: submitting ? null : () async {
+                    setDialogState(() { submitting = true; errorText = null; });
+                    final allowed = await vpn.refreshAccessGate();
+                    if (!mounted) return;
+                    if (allowed) {
+                      Navigator.of(dialogContext).pop();
+                    } else {
+                      setDialogState(() {
+                        submitting = false;
+                        errorText = vpn.lastError ?? 'Access code is still required.';
+                      });
+                    }
+                  },
+                  icon: const Icon(Icons.refresh, size: 17),
+                  label: const Text('CHECK AGAIN'),
+                ),
                 FilledButton.icon(
                   onPressed: submitting ? null : () async {
                     setDialogState(() { submitting = true; errorText = null; });
