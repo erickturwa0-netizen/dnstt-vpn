@@ -74,7 +74,7 @@ jobs:
             sed -i 's/compileSdk = .*/compileSdk = 35/' android/app/build.gradle || true
             sed -i '/ndk {/,/}/d' android/app/build.gradle || true
             sed -i '/abiFilters/d' android/app/build.gradle || true
-            sed -i '/defaultConfig {/a\        ndk { abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64" }' android/app/build.gradle
+            sed -i '/defaultConfig {/a\        ndk { abiFilters "armeabi-v7a", "arm64-v8a", "x86_64" }' android/app/build.gradle
             sed -i '/targetCompatibility = JavaVersion.VERSION_17/a\        coreLibraryDesugaringEnabled true' android/app/build.gradle
             sed -i "/implementation \"org.jetbrains.kotlin:kotlin-stdlib:1.9.22\"/a\\    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'" android/app/build.gradle
             sed -i 's/minifyEnabled false/minifyEnabled true/' android/app/build.gradle
@@ -112,7 +112,7 @@ jobs:
       - name: Set up Rust Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android, armv7-linux-androideabi, i686-linux-android, x86_64-linux-android
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
 
       - name: Set up Android SDK and NDK
         uses: android-actions/setup-android@v3
@@ -144,13 +144,9 @@ jobs:
             build --release 2>&1 | tee -a "$GITHUB_WORKSPACE/rust_build_log.txt"
           test -s "$JNI_LIBS/arm64-v8a/libetuza_tun2socks.so"
           test -s "$JNI_LIBS/armeabi-v7a/libetuza_tun2socks.so"
-          cargo ndk -t x86 --platform 21 \
-            -o "$JNI_LIBS" \
-            build --release 2>&1 | tee -a "$GITHUB_WORKSPACE/rust_build_log.txt"
           cargo ndk -t x86_64 --platform 21 \
             -o "$JNI_LIBS" \
             build --release 2>&1 | tee -a "$GITHUB_WORKSPACE/rust_build_log.txt"
-          test -s "$JNI_LIBS/x86/libetuza_tun2socks.so"
           test -s "$JNI_LIBS/x86_64/libetuza_tun2socks.so"
 
       - name: Fetch pinned Slipstream Android ARM64 client
@@ -265,12 +261,8 @@ jobs:
           grep -q 'Machine:.*ARM' "$GITHUB_WORKSPACE/slipstream_armv7_elf.txt"
           ls -lh "$SLIPSTREAM_LIB"
 
-          for ABI in x86 x86_64; do
+          for ABI in x86_64; do
             case "$ABI" in
-              x86)
-                TARGET_TRIPLE="i686-linux-android"
-                ANDROID_CLANG="i686-linux-android21-clang"
-                ;;
               x86_64)
                 TARGET_TRIPLE="x86_64-linux-android"
                 ANDROID_CLANG="x86_64-linux-android21-clang"
@@ -355,11 +347,11 @@ jobs:
           echo "ETUZA_KEY_ALIAS=$ETUZA_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ETUZA_KEY_PASSWORD=$ETUZA_KEY_PASSWORD" >> "$GITHUB_ENV"
 
-      - name: Build universal ARMv7 + ARM64 + x86 + x86_64 APK
+      - name: Build universal ARMv7 + ARM64 + x86_64 APK
         run: |
           set -o pipefail
           for attempt in 1 2 3; do
-            if flutter build apk --release --target-platform android-arm,android-arm64,android-x86,android-x64 2>&1 | tee -a build_log.txt; then
+            if flutter build apk --release --target-platform android-arm,android-arm64,android-x64 2>&1 | tee -a build_log.txt; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
@@ -376,11 +368,9 @@ jobs:
           unzip -l "$APK" > apk_contents.txt
           grep -q 'lib/arm64-v8a/' apk_contents.txt
           grep -q 'lib/armeabi-v7a/' apk_contents.txt
-          grep -q 'lib/x86/' apk_contents.txt
           grep -q 'lib/x86_64/' apk_contents.txt
           grep -q 'lib/arm64-v8a/libslipstream_client.so' apk_contents.txt
           grep -q 'lib/armeabi-v7a/libslipstream_client.so' apk_contents.txt
-          grep -q 'lib/x86/libslipstream_client.so' apk_contents.txt
           grep -q 'lib/x86_64/libslipstream_client.so' apk_contents.txt
           SIZE=$(stat -c%s "$APK")
           MAX=$((60 * 1024 * 1024))
