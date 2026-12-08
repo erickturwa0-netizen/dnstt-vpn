@@ -1,4 +1,4 @@
-name: Publish ETUZA TUNNEL PLUS Universal Build 575
+name: Publish ETUZA TUNNEL PLUS v597
 
 on:
   workflow_dispatch:
@@ -15,12 +15,12 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - name: Download Universal Build 575 artifact
+      - name: Download ETUZA v597 universal APK artifact
         uses: actions/download-artifact@v4
         with:
           name: etuza-tunnel-plus-universal-apk
           repository: erickturwa0-netizen/dnstt-vpn
-          run-id: 47283206005
+          run-id: 48028549440
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: downloaded
 
@@ -52,15 +52,15 @@ jobs:
             --ks-key-alias "$ETUZA_KEY_ALIAS" \
             --ks-pass env:ETUZA_KEYSTORE_PASSWORD \
             --key-pass env:ETUZA_KEY_PASSWORD \
-            --out release/ETUZA-TUNNEL-PLUS-Universal-v575.apk "$APK"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ETUZA-TUNNEL-PLUS-Universal-v575.apk
+            --out release/ETUZA-TUNNEL-PLUS-v597.apk "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose release/ETUZA-TUNNEL-PLUS-v597.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v575
-          name: ETUZA TUNNEL PLUS Universal v575
+          tag_name: v597
+          name: ETUZA TUNNEL PLUS v597
           target_commitish: main
-          files: release/ETUZA-TUNNEL-PLUS-Universal-v575.apk
+          files: release/ETUZA-TUNNEL-PLUS-v597.apk
           fail_on_unmatched_files: true
           generate_release_notes: true
