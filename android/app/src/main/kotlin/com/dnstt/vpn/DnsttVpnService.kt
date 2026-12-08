@@ -834,9 +834,9 @@ class DnsttVpnService : VpnService() {
 
                     emitLog(
                         "INFO",
-                        "TCP PROBE: waiting for SSH banner and authentication over DNSTT (15-second timeout)"
+                        "TCP PROBE: waiting for SSH banner and authentication over DNSTT (45-second timeout)"
                     )
-                    candidateSession.connect(15000)
+                    candidateSession.connect(45000)
                     if (!candidateSession.isConnected) {
                         throw IllegalStateException("SSH authentication did not establish a session")
                     }
