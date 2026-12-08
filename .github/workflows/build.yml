@@ -1,4 +1,4 @@
-# ETUZA v593: DNS connection-pool Booster + QUIC fallback + usage + SuperDNS + self-update
+# ETUZA: DNS Booster + QUIC fallback + usage + self-update + DNSTT/Slipstream + SSH
 name: Build DNSTT VPN APK
 
 on:
