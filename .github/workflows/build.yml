@@ -137,8 +137,15 @@ jobs:
           cd "$SLIPSTREAM_SRC"
           JNI_LIBS="$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
           mkdir -p "$JNI_LIBS/arm64-v8a" "$JNI_LIBS/armeabi-v7a"
-          cargo ndk -t arm64-v8a --platform 24 build -p slipstream-client --release --features slipstream-client/openssl-vendored 2>&1 | tee "$GITHUB_WORKSPACE/slipstream_build.log"
-          cargo ndk -t armeabi-v7a --platform 24 build -p slipstream-client --release --features slipstream-client/openssl-vendored 2>&1 | tee -a "$GITHUB_WORKSPACE/slipstream_build.log"
+          export PICOQUIC_AUTO_BUILD=1
+          export BUILD_TYPE=Release
+          export ANDROID_PLATFORM=android-24
+          export ANDROID_ABI=arm64-v8a
+          export PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build/arm64-v8a"
+          cargo ndk -t arm64-v8a --platform 24 build -p slipstream-client --bin slipstream-client --release --features openssl-vendored,picoquic-minimal-build 2>&1 | tee "$GITHUB_WORKSPACE/slipstream_build.log"
+          export ANDROID_ABI=armeabi-v7a
+          export PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build/armeabi-v7a"
+          cargo ndk -t armeabi-v7a --platform 24 build -p slipstream-client --bin slipstream-client --release --features openssl-vendored,picoquic-minimal-build 2>&1 | tee -a "$GITHUB_WORKSPACE/slipstream_build.log"
           install -m 755 "$SLIPSTREAM_SRC/target/aarch64-linux-android/release/slipstream-client" "$JNI_LIBS/arm64-v8a/libslipstream_client.so"
           install -m 755 "$SLIPSTREAM_SRC/target/armv7-linux-androideabi/release/slipstream-client" "$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
           file "$JNI_LIBS/arm64-v8a/libslipstream_client.so" "$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
