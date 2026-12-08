@@ -105,9 +105,16 @@ class ServerProvider extends ChangeNotifier {
           !parsed.any((s) => s.id == _selected!.id))) {
         _selected = servers.isNotEmpty ? servers.first : null;
       }
-      _error = parsed.isEmpty && serverRows.isNotEmpty
-          ? 'No compatible active DNSTT + SSH profiles. Check that the profile has a public key and uses UDP DNS.'
-          : null;
+      if (parsed.isNotEmpty) {
+        _error = null;
+      } else if (serverRows.isEmpty) {
+        _error = 'No enabled server profiles were found on the ETUZA website. Save and enable a DNSTT + SSH profile in the admin website, then try again.';
+      } else if (serverRows.any((item) =>
+          (item['tunnel_type'] as String? ?? '').toLowerCase().contains('slipstream'))) {
+        _error = 'The website returned profiles, but this APK currently supports DNSTT + SSH over UDP only. Slipstream + SSH needs its engine added to the APK.';
+      } else {
+        _error = 'Server profiles were received, but none are compatible. Check that DNSTT profiles have a domain, public key, SSH host, username, password and UDP DNS resolver.';
+      }
       _loading = false;
       notifyListeners();
       return true;
