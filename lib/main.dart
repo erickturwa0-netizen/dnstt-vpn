@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'providers/vpn_provider.dart';
 import 'providers/server_provider.dart';
@@ -17,6 +18,10 @@ void main() async {
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.light,
   ));
+  await Supabase.initialize(
+    url: 'https://vfdiuratrukfsubwldaq.supabase.co',
+    publishableKey: 'sb_publishable_t_cOZ0Z0Z9QlIRQF-2YaLA_xJvLHxc8',
+  );
   await NotificationService.initialize();
   await NotificationService.requestPermission();
   runApp(MultiProvider(
