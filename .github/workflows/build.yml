@@ -172,6 +172,10 @@ jobs:
           JNI_LIBS="$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
           git clone --filter=blob:none https://github.com/Mygod/slipstream-rust.git "$SLIPSTREAM_SRC"
           git -C "$SLIPSTREAM_SRC" checkout 7de506b222c83ae97a19a618e33fe26899af1bd5
+          # The pinned Slipstream revision vendors picoquic as a Git submodule.
+          # Initialize nested sources so its CMakeLists.txt is present for the ARMv7 build.
+          git -C "$SLIPSTREAM_SRC" submodule update --init --recursive
+          test -f "$SLIPSTREAM_SRC/vendor/picoquic/CMakeLists.txt"
           cd "$SLIPSTREAM_SRC"
           cargo ndk -t armeabi-v7a --platform 24 build --release \
             --package slipstream-client --features openssl-vendored
