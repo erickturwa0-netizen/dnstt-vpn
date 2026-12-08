@@ -246,11 +246,12 @@ class DnsttVpnService : VpnService() {
         if (!shouldRun.get()) return
         val policy = fetchAccessPolicy(deviceId)
         if (policy == null) {
-            if (shouldRun.get() && lastKnownPolicyEnabled == true) {
-                emitLog("WARN", "Access policy could not be verified while code enforcement is ON")
+            if (shouldRun.get()) {
+                // Fail closed when policy cannot be verified. Otherwise a device
+                // could keep using a shared SSH profile while intentionally
+                // blocking the website access-policy endpoint.
+                emitLog("WARN", "Access policy could not be verified; disconnecting until the server can confirm whether access is allowed")
                 requireAccessCode()
-            } else if (shouldRun.get()) {
-                scheduleAccessPolicyCheck(deviceId, 10_000L)
             }
             return
         }
