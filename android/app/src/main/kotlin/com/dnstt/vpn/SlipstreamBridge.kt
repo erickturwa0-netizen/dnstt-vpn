@@ -105,13 +105,8 @@ class SlipstreamBridge {
         process = null
         try {
             current?.destroy()
-            if (current != null) {
-                try {
-                    current.waitFor()
-                } catch (_: Exception) {
-                    current.destroyForcibly()
-                }
-            }
+            Thread.sleep(200)
+            if (current != null && isRunning()) current.destroyForcibly()
         } catch (error: Exception) {
             Log.w(TAG, "Error stopping Slipstream: ${error.message}")
             try { current?.destroyForcibly() } catch (_: Exception) {}
