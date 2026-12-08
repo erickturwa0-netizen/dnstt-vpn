@@ -245,7 +245,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           _field(
             _domain,
             'Domain',
-            helper: 'DNSTT tunnel domain',
+            helper: _transport == 'slipstream' ? 'Slipstream tunnel domain' : 'DNSTT tunnel domain',
             suggestions: false,
           ),
           const SizedBox(height: 18),
