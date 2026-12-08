@@ -1,4 +1,4 @@
-# ETUZA v593: DNS connection-pool Booster + QUIC fallback + usage + SuperDNS + self-update
+# ETUZA v598: restore pre-v593 DNS path while retaining website sync and usage
 name: Build DNSTT VPN APK
 
 on:
@@ -125,7 +125,7 @@ jobs:
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           cargo install cargo-ndk --locked
 
-      - name: Rust Booster and QUIC fallback unit tests
+      - name: Rust TUN engine unit tests
         run: cargo test --manifest-path android/app/src/main/rust/etuza-tun2socks/Cargo.toml --lib
 
       - name: Build Rust TUN-to-SOCKS5 engine (ARMv7 + ARM64)
@@ -166,7 +166,7 @@ jobs:
       - name: pub get
         run: flutter pub get
 
-      - name: SuperDNS DNS resolver tests
+      - name: DNS resolver validation tests
         run: flutter test test/utils/dns_validator_test.dart
 
       - name: Dart analyze
