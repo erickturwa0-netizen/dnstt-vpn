@@ -28,11 +28,17 @@ class ConfigScreen extends StatelessWidget {
                   final messenger = ScaffoldMessenger.of(context);
                   final ok = await servers.updateServers();
                   if (!context.mounted) return;
+                  final foundServers = ok && servers.lastUpdatedCount > 0;
+                  final message = foundServers
+                      ? 'Servers updated - ${servers.lastUpdatedCount} server(s) found'
+                      : servers.error ??
+                          (ok
+                              ? 'No compatible servers were found on the website.'
+                              : 'Server update failed. Check your internet connection and try again.');
                   messenger.showSnackBar(SnackBar(
-                    content: Text(ok
-                      ? 'Servers Updated - ${servers.lastUpdatedCount} server(s) found'
-                      : 'Failed to update servers, check internet'),
-                    backgroundColor: ok ? Colors.green : Colors.red,
+                    content: Text(message),
+                    backgroundColor: foundServers ? Colors.green : Colors.orange,
+                    duration: const Duration(seconds: 6),
                   ));
                 },
                 icon: servers.loading
@@ -42,6 +48,32 @@ class ConfigScreen extends StatelessWidget {
               ),
             ),
           ),
+          if (servers.error != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.orange.withOpacity(.10),
+                  border: Border.all(color: Colors.orange.withOpacity(.35)),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.info_outline, color: Colors.orange, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        servers.error!,
+                        style: const TextStyle(fontSize: 12, height: 1.4),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: Row(children: [
