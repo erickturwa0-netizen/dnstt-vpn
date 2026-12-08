@@ -112,6 +112,10 @@ class VpnProvider extends ChangeNotifier {
           _stage = 'Connecting Slipstream...';
           _status = VpnStatus.connecting;
           break;
+        case 'slipstream_started':
+          _stage = 'Connecting Slipstream...';
+          _status = VpnStatus.connecting;
+          break;
         case 'ssh_connected':
           _stage = 'SSH authenticated';
           _status = VpnStatus.connecting;
