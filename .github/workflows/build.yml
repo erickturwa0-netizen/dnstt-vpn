@@ -140,10 +140,53 @@ jobs:
           export PICOQUIC_AUTO_BUILD=1
           export BUILD_TYPE=Release
           export ANDROID_PLATFORM=android-24
+          export CARGO_TARGET_DIR="$SLIPSTREAM_SRC/target"
+
+          # picoquic's CMake step runs from slipstream-ffi's build script.
+          # Prebuild the exact vendored OpenSSL dependency for each Android target
+          # into the same Cargo target directory, then expose openssl-sys's output
+          # paths so FindOpenSSL can locate the Android static libcrypto/libssl.
+          BOOTSTRAP="$RUNNER_TEMP/etuza-openssl-bootstrap"
+          mkdir -p "$BOOTSTRAP/src"
+          cat > "$BOOTSTRAP/Cargo.toml" <<'TOML'
+          [package]
+          name = "etuza-openssl-bootstrap"
+          version = "0.1.0"
+          edition = "2021"
+
+          [dependencies]
+          openssl = { version = "=0.10.80", features = ["vendored"] }
+          TOML
+          cat > "$BOOTSTRAP/src/main.rs" <<'RS'
+          fn main() {
+              println!("OpenSSL bootstrap: {}", openssl::version::version());
+          }
+          RS
+          cp "$SLIPSTREAM_SRC/Cargo.lock" "$BOOTSTRAP/Cargo.lock"
+
           export ANDROID_ABI=arm64-v8a
+          cargo ndk -t arm64-v8a --platform 24 build --manifest-path "$BOOTSTRAP/Cargo.toml" --release
+          OPENSSL_OUTPUT="$(find "$SLIPSTREAM_SRC/target/aarch64-linux-android/release/build" -path '*/openssl-sys-*/output' -type f | head -n 1)"
+          test -n "$OPENSSL_OUTPUT"
+          export DEP_OPENSSL_ROOT="$(sed -n 's/^cargo:root=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
+          export DEP_OPENSSL_INCLUDE="$(sed -n 's/^cargo:include=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
+          test -f "$DEP_OPENSSL_ROOT/lib/libcrypto.a"
+          test -f "$DEP_OPENSSL_ROOT/lib/libssl.a"
+          echo "OpenSSL ARM64 root: $DEP_OPENSSL_ROOT"
+
           export PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build/arm64-v8a"
           cargo ndk -t arm64-v8a --platform 24 build -p slipstream-client --bin slipstream-client --release --features openssl-vendored,picoquic-minimal-build 2>&1 | tee "$GITHUB_WORKSPACE/slipstream_build.log"
+
           export ANDROID_ABI=armeabi-v7a
+          cargo ndk -t armeabi-v7a --platform 24 build --manifest-path "$BOOTSTRAP/Cargo.toml" --release
+          OPENSSL_OUTPUT="$(find "$SLIPSTREAM_SRC/target/armv7-linux-androideabi/release/build" -path '*/openssl-sys-*/output' -type f | head -n 1)"
+          test -n "$OPENSSL_OUTPUT"
+          export DEP_OPENSSL_ROOT="$(sed -n 's/^cargo:root=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
+          export DEP_OPENSSL_INCLUDE="$(sed -n 's/^cargo:include=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
+          test -f "$DEP_OPENSSL_ROOT/lib/libcrypto.a"
+          test -f "$DEP_OPENSSL_ROOT/lib/libssl.a"
+          echo "OpenSSL ARMv7 root: $DEP_OPENSSL_ROOT"
+
           export PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build/armeabi-v7a"
           cargo ndk -t armeabi-v7a --platform 24 build -p slipstream-client --bin slipstream-client --release --features openssl-vendored,picoquic-minimal-build 2>&1 | tee -a "$GITHUB_WORKSPACE/slipstream_build.log"
           install -m 755 "$SLIPSTREAM_SRC/target/aarch64-linux-android/release/slipstream-client" "$JNI_LIBS/arm64-v8a/libslipstream_client.so"
