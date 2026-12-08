@@ -8,6 +8,7 @@ android {
     packagingOptions {
         jniLibs {
             pickFirsts += ["**/libgojni.so"]
+            keepDebugSymbols += ["**/libslipstream_client.so"]
         }
     }
     namespace = "com.dnstt.vpn"

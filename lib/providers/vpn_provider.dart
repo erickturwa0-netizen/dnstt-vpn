@@ -77,7 +77,7 @@ class VpnProvider extends ChangeNotifier {
 
   void _markTunnelConnected() {
     _accessCodeRequired = false;
-    _stage = 'DNSTT UDP + SSH + SOCKS5 tunnel established';
+    _stage = _connectedServer?.type == 'slipstream' ? 'Slipstream QUIC + SSH + SOCKS5 tunnel established' : 'DNSTT UDP + SSH + SOCKS5 tunnel established';
     _status = VpnStatus.connected;
     _connectedAt = DateTime.now();
     _lastError = null;
@@ -243,6 +243,8 @@ class VpnProvider extends ChangeNotifier {
         sshHost: server.sshHost,
         sshPort: server.sshPort,
         transport: 'udp',
+        tunnelType: server.type,
+        authoritativeMode: server.authoritativeMode,
         superDnsEnabled: superDnsEnabled,
         superDnsFrequency: superDnsFrequency,
         sshAuthMode: server.sshAuthMode,

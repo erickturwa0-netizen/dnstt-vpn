@@ -82,6 +82,10 @@ class DnsttVpnService : VpnService() {
     private var sshAuthMode: String = "password"
     private var mtu: Int = 1280
     private var transportType: String = "udp"
+    private var tunnelType: String = "dnstt"
+    private var slipstreamAuthoritativeMode: Boolean = true
+    private val slipstreamLocalPort: Int = 2223
+    private var slipstreamBridge: SlipstreamBridge? = null
     private var superDnsEnabled: Boolean = false
     private var superDnsFrequency: Int = 3
     private var sshSession: com.jcraft.jsch.Session? = null
@@ -156,6 +160,8 @@ class DnsttVpnService : VpnService() {
                 mtu = intent.getIntExtra("mtu", 1280).coerceIn(576, 1500)
                 proxyPort = intent.getIntExtra("socks_listen_port", 10880).coerceIn(1024, 65535)
                 transportType = intent.getStringExtra("transport") ?: "udp"
+                tunnelType = (intent.getStringExtra("tunnel_type") ?: "dnstt").trim().lowercase()
+                slipstreamAuthoritativeMode = intent.getBooleanExtra("authoritative_mode", true)
                 if (!scheduleConfigExpiry(intent.getLongExtra("config_expires_at", 0L))) {
                     return START_NOT_STICKY
                 }
@@ -769,11 +775,13 @@ class DnsttVpnService : VpnService() {
             uploadBytes.set(0)
             downloadBytes.set(0)
             emitLog("INFO", "Server: $serverName")
-            emitLog("INFO", "DNSTT domain: $tunnelDomain")
+            val useSlipstream = tunnelType.contains("slipstream")
+            val protocolLabel = if (useSlipstream) "Slipstream" else "DNSTT"
+            emitLog("INFO", "$protocolLabel domain: $tunnelDomain")
             emitLog("INFO", "DNS resolver: $dnsServer:53")
-            emitLog("INFO", "Transport: DNSTT over DNS/UDP")
-            emitLog("INFO", "DNSTT local endpoint: 127.0.0.1:$dnsttPort")
-            emitLog("INFO", "Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN")
+            emitLog("INFO", "Transport: ${if (useSlipstream) "QUIC over DNS" else "DNSTT over DNS/UDP"}")
+            emitLog("INFO", "Local tunnel endpoint: 127.0.0.1:${if (useSlipstream) slipstreamLocalPort else dnsttPort}")
+            emitLog("INFO", "Tunnel path: ${if (useSlipstream) "DNS/QUIC -> Slipstream -> SSH -> SOCKS5 -> Rust TUN" else "DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN"}")
             emitLog("INFO", "SSH user: $sshUsername")
             emitLog("INFO", "SSH authentication: $sshAuthMode")
             emitLog("INFO", "VPN permission granted by Android")
@@ -783,9 +791,8 @@ class DnsttVpnService : VpnService() {
             if (sshUsername.isBlank() || sshPassword.isBlank()) {
                 throw IllegalArgumentException("SSH username and password are required")
             }
-            if (transportType != "udp") {
-                throw IllegalArgumentException("Only DNSTT over DNS/UDP is supported")
-            }
+            if (!useSlipstream && transportType != "udp") throw IllegalArgumentException("DNSTT currently requires DNS over UDP")
+            if (useSlipstream && tunnelDomain.isBlank()) throw IllegalArgumentException("Slipstream tunnel domain is required")
             emitLog("INFO", if (superDnsEnabled) "SuperDNS Home mode enabled: UDP resolver preflight frequency=$superDnsFrequency" else "SuperDNS Home mode disabled; using profile resolver")
             // A resolver that completes the DNSTT handshake may still have a poor
             // data path for the following SSH stream. Retry the complete DNSTT+SSH
@@ -796,6 +803,35 @@ class DnsttVpnService : VpnService() {
             var connectedResolver: String? = null
             var lastAttemptError: Exception? = null
 
+            if (useSlipstream) {
+                stage = "Slipstream"
+                if (!SlipstreamBridge.binaryAvailable(this)) throw IllegalStateException("Slipstream native client is missing from this APK.")
+                val bridge = SlipstreamBridge(this) { line -> emitLog(if (line.contains("error", true) || line.contains("fatal", true)) "WARN" else "INFO", "Slipstream: $line") }
+                if (!bridge.startClient(tunnelDomain, dnsServer, slipstreamLocalPort, slipstreamAuthoritativeMode)) throw IllegalStateException("Slipstream client failed to start: ${bridge.lastError ?: "unknown error"}")
+                slipstreamBridge = bridge
+                emitLog("INFO", "Slipstream QUIC client ready on 127.0.0.1:$slipstreamLocalPort; server target must forward to SSH $sshHost:$sshPort")
+                stage = "SSH"
+                val candidateSession = JSch().getSession(sshUsername, "127.0.0.1", slipstreamLocalPort)
+                if (sshAuthMode == "keyboard-interactive") candidateSession.setUserInfo(SinglePasswordKeyboardInteractive(sshPassword)) else candidateSession.setPassword(sshPassword)
+                val config = Properties()
+                config.setProperty("StrictHostKeyChecking", "no")
+                config.setProperty("PreferredAuthentications", if (sshAuthMode == "keyboard-interactive") "keyboard-interactive" else "password")
+                config.setProperty("compression.s2c", "none")
+                config.setProperty("compression.c2s", "none")
+                candidateSession.setConfig(config)
+                candidateSession.setServerAliveInterval(15000)
+                candidateSession.setServerAliveCountMax(3)
+                emitLog("INFO", "TCP PROBE: waiting for SSH banner and authentication through Slipstream (45-second timeout)")
+                candidateSession.connect(45000)
+                if (!candidateSession.isConnected) throw IllegalStateException("SSH authentication did not establish through Slipstream")
+                sshSession = candidateSession
+                emitLog("INFO", "TCP PROBE PASSED: SSH authentication completed through Slipstream")
+                emitState("ssh_connected")
+                startSshSocksProxy(candidateSession)
+                if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
+                connectedSession = candidateSession
+                connectedResolver = dnsServer
+            } else {
             for ((index, resolver) in resolvers.withIndex()) {
                 stage = "DNSTT"
                 val attempt = index + 1
@@ -873,6 +909,8 @@ class DnsttVpnService : VpnService() {
                     }
                     throw e
                 }
+            }
+
             }
 
             if (connectedSession == null) {
@@ -1027,7 +1065,7 @@ class DnsttVpnService : VpnService() {
             reportUsage("disconnected", finalBytes)
         }
         trafficStatsThread = null
-        emitLog("INFO", "Stopping Rust TUN, SSH and DNSTT components")
+        emitLog("INFO", "Stopping Rust TUN, SSH, DNSTT and Slipstream components")
         rustTunEngine.stop()
         try { vpnInterface?.close() } catch (e: Exception) { Log.w(TAG, "TUN close: ${e.message}") }
         vpnInterface = null
@@ -1035,6 +1073,8 @@ class DnsttVpnService : VpnService() {
         try { sshSession?.disconnect() } catch (e: Exception) { Log.w(TAG, "SSH close: ${e.message}") }
         sshSession = null
         stopDnsttClient()
+        try { slipstreamBridge?.stopClient() } catch (e: Exception) { Log.w(TAG, "Slipstream close: ${e.message}") }
+        slipstreamBridge = null
         releaseWakeLock()
         emitState("disconnected")
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1088,7 +1128,7 @@ class DnsttVpnService : VpnService() {
         )
 
         // Use correct protocol name based on transport type
-        val protocolName = "DNSTT"
+        val protocolName = if (tunnelType.contains("slipstream")) "Slipstream" else "DNSTT"
 
         val (title, text, icon) = when (state) {
             "connecting" -> Triple(

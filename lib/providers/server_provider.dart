@@ -55,9 +55,9 @@ class ServerProvider extends ChangeNotifier {
       final parsed = <Server>[];
       for (final item in serverRows) {
         final tunnelType = (item['tunnel_type'] as String? ?? '').toLowerCase();
-        // The current Android tunnel engine supports DNSTT + SSH only.
-        // Slipstream profiles stay in the website manager until its engine is added to the APK.
-        if (tunnelType != 'dnstt_ssh' && !tunnelType.contains('dnstt')) continue;
+        final isSlipstream = tunnelType.contains('slipstream');
+        final isDnstt = tunnelType == 'dnstt_ssh' || tunnelType.contains('dnstt');
+        if (!isSlipstream && !isDnstt) continue;
         final name = (item['name'] as String? ?? '').trim();
         final domain = (item['domain'] as String? ?? '').trim();
         final pubkey = (item['public_key'] as String? ?? '').trim();
@@ -72,7 +72,7 @@ class ServerProvider extends ChangeNotifier {
         final enabled = item['enabled'] as bool? ?? true;
 
         if (!enabled || dnsTransport != 'udp') continue;
-        if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshHost.isEmpty ||
+        if (name.isEmpty || domain.isEmpty || (!isSlipstream && pubkey.isEmpty) || sshHost.isEmpty ||
             sshUser.isEmpty || sshPass.isEmpty || sshPort < 1 || sshPort > 65535 ||
             !resolver.endsWith(':53')) {
           debugPrint('ETUZA: skipped incomplete DNSTT profile "$name"');
@@ -82,7 +82,7 @@ class ServerProvider extends ChangeNotifier {
         parsed.add(Server.fromJson({
           'id': item['id']?.toString(),
           'name': name,
-          'type': 'dnstt',
+          'type': isSlipstream ? 'slipstream' : 'dnstt',
           'domain': domain,
           'pubkey': pubkey,
           'nameserver': resolver,
@@ -111,7 +111,7 @@ class ServerProvider extends ChangeNotifier {
         _error = 'No enabled server profiles were found on the ETUZA website. Save and enable a DNSTT + SSH profile in the admin website, then try again.';
       } else if (serverRows.any((item) =>
           (item['tunnel_type'] as String? ?? '').toLowerCase().contains('slipstream'))) {
-        _error = 'The website returned profiles, but this APK currently supports DNSTT + SSH over UDP only. Slipstream + SSH needs its engine added to the APK.';
+        _error = 'Slipstream profile was received but is incomplete or disabled. Check its domain, UDP resolver and SSH target credentials.';
       } else {
         _error = 'Server profiles were received, but none are compatible. Check that DNSTT profiles have a domain, public key, SSH host, username, password and UDP DNS resolver.';
       }
