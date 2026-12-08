@@ -5,11 +5,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/server.dart';
 import '../utils/dns_validator.dart';
 import '../utils/config_crypto.dart';
+import '../services/etuza_server_api.dart';
 
 class ServerProvider extends ChangeNotifier {
-  static const String serversUrl =
-      'https://etuza.floot.app/_api/public-servers';
-
   List<Server> _remoteServers = [];
   List<Server> _customServers = [];
   Server? _selected;
@@ -31,17 +29,6 @@ class ServerProvider extends ChangeNotifier {
 
   Future<void> loadServers() async {
     await _loadCustom();
-    final prefs = await SharedPreferences.getInstance();
-    final cached = prefs.getString('servers_json');
-    if (cached != null) {
-      try {
-        _remoteServers = (jsonDecode(cached) as List)
-            .map((e) => Server.fromJson(e as Map<String, dynamic>))
-            .toList();
-        if (_selected == null && servers.isNotEmpty) _selected = servers.first;
-        notifyListeners();
-      } catch (_) {}
-    }
     await updateServers(silent: true);
   }
 
@@ -64,122 +51,68 @@ class ServerProvider extends ChangeNotifier {
   Future<bool> updateServers({bool silent = false}) async {
     if (!silent) { _loading = true; _error = null; notifyListeners(); }
     try {
-      final res = await http.get(Uri.parse(serversUrl)).timeout(const Duration(seconds: 15));
-      if (res.statusCode == 200) {
-        final decoded = jsonDecode(res.body);
-        // ETUZA website returns { version, updatedAt, servers: [...] }.
-        // Keep accepting the legacy plain JSON array for backwards compatibility.
-        final dynamic serverRows = decoded is List
-            ? decoded
-            : decoded is Map<String, dynamic>
-                ? decoded['servers']
-                : null;
-        if (serverRows is! List) {
-          throw const FormatException('Expected a server list from ETUZA website');
+      final serverRows = await EtuzaServerApi.fetchProfiles();
+      final parsed = <Server>[];
+      for (final item in serverRows) {
+        final tunnelType = (item['tunnel_type'] as String? ?? '').toLowerCase();
+        // The current Android tunnel engine supports DNSTT + SSH only.
+        // Slipstream profiles stay in the website manager until its engine is added to the APK.
+        if (tunnelType != 'dnstt_ssh' && !tunnelType.contains('dnstt')) continue;
+        final name = (item['name'] as String? ?? '').trim();
+        final domain = (item['domain'] as String? ?? '').trim();
+        final pubkey = (item['public_key'] as String? ?? '').trim();
+        final sshHost = (item['host'] as String? ?? '').trim();
+        final sshUser = (item['ssh_username'] as String? ?? '').trim();
+        final sshPass = (item['ssh_password'] as String? ?? '').trim();
+        final sshPort = (item['ssh_port'] as num?)?.toInt() ?? 22;
+        var resolver = (item['dns_resolver'] as String? ?? '169.255.187.58:53').trim();
+        if (resolver.toLowerCase().startsWith('udp://')) resolver = resolver.substring(6);
+        if (resolver.isNotEmpty && !resolver.contains(':')) resolver = '$resolver:53';
+        final dnsTransport = (item['dns_transport'] as String? ?? 'udp').toLowerCase();
+        final enabled = item['enabled'] as bool? ?? true;
+
+        if (!enabled || dnsTransport != 'udp') continue;
+        if (name.isEmpty || domain.isEmpty || pubkey.isEmpty || sshHost.isEmpty ||
+            sshUser.isEmpty || sshPass.isEmpty || sshPort < 1 || sshPort > 65535 ||
+            !resolver.endsWith(':53')) {
+          debugPrint('ETUZA: skipped incomplete DNSTT profile "$name"');
+          continue;
         }
 
-        final parsed = <Server>[];
-        for (final item in serverRows) {
-          if (item is! Map<String, dynamic>) continue;
-
-          // This Android engine currently supports DNSTT + SSH only.
-          // Ignore VLESS profiles rather than letting one unsupported profile
-          // invalidate every usable DNSTT server in the feed.
-          final profileProtocol = (item['protocol'] as String? ??
-                  item['type'] as String? ??
-                  'DNSTT').toUpperCase();
-          if (profileProtocol != 'DNSTT') continue;
-
-          final name = (item['name'] as String? ?? '').trim();
-          final domain = (item['dnsQuery'] as String? ??
-                  item['domain'] as String? ??
-                  item['host'] as String? ??
-                  '').trim();
-          final pubkey = (item['publicKey'] as String? ??
-                  item['pubkey'] as String? ??
-                  '').trim();
-          final sshUser = (item['sshUsername'] as String? ??
-                  item['ssh_user'] as String? ??
-                  item['sshUser'] as String? ??
-                  '').trim();
-          final sshPass = (item['sshPassword'] as String? ??
-                  item['ssh_pass'] as String? ??
-                  item['sshPass'] as String? ??
-                  '').trim();
-          final sshAuthMode = (item['sshAuthMode'] as String? ??
-                  item['ssh_auth_mode'] as String? ??
-                  'password').toLowerCase();
-          final sshHost = (item['sshHost'] as String? ??
-                  item['ssh_host'] as String? ??
-                  item['sshServer'] as String? ??
-                  item['ssh_server'] as String? ??
-                  item['host'] as String? ??
-                  '').trim();
-          final sshPort = (item['sshPort'] as num?)?.toInt() ??
-              (item['ssh_port'] as num?)?.toInt() ?? 22;
-          var ns = (item['resolver'] as String? ??
-                  item['nameserver'] as String? ??
-                  '169.255.187.58:53').trim();
-          if (ns.toLowerCase().startsWith('udp://')) ns = ns.substring(6);
-          if (ns.isNotEmpty && !ns.contains(':')) ns = '${ns}:53';
-
-          final rawTransport = (item['dnsTransport'] as String? ??
-                  item['transport'] as String? ??
-                  'UDP').toLowerCase();
-          final active = item['isActive'] as bool? ??
-              item['enabled'] as bool? ??
-              item['active'] as bool? ??
-              true;
-
-          if (!active || rawTransport != 'udp') continue;
-          if (name.isEmpty || domain.isEmpty || pubkey.isEmpty ||
-              sshUser.isEmpty || sshPass.isEmpty || sshHost.isEmpty ||
-              sshPort < 1 || sshPort > 65535 || !ns.endsWith(':53')) {
-            debugPrint('ETUZA: skipped invalid DNSTT profile "$name"');
-            continue;
-          }
-
-          final normalized = <String, dynamic>{
-            'id': item['id'],
-            'name': name,
-            'type': 'dnstt',
-            'domain': domain,
-            'pubkey': pubkey,
-            'nameserver': ns,
-            'transport': 'udp',
-            'dnsQuerySize': item['dnsQuerySize'] as num? ?? 100,
-            'authoritativeMode': item['authoritativeMode'] as bool? ?? true,
-            'autoTune': item['autoTune'] as bool? ?? true,
-            'country': item['countryCode'] as String? ??
-                item['country'] as String? ?? 'XX',
-            'isActive': true,
-            'ssh_user': sshUser,
-            'ssh_pass': sshPass,
-            'ssh_auth_mode': sshAuthMode,
-            'ssh_host': sshHost,
-            'ssh_port': sshPort,
-          };
-          parsed.add(Server.fromJson(normalized));
-        }
-        if (parsed.isEmpty && serverRows.isNotEmpty) {
-          throw const FormatException('No compatible active DNSTT + SSH profiles were found in ETUZA Server Manager');
-        }
-        _remoteServers = parsed;
-        _lastUpdatedCount = parsed.length;
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('servers_json', jsonEncode(parsed.map((s) => s.toJson()).toList()));
-        if (_selected == null || (_selected!.isCustom == false &&
-            !parsed.any((s) => s.id == _selected!.id))) {
-          _selected = servers.isNotEmpty ? servers.first : null;
-        }
-        _error = null;
-        _loading = false;
-        notifyListeners();
-        return true;
+        parsed.add(Server.fromJson({
+          'id': item['id']?.toString(),
+          'name': name,
+          'type': 'dnstt',
+          'domain': domain,
+          'pubkey': pubkey,
+          'nameserver': resolver,
+          'transport': 'udp',
+          'dnsQuerySize': (item['port'] as num?)?.toInt() ?? 100,
+          'authoritativeMode': item['authoritative_mode'] as bool? ?? true,
+          'autoTune': item['auto_tune'] as bool? ?? true,
+          'isActive': true,
+          'ssh_user': sshUser,
+          'ssh_pass': sshPass,
+          'ssh_host': sshHost,
+          'ssh_port': sshPort,
+        }));
       }
-      _error = 'Failed (${res.statusCode})';
+
+      _remoteServers = parsed;
+      _lastUpdatedCount = parsed.length;
+      // Do not persist downloaded SSH passwords in plain SharedPreferences.
+      if (_selected == null || (_selected!.isCustom == false &&
+          !parsed.any((s) => s.id == _selected!.id))) {
+        _selected = servers.isNotEmpty ? servers.first : null;
+      }
+      _error = parsed.isEmpty && serverRows.isNotEmpty
+          ? 'No compatible active DNSTT + SSH profiles. Check that the profile has a public key and uses UDP DNS.'
+          : null;
+      _loading = false;
+      notifyListeners();
+      return true;
     } catch (e) {
-      _error = e.toString();
+      _error = e.toString().replaceFirst('Bad state: ', '');
     }
     _loading = false;
     notifyListeners();
