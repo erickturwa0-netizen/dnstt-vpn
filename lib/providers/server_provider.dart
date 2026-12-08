@@ -272,6 +272,9 @@ class ServerProvider extends ChangeNotifier {
     final name = (profile['name'] as String? ?? '').trim();
     final domain = (profile['domain'] as String? ?? '').trim();
     final pubkey = (profile['pubkey'] as String? ?? '').trim();
+    final profileTransport = (profile['transport'] as String? ??
+            profile['dnsTransport'] as String? ?? 'udp').toLowerCase();
+    final isSlipstream = profileTransport == 'slipstream';
     final sshUser = (profile['ssh_user'] as String? ??
             profile['sshUser'] as String? ?? '').trim();
     final sshPass = profile['ssh_pass'] as String? ??
@@ -282,7 +285,7 @@ class ServerProvider extends ChangeNotifier {
         (profile['sshPort'] as num?)?.toInt() ?? 22;
     final nameserver = DnsValidator.normalize((profile['nameserver'] as String? ?? '169.255.187.58:53').trim());
 
-    if (name.isEmpty || domain.isEmpty || pubkey.isEmpty ||
+    if (name.isEmpty || domain.isEmpty || (!isSlipstream && pubkey.isEmpty) ||
         sshUser.isEmpty || sshPass.isEmpty || sshHost.isEmpty ||
         sshPort < 1 || sshPort > 65535 ||
         DnsValidator.validate(nameserver) != null) {
@@ -291,11 +294,11 @@ class ServerProvider extends ChangeNotifier {
 
     final server = Server(
       name: name,
-      type: 'dnstt',
+      type: isSlipstream ? 'slipstream' : 'dnstt',
       domain: domain,
       pubkey: pubkey,
       nameserver: nameserver,
-      transport: 'udp',
+      transport: isSlipstream ? 'slipstream' : 'udp',
       dnsQuerySize: (profile['dnsQuerySize'] as num?)?.toInt() ?? 100,
       authoritativeMode: profile['authoritativeMode'] as bool? ?? true,
       autoTune: profile['autoTune'] as bool? ?? true,
