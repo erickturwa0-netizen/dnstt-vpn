@@ -8,6 +8,11 @@ void main() {
       expect(DnsValidator.normalize('udp://8.8.8.8'), '8.8.8.8:53');
     });
 
+    test('accepts the ETUZA default resolver address', () {
+      expect(DnsValidator.validate('169.255.187.58'), isNull);
+      expect(DnsValidator.normalize('169.255.187.58'), '169.255.187.58:53');
+    });
+
     test('accepts explicit UDP port 53', () {
       expect(DnsValidator.validate('8.8.8.8:53'), isNull);
       expect(DnsValidator.normalize('8.8.8.8:53'), '8.8.8.8:53');
