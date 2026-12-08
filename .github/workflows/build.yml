@@ -165,10 +165,10 @@ jobs:
           chmod 755 "$SLIPSTREAM_LIB"
           ls -lh "$SLIPSTREAM_LIB"
 
-      - name: Install native OpenSSL development files for picoquic
+      - name: Install picoquic build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config
+          sudo apt-get install -y cmake pkg-config python3
 
       - name: Build Slipstream Android ARMv7 client from pinned Rust source
         run: |
@@ -181,6 +181,66 @@ jobs:
           # Initialize nested sources so its CMakeLists.txt is present for the ARMv7 build.
           git -C "$SLIPSTREAM_SRC" submodule update --init --recursive
           test -f "$SLIPSTREAM_SRC/vendor/picoquic/CMakeLists.txt"
+          # The vendored OpenSSL is built for the active Android ABI by openssl-sys.
+          # Pass its exact target archives to Picoquic's CMake build; CMake's
+          # automatic FindOpenSSL can otherwise miss libcrypto.a in Cargo's build tree.
+          python3 - "$SLIPSTREAM_SRC/crates/slipstream-ffi/build/picoquic.rs" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          anchor = """    if let Some(root) = &openssl_paths.root {
+                  command.env("OPENSSL_ROOT_DIR", root);
+              }
+          """
+          injected = anchor + """
+              if cfg!(feature = "openssl-static") {
+                  if let Some(root) = &openssl_paths.root {
+                      let crypto = find_openssl_archive(root, "libcrypto.a")
+                          .ok_or("Vendored Android OpenSSL libcrypto.a not found under OPENSSL_ROOT_DIR")?;
+                      let ssl = find_openssl_archive(root, "libssl.a")
+                          .ok_or("Vendored Android OpenSSL libssl.a not found under OPENSSL_ROOT_DIR")?;
+                      println!("cargo:warning=Using vendored OpenSSL crypto archive: {}", crypto.display());
+                      println!("cargo:warning=Using vendored OpenSSL SSL archive: {}", ssl.display());
+                      command.env("OPENSSL_CRYPTO_LIBRARY", crypto);
+                      command.env("OPENSSL_SSL_LIBRARY", ssl);
+                  }
+              }
+          """
+          if "find_openssl_archive(root, \"libcrypto.a\")" not in source:
+              if anchor not in source:
+                  raise SystemExit("Could not locate OpenSSL root handoff in picoquic.rs")
+              source = source.replace(anchor, injected, 1)
+          helper = r'''
+          fn find_openssl_archive(root: &Path, filename: &str) -> Option<PathBuf> {
+              let mut pending = vec![root.to_path_buf()];
+              let mut visited = 0usize;
+              while let Some(directory) = pending.pop() {
+                  visited += 1;
+                  if visited > 2000 {
+                      break;
+                  }
+                  let entries = match std::fs::read_dir(&directory) {
+                      Ok(entries) => entries,
+                      Err(_) => continue,
+                  };
+                  for entry in entries.flatten() {
+                      let candidate = entry.path();
+                      if candidate.is_dir() {
+                          pending.push(candidate);
+                      } else if candidate.file_name().and_then(|name| name.to_str()) == Some(filename) {
+                          return Some(candidate);
+                      }
+                  }
+              }
+              None
+          }
+          '''
+          if "fn find_openssl_archive(" not in source:
+              source = source.rstrip() + "\\n\\n" + helper
+          path.write_text(source)
+          PY
           cd "$SLIPSTREAM_SRC"
           cargo ndk -t armeabi-v7a --platform 24 build --release \
             --package slipstream-client --features openssl-vendored
