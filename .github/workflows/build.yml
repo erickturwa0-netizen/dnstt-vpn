@@ -243,7 +243,7 @@ jobs:
           PY
           cd "$SLIPSTREAM_SRC"
           cargo ndk -t armeabi-v7a --platform 24 build --release \
-            --package slipstream-client --features openssl-vendored
+            --package slipstream-client --features openssl-vendored,picoquic-minimal-build
           SLIPSTREAM_BIN="$SLIPSTREAM_SRC/target/armv7-linux-androideabi/release/slipstream-client"
           SLIPSTREAM_LIB="$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
           test -s "$SLIPSTREAM_BIN"
