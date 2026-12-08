@@ -1,4 +1,4 @@
-# ETUZA v593: DNS connection-pool Booster + QUIC fallback + usage + SuperDNS + self-update
+# ETUZA: DNS Booster + QUIC fallback + usage + self-update + DNSTT/Slipstream + SSH
 name: Build DNSTT VPN APK
 
 on:
@@ -69,12 +69,12 @@ jobs:
           if [ -f android/app/build.gradle ]; then
             sed -i 's/namespace = .*/namespace = "com.dnstt.vpn"/' android/app/build.gradle || true
             sed -i 's/applicationId = .*/applicationId = "com.dnstt.vpn"/' android/app/build.gradle || true
-            sed -i 's/minSdk = .*/minSdk = 24/' android/app/build.gradle || true
+            sed -i 's/minSdk = .*/minSdk = 21/' android/app/build.gradle || true
             sed -i 's/targetSdk = .*/targetSdk = 34/' android/app/build.gradle || true
             sed -i 's/compileSdk = .*/compileSdk = 35/' android/app/build.gradle || true
             sed -i '/ndk {/,/}/d' android/app/build.gradle || true
             sed -i '/abiFilters/d' android/app/build.gradle || true
-            sed -i '/defaultConfig {/a\        ndk { abiFilters "armeabi-v7a", "arm64-v8a" }' android/app/build.gradle
+            sed -i '/defaultConfig {/a\        ndk { abiFilters "armeabi-v7a", "arm64-v8a", "x86_64" }' android/app/build.gradle
             sed -i '/targetCompatibility = JavaVersion.VERSION_17/a\        coreLibraryDesugaringEnabled true' android/app/build.gradle
             sed -i "/implementation \"org.jetbrains.kotlin:kotlin-stdlib:1.9.22\"/a\\    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'" android/app/build.gradle
             sed -i 's/minifyEnabled false/minifyEnabled true/' android/app/build.gradle
@@ -106,11 +106,13 @@ jobs:
           unzip -l android/app/libs/dnstt.aar | tee dnstt-aar-contents.txt
           grep -q 'jni/armeabi-v7a/' dnstt-aar-contents.txt
           grep -q 'jni/arm64-v8a/' dnstt-aar-contents.txt
+          grep -q 'jni/x86/' dnstt-aar-contents.txt
+          grep -q 'jni/x86_64/' dnstt-aar-contents.txt
 
       - name: Set up Rust Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android, armv7-linux-androideabi
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
 
       - name: Set up Android SDK and NDK
         uses: android-actions/setup-android@v3
@@ -134,14 +136,160 @@ jobs:
           JNI_LIBS="$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
           mkdir -p "$JNI_LIBS"
           cd "$GITHUB_WORKSPACE/android/app/src/main/rust/etuza-tun2socks"
-          cargo ndk -t arm64-v8a --platform 24 \
+          cargo ndk -t arm64-v8a --platform 21 \
             -o "$JNI_LIBS" \
             build --release 2>&1 | tee "$GITHUB_WORKSPACE/rust_build_log.txt"
-          cargo ndk -t armeabi-v7a --platform 24 \
+          cargo ndk -t armeabi-v7a --platform 21 \
             -o "$JNI_LIBS" \
             build --release 2>&1 | tee -a "$GITHUB_WORKSPACE/rust_build_log.txt"
           test -s "$JNI_LIBS/arm64-v8a/libetuza_tun2socks.so"
           test -s "$JNI_LIBS/armeabi-v7a/libetuza_tun2socks.so"
+          cargo ndk -t x86_64 --platform 21 \
+            -o "$JNI_LIBS" \
+            build --release 2>&1 | tee -a "$GITHUB_WORKSPACE/rust_build_log.txt"
+          test -s "$JNI_LIBS/x86_64/libetuza_tun2socks.so"
+
+      - name: Fetch pinned Slipstream Android ARM64 client
+        run: |
+          set -euo pipefail
+          SLIPSTREAM_LIB="android/app/src/main/jniLibs/arm64-v8a/libslipstream_client.so"
+          mkdir -p "$(dirname "$SLIPSTREAM_LIB")"
+          curl --fail --location --retry 3 \
+            https://raw.githubusercontent.com/dnstt-xyz/dnstt_xyz_app/v2.2.0/android/app/src/main/jniLibs/arm64-v8a/libslipstream_client.so \
+            -o "$SLIPSTREAM_LIB"
+          test -s "$SLIPSTREAM_LIB"
+          chmod 755 "$SLIPSTREAM_LIB"
+          ls -lh "$SLIPSTREAM_LIB"
+
+      - name: Install picoquic build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config python3
+
+      - name: Build Slipstream Android ARMv7 client from pinned Rust source
+        run: |
+          set -euo pipefail
+          SLIPSTREAM_SRC="$RUNNER_TEMP/slipstream-rust"
+          JNI_LIBS="$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
+          git clone --filter=blob:none https://github.com/Mygod/slipstream-rust.git "$SLIPSTREAM_SRC"
+          git -C "$SLIPSTREAM_SRC" checkout 7de506b222c83ae97a19a618e33fe26899af1bd5
+          # The pinned Slipstream revision vendors picoquic as a Git submodule.
+          # Initialize nested sources so its CMakeLists.txt is present for the ARMv7 build.
+          git -C "$SLIPSTREAM_SRC" submodule update --init --recursive
+          test -f "$SLIPSTREAM_SRC/vendor/picoquic/CMakeLists.txt"
+          # The vendored OpenSSL is built for the active Android ABI by openssl-sys.
+          # Pass its exact target archives to Picoquic's CMake build; CMake's
+          # automatic FindOpenSSL can otherwise miss libcrypto.a in Cargo's build tree.
+          python3 - "$SLIPSTREAM_SRC/crates/slipstream-ffi/build/picoquic.rs" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          anchor = """    if let Some(root) = &openssl_paths.root {
+                  command.env("OPENSSL_ROOT_DIR", root);
+              }
+          """
+          injected = anchor + """
+              if cfg!(feature = "openssl-static") {
+                  if let Some(root) = &openssl_paths.root {
+                      let crypto = find_openssl_archive(root, "libcrypto.a")
+                          .ok_or("Vendored Android OpenSSL libcrypto.a not found under OPENSSL_ROOT_DIR")?;
+                      let ssl = find_openssl_archive(root, "libssl.a")
+                          .ok_or("Vendored Android OpenSSL libssl.a not found under OPENSSL_ROOT_DIR")?;
+                      println!("cargo:warning=Using vendored OpenSSL crypto archive: {}", crypto.display());
+                      println!("cargo:warning=Using vendored OpenSSL SSL archive: {}", ssl.display());
+                      command.env("OPENSSL_CRYPTO_LIBRARY", crypto);
+                      command.env("OPENSSL_SSL_LIBRARY", ssl);
+                  }
+              }
+          """
+          if "find_openssl_archive(root, \"libcrypto.a\")" not in source:
+              if anchor not in source:
+                  raise SystemExit("Could not locate OpenSSL root handoff in picoquic.rs")
+              source = source.replace(anchor, injected, 1)
+          helper = r'''
+          fn find_openssl_archive(root: &Path, filename: &str) -> Option<PathBuf> {
+              let mut pending = vec![root.to_path_buf()];
+              let mut visited = 0usize;
+              while let Some(directory) = pending.pop() {
+                  visited += 1;
+                  if visited > 2000 {
+                      break;
+                  }
+                  let entries = match std::fs::read_dir(&directory) {
+                      Ok(entries) => entries,
+                      Err(_) => continue,
+                  };
+                  for entry in entries.flatten() {
+                      let candidate = entry.path();
+                      if candidate.is_dir() {
+                          pending.push(candidate);
+                      } else if candidate.file_name().and_then(|name| name.to_str()) == Some(filename) {
+                          return Some(candidate);
+                      }
+                  }
+              }
+              None
+          }
+          '''
+          if "fn find_openssl_archive(" not in source:
+              source = source.rstrip() + chr(10) * 2 + helper
+          path.write_text(source)
+          PY
+          cd "$SLIPSTREAM_SRC"
+          NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$NDK_BIN/armv7a-linux-androideabi21-clang"
+          test -x "$NDK_BIN/llvm-ar"
+          # slipstream-ffi's Android C helper uses RUST_ANDROID_GRADLE_CC/AR;
+          # cargo-ndk does not populate these generic variables for that custom build.rs.
+          # Use NDK's ABI-specific compiler instead of the host Linux "cc".
+          ANDROID_ABI=armeabi-v7a ANDROID_PLATFORM=21 \
+            RUST_ANDROID_GRADLE_CC="$NDK_BIN/armv7a-linux-androideabi21-clang" \
+            RUST_ANDROID_GRADLE_AR="$NDK_BIN/llvm-ar" \
+            PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build-armeabi-v7a" \
+            cargo ndk -t armeabi-v7a --platform 21 build --release \
+            --package slipstream-client --features openssl-vendored,picoquic-minimal-build
+          SLIPSTREAM_BIN="$SLIPSTREAM_SRC/target/armv7-linux-androideabi/release/slipstream-client"
+          SLIPSTREAM_LIB="$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
+          test -s "$SLIPSTREAM_BIN"
+          mkdir -p "$(dirname "$SLIPSTREAM_LIB")"
+          install -m 755 "$SLIPSTREAM_BIN" "$SLIPSTREAM_LIB"
+          file "$SLIPSTREAM_LIB"
+          readelf -h "$SLIPSTREAM_LIB" | tee "$GITHUB_WORKSPACE/slipstream_armv7_elf.txt"
+          grep -q 'Class:.*ELF32' "$GITHUB_WORKSPACE/slipstream_armv7_elf.txt"
+          grep -q 'Machine:.*ARM' "$GITHUB_WORKSPACE/slipstream_armv7_elf.txt"
+          ls -lh "$SLIPSTREAM_LIB"
+
+          for ABI in x86_64; do
+            case "$ABI" in
+              x86_64)
+                TARGET_TRIPLE="x86_64-linux-android"
+                ANDROID_CLANG="x86_64-linux-android21-clang"
+                ;;
+            esac
+            test -x "$NDK_BIN/$ANDROID_CLANG"
+            ANDROID_ABI="$ABI" ANDROID_PLATFORM=21 \
+              RUST_ANDROID_GRADLE_CC="$NDK_BIN/$ANDROID_CLANG" \
+              RUST_ANDROID_GRADLE_AR="$NDK_BIN/llvm-ar" \
+              PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build-$ABI" \
+              cargo ndk -t "$ABI" --platform 21 build --release --package slipstream-client --features openssl-vendored,picoquic-minimal-build
+            OUTPUT="$SLIPSTREAM_SRC/target/$TARGET_TRIPLE/release/slipstream-client"
+            DEST="$JNI_LIBS/$ABI/libslipstream_client.so"
+            test -s "$OUTPUT"
+            mkdir -p "$(dirname "$DEST")"
+            install -m 755 "$OUTPUT" "$DEST"
+            file "$DEST"
+            readelf -h "$DEST" > "$GITHUB_WORKSPACE/slipstream_${ABI}_elf.txt"
+            if [ "$ABI" = "x86" ]; then
+              grep -q 'Class:.*ELF32' "$GITHUB_WORKSPACE/slipstream_${ABI}_elf.txt"
+              grep -q 'Machine:.*Intel 80386' "$GITHUB_WORKSPACE/slipstream_${ABI}_elf.txt"
+            else
+              grep -q 'Class:.*ELF64' "$GITHUB_WORKSPACE/slipstream_${ABI}_elf.txt"
+              grep -q 'Machine:.*X86-64' "$GITHUB_WORKSPACE/slipstream_${ABI}_elf.txt"
+            fi
+            ls -lh "$DEST"
+          done
 
       - name: Configure Maven Central mirror
         run: |
@@ -166,7 +314,7 @@ jobs:
       - name: pub get
         run: flutter pub get
 
-      - name: SuperDNS DNS resolver tests
+      - name: DNS resolver tests
         run: flutter test test/utils/dns_validator_test.dart
 
       - name: Dart analyze
@@ -199,11 +347,11 @@ jobs:
           echo "ETUZA_KEY_ALIAS=$ETUZA_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ETUZA_KEY_PASSWORD=$ETUZA_KEY_PASSWORD" >> "$GITHUB_ENV"
 
-      - name: Build universal ARMv7 + ARM64 APK
+      - name: Build universal ARMv7 + ARM64 + x86_64 APK
         run: |
           set -o pipefail
           for attempt in 1 2 3; do
-            if flutter build apk --release --target-platform android-arm,android-arm64 2>&1 | tee -a build_log.txt; then
+            if flutter build apk --release --target-platform android-arm,android-arm64,android-x64 2>&1 | tee -a build_log.txt; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
@@ -220,8 +368,12 @@ jobs:
           unzip -l "$APK" > apk_contents.txt
           grep -q 'lib/arm64-v8a/' apk_contents.txt
           grep -q 'lib/armeabi-v7a/' apk_contents.txt
+          grep -q 'lib/x86_64/' apk_contents.txt
+          grep -q 'lib/arm64-v8a/libslipstream_client.so' apk_contents.txt
+          grep -q 'lib/armeabi-v7a/libslipstream_client.so' apk_contents.txt
+          grep -q 'lib/x86_64/libslipstream_client.so' apk_contents.txt
           SIZE=$(stat -c%s "$APK")
-          MAX=$((30 * 1024 * 1024))
+          MAX=$((60 * 1024 * 1024))
           echo "APK size: $SIZE bytes (maximum: $MAX bytes)"
           if [ "$SIZE" -gt "$MAX" ]; then
             echo "APK exceeds 30 MB limit"
@@ -245,7 +397,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: etuza-tunnel-plus-armv7-arm64-apk
+          name: etuza-tunnel-plus-universal-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 30

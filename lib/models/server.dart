@@ -67,7 +67,7 @@ class Server {
       domain: json['domain'] as String? ?? json['dnsQuery'] as String? ?? '',
       pubkey: json['publicKey'] as String? ?? json['pubkey'] as String? ?? '',
       nameserver: ns,
-      transport: json['transport'] as String? ?? 'udp',
+      transport: (json['transport'] as String? ?? 'udp').toLowerCase(),
       dnsQuerySize: (json['dnsQuerySize'] as num?)?.toInt() ?? 100,
       authoritativeMode: json['authoritativeMode'] as bool? ?? true,
       autoTune: json['autoTune'] as bool? ?? true,

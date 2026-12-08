@@ -82,8 +82,7 @@ class DnsttVpnService : VpnService() {
     private var sshAuthMode: String = "password"
     private var mtu: Int = 1280
     private var transportType: String = "udp"
-    private var superDnsEnabled: Boolean = false
-    private var superDnsFrequency: Int = 3
+    private var slipstreamBridge: SlipstreamBridge? = null
     private var sshSession: com.jcraft.jsch.Session? = null
     private var socksServer: ServerSocket? = null
     private var socksAcceptThread: Thread? = null
@@ -138,8 +137,6 @@ class DnsttVpnService : VpnService() {
                 val resolver = (intent.getStringExtra("nameserver") ?: "169.255.187.58:53").trim()
                 val udpResolver = if (resolver.startsWith("udp://", ignoreCase = true)) resolver.substring(6) else resolver
                 dnsServer = udpResolver.substringBeforeLast(':').ifBlank { "169.255.187.58" }
-                superDnsEnabled = intent.getBooleanExtra("super_dns_enabled", false)
-                superDnsFrequency = intent.getIntExtra("super_dns_frequency", 3).coerceIn(1, 10)
                 tunnelDomain = intent.getStringExtra("domain") ?: ""
                 publicKey = intent.getStringExtra("pubkey") ?: ""
                 sshUsername = intent.getStringExtra("ssh_user") ?: ""
@@ -382,75 +379,6 @@ class DnsttVpnService : VpnService() {
         return resolvers.toList()
     }
 
-    /**
-     * Checks that the selected UDP DNS resolver returns a DNS response for the
-     * configured tunnel zone. This is only a resolver reachability check; it is
-     * not the DNSTT/Noise handshake and does not prove that the tunnel server works.
-     */
-    private fun probeSuperDnsResolver(resolver: String): Boolean {
-        val domain = try {
-            java.net.IDN.toASCII(tunnelDomain.trim().trimEnd('.'))
-        } catch (e: Exception) {
-            emitLog("WARN", "SuperDNS probe skipped: invalid tunnel domain: ${e.message}")
-            return false
-        }
-        val labels = domain.split('.')
-        if (labels.isEmpty() || labels.any { it.isEmpty() || it.length > 63 } || domain.length > 253) {
-            emitLog("WARN", "SuperDNS probe skipped: tunnel domain is not a valid DNS name")
-            return false
-        }
-
-        val id = (System.nanoTime().toInt() and 0xffff)
-        val query = java.io.ByteArrayOutputStream()
-        val out = java.io.DataOutputStream(query)
-        out.writeShort(id)
-        out.writeShort(0x0100) // standard recursive query
-        out.writeShort(1)      // one question
-        out.writeShort(0)
-        out.writeShort(0)
-        out.writeShort(0)
-        labels.forEach { label ->
-            val bytes = label.toByteArray(Charsets.US_ASCII)
-            out.writeByte(bytes.size)
-            out.write(bytes)
-        }
-        out.writeByte(0)
-        out.writeShort(1) // A
-        out.writeShort(1) // IN
-        out.flush()
-        val payload = query.toByteArray()
-
-        for (attempt in 1..superDnsFrequency) {
-            try {
-                java.net.DatagramSocket().use { socket ->
-                    if (!protect(socket)) {
-                        throw IllegalStateException("Android could not protect DNS probe socket from VPN routing")
-                    }
-                    socket.soTimeout = 900
-                    val destination = InetAddress.getByName(resolver)
-                    socket.send(java.net.DatagramPacket(payload, payload.size, destination, 53))
-                    val responseBuffer = ByteArray(2048)
-                    val response = java.net.DatagramPacket(responseBuffer, responseBuffer.size)
-                    socket.receive(response)
-                    if (response.length < 12) throw java.io.IOException("DNS response was shorter than 12 bytes")
-                    val data = response.data
-                    val responseId = ((data[0].toInt() and 0xff) shl 8) or (data[1].toInt() and 0xff)
-                    val flags = ((data[2].toInt() and 0xff) shl 8) or (data[3].toInt() and 0xff)
-                    if (responseId != id || (flags and 0x8000) == 0) {
-                        throw java.io.IOException("Received a non-matching DNS response")
-                    }
-                    val rcode = flags and 0x000f
-                    emitLog("INFO", "SuperDNS UDP resolver $resolver:53 answered on check $attempt/$superDnsFrequency (DNS rcode=$rcode)")
-                    return true
-                }
-            } catch (e: Exception) {
-                emitLog("WARN", "SuperDNS UDP resolver $resolver:53 check $attempt/$superDnsFrequency failed: ${e.message}")
-                if (attempt < superDnsFrequency) Thread.sleep(150)
-            }
-        }
-        return false
-    }
-
         private fun startDnsttClient(resolver: String, attempt: Int, total: Int): Boolean {
         if (tunnelDomain.isBlank() || publicKey.isBlank()) {
             emitLog("ERROR", "DNSTT domain/public key is missing")
@@ -458,9 +386,6 @@ class DnsttVpnService : VpnService() {
         }
 
         return try {
-            if (superDnsEnabled && !probeSuperDnsResolver(resolver)) {
-                throw java.io.IOException("SuperDNS UDP resolver $resolver did not answer after $superDnsFrequency check(s)")
-            }
             val normalizedPublicKey = normalizeDnsttPublicKey(publicKey)
             stopDnsttClient()
             if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
@@ -484,13 +409,12 @@ class DnsttVpnService : VpnService() {
             if (client.isRunning != true) {
                 throw IllegalStateException("DNSTT client did not enter running state")
             }
-
-            // Start() completes the DNSTT session setup. A dummy TCP connect here
-            // would consume an extra remote stream; SSH handshake below is the
-            // meaningful TCP reachability probe through the DNSTT path.
+            if (!verifyTcpListener(dnsttPort, "DNSTT local stream")) {
+                throw IllegalStateException("DNSTT local TCP stream probe failed on port $dnsttPort")
+            }
             emitLog(
                 "INFO",
-                "DNSTT session established via $resolver:53; local stream listener is ready on 127.0.0.1:$dnsttPort"
+                "DNSTT session and TCP probe established via $resolver:53; local stream listener is ready on 127.0.0.1:$dnsttPort"
             )
             emitState("dnstt_started")
             true
@@ -502,6 +426,39 @@ class DnsttVpnService : VpnService() {
             stopDnsttClient()
             false
         }
+    }
+
+    private fun startSlipstreamClient(resolver: String): Boolean {
+        if (tunnelDomain.isBlank()) { emitLog("ERROR", "Slipstream tunnel domain is missing"); return false }
+        SlipstreamBridge.init(applicationContext)
+        if (!SlipstreamBridge.isAvailable()) { emitLog("ERROR", "Slipstream client binary is not installed for this device ABI"); return false }
+        return try {
+            stopSlipstreamClient()
+            if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
+            if (isPortInUse(dnsttPort)) throw IllegalStateException("Slipstream local port $dnsttPort is occupied")
+            val bridge = SlipstreamBridge()
+            slipstreamBridge = bridge
+            emitLog("INFO", "Starting Slipstream QUIC-over-DNS: resolver=$resolver:53 domain=$tunnelDomain local=127.0.0.1:$dnsttPort")
+            val started = bridge.startClient(domain=tunnelDomain, dnsServer=resolver, congestionControl="dcubic", keepAliveInterval=400, port=dnsttPort, host="127.0.0.1", gso=false)
+            if (!started) throw IllegalStateException(bridge.lastError ?: "Slipstream client failed to start")
+            if (!verifyTcpListener(dnsttPort, "Slipstream local stream")) throw IllegalStateException("Slipstream local TCP stream probe failed on port $dnsttPort")
+            emitLog("INFO", "Slipstream client and TCP probe ready; SSH will connect through 127.0.0.1:$dnsttPort")
+            emitState("slipstream_started")
+            true
+        } catch (e: Exception) {
+            emitLog("ERROR", "Slipstream startup failed: ${e.javaClass.simpleName}: ${e.message}")
+            stopSlipstreamClient()
+            false
+        }
+    }
+
+    private fun stopSlipstreamClient() {
+        try { slipstreamBridge?.stopClient() } catch (e: Exception) { emitLog("WARN", "Slipstream stop failed: ${e.message}") }
+        slipstreamBridge = null
+    }
+
+    private fun stopCurrentDnsTransport() {
+        if (transportType.equals("slipstream", ignoreCase = true)) stopSlipstreamClient() else stopDnsttClient()
     }
 
     private fun isRetryableSshPathFailure(error: Exception): Boolean {
@@ -769,11 +726,11 @@ class DnsttVpnService : VpnService() {
             uploadBytes.set(0)
             downloadBytes.set(0)
             emitLog("INFO", "Server: $serverName")
-            emitLog("INFO", "DNSTT domain: $tunnelDomain")
+            emitLog("INFO", "Tunnel domain: $tunnelDomain")
             emitLog("INFO", "DNS resolver: $dnsServer:53")
-            emitLog("INFO", "Transport: DNSTT over DNS/UDP")
-            emitLog("INFO", "DNSTT local endpoint: 127.0.0.1:$dnsttPort")
-            emitLog("INFO", "Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN")
+            emitLog("INFO", if (transportType.equals("slipstream", true)) "Transport: Slipstream QUIC-over-DNS + SSH" else "Transport: DNSTT over DNS/UDP + SSH")
+            emitLog("INFO", "DNS tunnel local endpoint: 127.0.0.1:$dnsttPort")
+            emitLog("INFO", if (transportType.equals("slipstream", true)) "Tunnel path: DNS/UDP -> Slipstream QUIC -> SSH -> SOCKS5 -> Rust TUN" else "Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN")
             emitLog("INFO", "SSH user: $sshUsername")
             emitLog("INFO", "SSH authentication: $sshAuthMode")
             emitLog("INFO", "VPN permission granted by Android")
@@ -783,25 +740,27 @@ class DnsttVpnService : VpnService() {
             if (sshUsername.isBlank() || sshPassword.isBlank()) {
                 throw IllegalArgumentException("SSH username and password are required")
             }
-            if (transportType != "udp") {
-                throw IllegalArgumentException("Only DNSTT over DNS/UDP is supported")
+            if (transportType != "udp" && !transportType.equals("slipstream", ignoreCase = true)) {
+                throw IllegalArgumentException("Supported transports are DNSTT + SSH and Slipstream + SSH")
             }
-            emitLog("INFO", if (superDnsEnabled) "SuperDNS Home mode enabled: UDP resolver preflight frequency=$superDnsFrequency" else "SuperDNS Home mode disabled; using profile resolver")
-            // A resolver that completes the DNSTT handshake may still have a poor
+            if (transportType == "udp" && publicKey.isBlank()) throw IllegalArgumentException("DNSTT public key is missing")
+            // A resolver that completes the DNS tunnel handshake may still have a poor
             // data path for the following SSH stream. Retry the complete DNSTT+SSH
             // sequence with the next permitted resolver only for transport timeouts/
             // resets; authentication failures should be surfaced immediately.
-            val resolvers = getDnsttResolverCandidates()
+            val isSlipstream = transportType.equals("slipstream", ignoreCase = true)
+            val resolvers = if (isSlipstream) listOf(dnsServer) else getDnsttResolverCandidates()
             var connectedSession: com.jcraft.jsch.Session? = null
             var connectedResolver: String? = null
             var lastAttemptError: Exception? = null
 
             for ((index, resolver) in resolvers.withIndex()) {
-                stage = "DNSTT"
+                stage = if (isSlipstream) "SLIPSTREAM" else "DNSTT"
                 val attempt = index + 1
-                if (!startDnsttClient(resolver, attempt, resolvers.size)) {
+                val transportStarted = if (isSlipstream) startSlipstreamClient(resolver) else startDnsttClient(resolver, attempt, resolvers.size)
+                if (!transportStarted) {
                     lastAttemptError = IllegalStateException(
-                        "DNSTT handshake failed through resolver $resolver:53"
+                        "${if (isSlipstream) "Slipstream" else "DNSTT"} startup failed through resolver $resolver:53"
                     )
                     continue
                 }
@@ -811,7 +770,7 @@ class DnsttVpnService : VpnService() {
                 try {
                     emitLog(
                         "INFO",
-                        "TCP PROBE: opening SSH stream through DNSTT 127.0.0.1:$dnsttPort; configured backend target=$sshHost:$sshPort"
+                        "TCP PROBE: opening SSH stream through ${if (isSlipstream) "Slipstream" else "DNSTT"} 127.0.0.1:$dnsttPort; configured backend target=$sshHost:$sshPort"
                     )
                     candidateSession = JSch().getSession(sshUsername, "127.0.0.1", dnsttPort)
                     if (sshAuthMode == "keyboard-interactive") {
@@ -834,7 +793,7 @@ class DnsttVpnService : VpnService() {
 
                     emitLog(
                         "INFO",
-                        "TCP PROBE: waiting for SSH banner and authentication over DNSTT (15-second timeout)"
+                        "TCP PROBE: waiting for SSH banner and authentication over ${if (isSlipstream) "Slipstream" else "DNSTT"} (15-second timeout)"
                     )
                     candidateSession.connect(15000)
                     if (!candidateSession.isConnected) {
@@ -842,7 +801,7 @@ class DnsttVpnService : VpnService() {
                     }
 
                     sshSession = candidateSession
-                    emitLog("INFO", "TCP PROBE PASSED: SSH TCP/banner/authentication completed via $resolver:53")
+                    emitLog("INFO", "TCP PROBE PASSED: SSH TCP/banner/authentication completed via ${if (isSlipstream) "Slipstream" else "DNSTT"} resolver $resolver:53")
                     emitLog(
                         "INFO",
                         "SSH $sshAuthMode authentication succeeded via DNS resolver $resolver; starting SOCKS5 port $proxyPort"
@@ -868,7 +827,7 @@ class DnsttVpnService : VpnService() {
                             "WARN",
                             "SSH stream timed out or reset via resolver $resolver:53; retrying DNSTT+SSH with the next resolver. Cause: ${e.message}"
                         )
-                        stopDnsttClient()
+                        stopCurrentDnsTransport()
                         continue
                     }
                     throw e
@@ -877,7 +836,7 @@ class DnsttVpnService : VpnService() {
 
             if (connectedSession == null) {
                 throw lastAttemptError
-                    ?: IllegalStateException("No DNS resolver produced a working DNSTT+SSH connection")
+                    ?: IllegalStateException("No DNS resolver produced a working ${if (isSlipstream) "Slipstream" else "DNSTT"}+SSH connection")
             }
 
             // The TUN must advertise the resolver that actually completed DNSTT + SSH.
@@ -899,7 +858,7 @@ class DnsttVpnService : VpnService() {
             startPacketEngine()
             isRunning.set(true)
             updateNotification("connected")
-            emitLog("INFO", "Rust TUN engine started; DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
+            emitLog("INFO", "Rust TUN engine started; ${if (transportType.equals("slipstream", true)) "Slipstream" else "DNSTT"} -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
             emitLog("INFO", "DNS UDP queries are converted to DNS-over-TCP through SSH SOCKS5; other UDP is not carried")
             reportUsage("connected", 0L)
             emitState("tunnel_started")
@@ -1035,6 +994,7 @@ class DnsttVpnService : VpnService() {
         try { sshSession?.disconnect() } catch (e: Exception) { Log.w(TAG, "SSH close: ${e.message}") }
         sshSession = null
         stopDnsttClient()
+        stopSlipstreamClient()
         releaseWakeLock()
         emitState("disconnected")
         stopForeground(STOP_FOREGROUND_REMOVE)

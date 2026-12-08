@@ -82,13 +82,16 @@ class ServerProvider extends ChangeNotifier {
         for (final item in serverRows) {
           if (item is! Map<String, dynamic>) continue;
 
-          // This Android engine currently supports DNSTT + SSH only.
-          // Ignore VLESS profiles rather than letting one unsupported profile
-          // invalidate every usable DNSTT server in the feed.
+          // Accept the two DNS-tunnel transports implemented by ETUZA.
+          // Other profiles (for example VLESS) remain excluded from this engine.
           final profileProtocol = (item['protocol'] as String? ??
                   item['type'] as String? ??
                   'DNSTT').toUpperCase();
-          if (profileProtocol != 'DNSTT') continue;
+          final suppliedTransport = (item['transport'] as String? ?? '').toLowerCase();
+          final isSlipstream = profileProtocol.contains('SLIPSTREAM') ||
+              suppliedTransport == 'slipstream';
+          final isDnstt = profileProtocol.contains('DNSTT') && !isSlipstream;
+          if (!isDnstt && !isSlipstream) continue;
 
           final name = (item['name'] as String? ?? '').trim();
           final domain = (item['dnsQuery'] as String? ??
@@ -123,7 +126,9 @@ class ServerProvider extends ChangeNotifier {
           if (ns.toLowerCase().startsWith('udp://')) ns = ns.substring(6);
           if (ns.isNotEmpty && !ns.contains(':')) ns = '${ns}:53';
 
-          final rawTransport = (item['dnsTransport'] as String? ??
+          final rawTransport = isSlipstream
+              ? 'slipstream'
+              : (item['dnsTransport'] as String? ??
                   item['transport'] as String? ??
                   'UDP').toLowerCase();
           final active = item['isActive'] as bool? ??
@@ -131,22 +136,22 @@ class ServerProvider extends ChangeNotifier {
               item['active'] as bool? ??
               true;
 
-          if (!active || rawTransport != 'udp') continue;
-          if (name.isEmpty || domain.isEmpty || pubkey.isEmpty ||
+          if (!active || (rawTransport != 'udp' && rawTransport != 'slipstream')) continue;
+          if (name.isEmpty || domain.isEmpty || (!isSlipstream && pubkey.isEmpty) ||
               sshUser.isEmpty || sshPass.isEmpty || sshHost.isEmpty ||
               sshPort < 1 || sshPort > 65535 || !ns.endsWith(':53')) {
-            debugPrint('ETUZA: skipped invalid DNSTT profile "$name"');
+            debugPrint('ETUZA: skipped invalid DNS-tunnel profile "$name"');
             continue;
           }
 
           final normalized = <String, dynamic>{
             'id': item['id'],
             'name': name,
-            'type': 'dnstt',
+            'type': isSlipstream ? 'slipstream' : 'dnstt',
             'domain': domain,
             'pubkey': pubkey,
             'nameserver': ns,
-            'transport': 'udp',
+            'transport': rawTransport,
             'dnsQuerySize': item['dnsQuerySize'] as num? ?? 100,
             'authoritativeMode': item['authoritativeMode'] as bool? ?? true,
             'autoTune': item['autoTune'] as bool? ?? true,
@@ -162,7 +167,7 @@ class ServerProvider extends ChangeNotifier {
           parsed.add(Server.fromJson(normalized));
         }
         if (parsed.isEmpty && serverRows.isNotEmpty) {
-          throw const FormatException('No compatible active DNSTT + SSH profiles were found in ETUZA Server Manager');
+          throw const FormatException('No compatible active DNSTT + SSH or Slipstream + SSH profiles were found in ETUZA Server Manager');
         }
         _remoteServers = parsed;
         _lastUpdatedCount = parsed.length;
@@ -267,6 +272,9 @@ class ServerProvider extends ChangeNotifier {
     final name = (profile['name'] as String? ?? '').trim();
     final domain = (profile['domain'] as String? ?? '').trim();
     final pubkey = (profile['pubkey'] as String? ?? '').trim();
+    final profileTransport = (profile['transport'] as String? ??
+            profile['dnsTransport'] as String? ?? 'udp').toLowerCase();
+    final isSlipstream = profileTransport == 'slipstream';
     final sshUser = (profile['ssh_user'] as String? ??
             profile['sshUser'] as String? ?? '').trim();
     final sshPass = profile['ssh_pass'] as String? ??
@@ -277,7 +285,7 @@ class ServerProvider extends ChangeNotifier {
         (profile['sshPort'] as num?)?.toInt() ?? 22;
     final nameserver = DnsValidator.normalize((profile['nameserver'] as String? ?? '169.255.187.58:53').trim());
 
-    if (name.isEmpty || domain.isEmpty || pubkey.isEmpty ||
+    if (name.isEmpty || domain.isEmpty || (!isSlipstream && pubkey.isEmpty) ||
         sshUser.isEmpty || sshPass.isEmpty || sshHost.isEmpty ||
         sshPort < 1 || sshPort > 65535 ||
         DnsValidator.validate(nameserver) != null) {
@@ -286,11 +294,11 @@ class ServerProvider extends ChangeNotifier {
 
     final server = Server(
       name: name,
-      type: 'dnstt',
+      type: isSlipstream ? 'slipstream' : 'dnstt',
       domain: domain,
       pubkey: pubkey,
       nameserver: nameserver,
-      transport: 'udp',
+      transport: isSlipstream ? 'slipstream' : 'udp',
       dnsQuerySize: (profile['dnsQuerySize'] as num?)?.toInt() ?? 100,
       authoritativeMode: profile['authoritativeMode'] as bool? ?? true,
       autoTune: profile['autoTune'] as bool? ?? true,

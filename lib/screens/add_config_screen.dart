@@ -31,6 +31,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
 
   bool _obscure = true;
   String _sshAuthMode = 'password';
+  String _transport = 'udp';
   String? _dnsError;
 
   static const _background = Color(0xFF121318);
@@ -42,6 +43,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   void initState() {
     super.initState();
     _sshAuthMode = widget.edit?.sshAuthMode ?? 'password';
+    _transport = widget.edit?.transport ?? 'udp';
   }
 
   @override
@@ -63,7 +65,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       !_readOnly &&
       _name.text.trim().isNotEmpty &&
       _domain.text.trim().isNotEmpty &&
-      _pubkey.text.trim().isNotEmpty &&
+      (_transport == 'slipstream' || _pubkey.text.trim().isNotEmpty) &&
       _user.text.trim().isNotEmpty &&
       _pass.text.trim().isNotEmpty &&
       (int.tryParse(_sshPort.text) ?? 0) > 0 &&
@@ -165,10 +167,11 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
 
     final server = Server(
       name: _name.text.trim(),
+      type: _transport == 'slipstream' ? 'slipstream' : 'dnstt',
       domain: _domain.text.trim(),
       pubkey: _pubkey.text.trim(),
       nameserver: normalizedDns,
-      transport: 'udp',
+      transport: _transport,
       sshUser: _user.text.trim(),
       sshPass: _pass.text,
       sshAuthMode: _sshAuthMode,
@@ -242,11 +245,11 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           _field(
             _domain,
             'Domain',
-            helper: 'DNSTT tunnel domain',
+            helper: _transport == 'slipstream' ? 'Slipstream tunnel domain' : 'DNSTT tunnel domain',
             suggestions: false,
           ),
           const SizedBox(height: 18),
-          _field(
+          if (_transport == 'udp') _field(
             _pubkey,
             'Public Key',
             helper: "Server's Noise protocol public key in hex format",
@@ -264,26 +267,25 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             ),
           ),
 
-          _sectionTitle('DNS Transport'),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: _panel,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFF777B88)),
-            ),
-            child: const Row(
-              children: [
-                Icon(Icons.check_circle, color: _accent, size: 18),
-                SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'DNS over UDP (DNSTT transport). SuperDNS settings are managed from the Home screen.',
-                    style: TextStyle(color: Colors.white),
-                  ),
-                ),
-              ],
-            ),
+          _sectionTitle('Tunnel Transport'),
+          DropdownButtonFormField<String>(
+            value: _transport,
+            dropdownColor: _panel,
+            decoration: _decoration('Tunnel Type'),
+            items: const [
+              DropdownMenuItem(value: 'udp', child: Text('DNSTT + SSH (DNS/UDP)')),
+              DropdownMenuItem(value: 'slipstream', child: Text('Slipstream + SSH (QUIC-over-DNS)')),
+            ],
+            onChanged: _readOnly ? null : (value) {
+              if (value != null) setState(() => _transport = value);
+            },
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _transport == 'slipstream'
+                ? 'Slipstream requires a compatible Slipstream server whose target forwards to the SSH service. It uses the selected DNS resolver.'
+                : 'DNSTT uses the domain and public key configured for your DNSTT server.',
+            style: const TextStyle(color: _muted, fontSize: 12, height: 1.4),
           ),
 
           _sectionTitle('DNS Resolver'),
