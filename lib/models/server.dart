@@ -53,7 +53,7 @@ class Server {
   factory Server.fromJson(Map<String, dynamic> json, {bool custom = false}) {
     String ns = json['resolver'] as String? ??
         json['nameserver'] as String? ??
-        '8.8.8.8';
+        '169.255.187.58';
     if (ns.toLowerCase().startsWith('udp://')) ns = ns.substring(6);
     if (!ns.contains(':')) ns = '$ns:53';
     return Server(
