@@ -69,12 +69,12 @@ jobs:
           if [ -f android/app/build.gradle ]; then
             sed -i 's/namespace = .*/namespace = "com.dnstt.vpn"/' android/app/build.gradle || true
             sed -i 's/applicationId = .*/applicationId = "com.dnstt.vpn"/' android/app/build.gradle || true
-            sed -i 's/minSdk = .*/minSdk = 24/' android/app/build.gradle || true
+            sed -i 's/minSdk = .*/minSdk = 21/' android/app/build.gradle || true
             sed -i 's/targetSdk = .*/targetSdk = 34/' android/app/build.gradle || true
             sed -i 's/compileSdk = .*/compileSdk = 35/' android/app/build.gradle || true
             sed -i '/ndk {/,/}/d' android/app/build.gradle || true
             sed -i '/abiFilters/d' android/app/build.gradle || true
-            sed -i '/defaultConfig {/a\        ndk { abiFilters "armeabi-v7a", "arm64-v8a" }' android/app/build.gradle
+            sed -i '/defaultConfig {/a\        ndk { abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64" }' android/app/build.gradle
             sed -i '/targetCompatibility = JavaVersion.VERSION_17/a\        coreLibraryDesugaringEnabled true' android/app/build.gradle
             sed -i "/implementation \"org.jetbrains.kotlin:kotlin-stdlib:1.9.22\"/a\\    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'" android/app/build.gradle
             sed -i 's/minifyEnabled false/minifyEnabled true/' android/app/build.gradle
@@ -106,11 +106,13 @@ jobs:
           unzip -l android/app/libs/dnstt.aar | tee dnstt-aar-contents.txt
           grep -q 'jni/armeabi-v7a/' dnstt-aar-contents.txt
           grep -q 'jni/arm64-v8a/' dnstt-aar-contents.txt
+          grep -q 'jni/x86/' dnstt-aar-contents.txt
+          grep -q 'jni/x86_64/' dnstt-aar-contents.txt
 
       - name: Set up Rust Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android, armv7-linux-androideabi
+          targets: aarch64-linux-android, armv7-linux-androideabi, i686-linux-android, x86_64-linux-android
 
       - name: Set up Android SDK and NDK
         uses: android-actions/setup-android@v3
@@ -134,14 +136,22 @@ jobs:
           JNI_LIBS="$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
           mkdir -p "$JNI_LIBS"
           cd "$GITHUB_WORKSPACE/android/app/src/main/rust/etuza-tun2socks"
-          cargo ndk -t arm64-v8a --platform 24 \
+          cargo ndk -t arm64-v8a --platform 21 \
             -o "$JNI_LIBS" \
             build --release 2>&1 | tee "$GITHUB_WORKSPACE/rust_build_log.txt"
-          cargo ndk -t armeabi-v7a --platform 24 \
+          cargo ndk -t armeabi-v7a --platform 21 \
             -o "$JNI_LIBS" \
             build --release 2>&1 | tee -a "$GITHUB_WORKSPACE/rust_build_log.txt"
           test -s "$JNI_LIBS/arm64-v8a/libetuza_tun2socks.so"
           test -s "$JNI_LIBS/armeabi-v7a/libetuza_tun2socks.so"
+          cargo ndk -t x86 --platform 21 \
+            -o "$JNI_LIBS" \
+            build --release 2>&1 | tee -a "$GITHUB_WORKSPACE/rust_build_log.txt"
+          cargo ndk -t x86_64 --platform 21 \
+            -o "$JNI_LIBS" \
+            build --release 2>&1 | tee -a "$GITHUB_WORKSPACE/rust_build_log.txt"
+          test -s "$JNI_LIBS/x86/libetuza_tun2socks.so"
+          test -s "$JNI_LIBS/x86_64/libetuza_tun2socks.so"
 
       - name: Fetch pinned Slipstream Android ARM64 client
         run: |
@@ -175,6 +185,29 @@ jobs:
           grep -q 'Class:.*ELF32' "$GITHUB_WORKSPACE/slipstream_armv7_elf.txt"
           grep -q 'Machine:.*ARM' "$GITHUB_WORKSPACE/slipstream_armv7_elf.txt"
           ls -lh "$SLIPSTREAM_LIB"
+
+          for ABI in x86 x86_64; do
+            case "$ABI" in
+              x86) TARGET_TRIPLE="i686-linux-android" ;;
+              x86_64) TARGET_TRIPLE="x86_64-linux-android" ;;
+            esac
+            cargo ndk -t "$ABI" --platform 21 build --release --package slipstream-client --features openssl-vendored
+            OUTPUT="$SLIPSTREAM_SRC/target/$TARGET_TRIPLE/release/slipstream-client"
+            DEST="$JNI_LIBS/$ABI/libslipstream_client.so"
+            test -s "$OUTPUT"
+            mkdir -p "$(dirname "$DEST")"
+            install -m 755 "$OUTPUT" "$DEST"
+            file "$DEST"
+            readelf -h "$DEST" > "$GITHUB_WORKSPACE/slipstream_${ABI}_elf.txt"
+            if [ "$ABI" = "x86" ]; then
+              grep -q 'Class:.*ELF32' "$GITHUB_WORKSPACE/slipstream_${ABI}_elf.txt"
+              grep -q 'Machine:.*Intel 80386' "$GITHUB_WORKSPACE/slipstream_${ABI}_elf.txt"
+            else
+              grep -q 'Class:.*ELF64' "$GITHUB_WORKSPACE/slipstream_${ABI}_elf.txt"
+              grep -q 'Machine:.*X86-64' "$GITHUB_WORKSPACE/slipstream_${ABI}_elf.txt"
+            fi
+            ls -lh "$DEST"
+          done
 
       - name: Configure Maven Central mirror
         run: |
@@ -232,11 +265,11 @@ jobs:
           echo "ETUZA_KEY_ALIAS=$ETUZA_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ETUZA_KEY_PASSWORD=$ETUZA_KEY_PASSWORD" >> "$GITHUB_ENV"
 
-      - name: Build universal ARMv7 + ARM64 APK
+      - name: Build universal ARMv7 + ARM64 + x86 + x86_64 APK
         run: |
           set -o pipefail
           for attempt in 1 2 3; do
-            if flutter build apk --release --target-platform android-arm,android-arm64 2>&1 | tee -a build_log.txt; then
+            if flutter build apk --release --target-platform android-arm,android-arm64,android-x86,android-x64 2>&1 | tee -a build_log.txt; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
@@ -253,10 +286,14 @@ jobs:
           unzip -l "$APK" > apk_contents.txt
           grep -q 'lib/arm64-v8a/' apk_contents.txt
           grep -q 'lib/armeabi-v7a/' apk_contents.txt
+          grep -q 'lib/x86/' apk_contents.txt
+          grep -q 'lib/x86_64/' apk_contents.txt
           grep -q 'lib/arm64-v8a/libslipstream_client.so' apk_contents.txt
           grep -q 'lib/armeabi-v7a/libslipstream_client.so' apk_contents.txt
+          grep -q 'lib/x86/libslipstream_client.so' apk_contents.txt
+          grep -q 'lib/x86_64/libslipstream_client.so' apk_contents.txt
           SIZE=$(stat -c%s "$APK")
-          MAX=$((30 * 1024 * 1024))
+          MAX=$((60 * 1024 * 1024))
           echo "APK size: $SIZE bytes (maximum: $MAX bytes)"
           if [ "$SIZE" -gt "$MAX" ]; then
             echo "APK exceeds 30 MB limit"
@@ -280,7 +317,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: etuza-tunnel-plus-armv7-arm64-apk
+          name: etuza-tunnel-plus-universal-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 30
