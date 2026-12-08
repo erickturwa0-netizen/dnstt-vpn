@@ -443,7 +443,7 @@ class DnsttVpnService : VpnService() {
             if (!started) throw IllegalStateException(bridge.lastError ?: "Slipstream client failed to start")
             if (!verifyTcpListener(dnsttPort, "Slipstream local stream")) throw IllegalStateException("Slipstream local TCP stream probe failed on port $dnsttPort")
             emitLog("INFO", "Slipstream client and TCP probe ready; SSH will connect through 127.0.0.1:$dnsttPort")
-            emitState("dnstt_started")
+            emitState("slipstream_started")
             true
         } catch (e: Exception) {
             emitLog("ERROR", "Slipstream startup failed: ${e.javaClass.simpleName}: ${e.message}")
