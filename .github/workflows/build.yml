@@ -134,10 +134,11 @@ jobs:
           set -euo pipefail
           SLIPSTREAM_SRC="$RUNNER_TEMP/slipstream-rust"
           git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git "$SLIPSTREAM_SRC"
+          cd "$SLIPSTREAM_SRC"
           JNI_LIBS="$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
           mkdir -p "$JNI_LIBS/arm64-v8a" "$JNI_LIBS/armeabi-v7a"
-          cargo ndk -t arm64-v8a --platform 24 build --manifest-path "$SLIPSTREAM_SRC/Cargo.toml" -p slipstream-client --release --features slipstream-client/openssl-vendored
-          cargo ndk -t armeabi-v7a --platform 24 build --manifest-path "$SLIPSTREAM_SRC/Cargo.toml" -p slipstream-client --release --features slipstream-client/openssl-vendored
+          cargo ndk -t arm64-v8a --platform 24 build -p slipstream-client --release --features slipstream-client/openssl-vendored 2>&1 | tee "$GITHUB_WORKSPACE/slipstream_build.log"
+          cargo ndk -t armeabi-v7a --platform 24 build -p slipstream-client --release --features slipstream-client/openssl-vendored 2>&1 | tee -a "$GITHUB_WORKSPACE/slipstream_build.log"
           install -m 755 "$SLIPSTREAM_SRC/target/aarch64-linux-android/release/slipstream-client" "$JNI_LIBS/arm64-v8a/libslipstream_client.so"
           install -m 755 "$SLIPSTREAM_SRC/target/armv7-linux-androideabi/release/slipstream-client" "$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
           file "$JNI_LIBS/arm64-v8a/libslipstream_client.so" "$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
@@ -258,6 +259,7 @@ jobs:
             analyze_log.txt
             build_log.txt
             apk_contents.txt
+            slipstream_build.log
           if-no-files-found: ignore
 
       - name: Upload Universal APK
