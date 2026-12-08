@@ -26,7 +26,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     text: (widget.edit?.sshPort ?? 22).toString(),
   );
   late final _dns = TextEditingController(
-    text: widget.edit?.nameserver ?? '169.255.187.58:53',
+    text: widget.edit?.nameserver ?? '8.8.8.8:53',
   );
 
   bool _obscure = true;
@@ -276,12 +276,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               children: [
                 Icon(Icons.check_circle, color: _accent, size: 18),
                 SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'DNS over UDP (DNSTT transport). SuperDNS settings are managed from the Home screen.',
-                    style: TextStyle(color: Colors.white),
-                  ),
-                ),
+                Text('DNS over UDP (fixed)', style: TextStyle(color: Colors.white)),
               ],
             ),
           ),
@@ -290,16 +285,16 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           _field(
             _dns,
             'DNS Resolver',
-            helper: 'IPv4/hostname, host:53 or udp://IP (UDP port 53)',
+            helper: 'IP or domain (host:port)',
             keyboardType: TextInputType.url,
             suggestions: false,
             errorText: _dnsError,
             suffixIcon: TextButton(
               onPressed: _readOnly ? null : () {
-                _dns.text = '169.255.187.58:53';
+                _dns.text = '8.8.8.8:53';
                 setState(() => _dnsError = null);
               },
-              child: const Text('Default', style: TextStyle(color: _accent)),
+              child: const Text('Local', style: TextStyle(color: _accent)),
             ),
           ),
           _sectionTitle('SSH Credentials'),
