@@ -77,7 +77,7 @@ class VpnProvider extends ChangeNotifier {
 
   void _markTunnelConnected() {
     _accessCodeRequired = false;
-    _stage = 'DNSTT UDP + SSH + SOCKS5 tunnel established';
+    _stage = _connectedServer?.transport == 'slipstream' ? 'Slipstream + SSH + SOCKS5 tunnel established' : 'DNSTT UDP + SSH + SOCKS5 tunnel established';
     _status = VpnStatus.connected;
     _connectedAt = DateTime.now();
     _lastError = null;
@@ -219,32 +219,16 @@ class VpnProvider extends ChangeNotifier {
         return;
       }
       await NotificationService.showConnecting(server.name);
-      final prefs = await SharedPreferences.getInstance();
-      final superDnsEnabled = prefs.getBool('home_superdns_enabled') ?? false;
-      var superDnsResolver = (prefs.getString('home_superdns_resolver') ?? '169.255.187.58:53').trim();
-      if (superDnsResolver.toLowerCase().startsWith('udp://')) {
-        superDnsResolver = superDnsResolver.substring(6);
-      }
-      if (superDnsResolver.isNotEmpty && !superDnsResolver.contains(':')) {
-        superDnsResolver = '$superDnsResolver:53';
-      }
-      final superDnsFrequency = ((prefs.getInt('home_superdns_frequency') ?? 3).clamp(1, 10)).toInt();
-      _addLog(superDnsEnabled
-          ? 'SUPERDNS: enabled from Home; resolver=$superDnsResolver frequency=$superDnsFrequency'
-          : 'SUPERDNS: disabled; using profile DNS resolver ${server.udpTarget}');
-
       await _vpnService.start(
         serverName: server.name,
         pubkey: server.pubkey,
         domain: server.domain,
-        nameserver: superDnsEnabled ? superDnsResolver : server.udpTarget,
+        nameserver: server.udpTarget,
         sshUser: server.sshUser,
         sshPass: server.sshPass,
         sshHost: server.sshHost,
         sshPort: server.sshPort,
-        transport: 'udp',
-        superDnsEnabled: superDnsEnabled,
-        superDnsFrequency: superDnsFrequency,
+        transport: server.transport,
         sshAuthMode: server.sshAuthMode,
         expiresAt: server.configExpiresAt,
         serverProfileId: server.id,
