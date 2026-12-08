@@ -80,6 +80,15 @@ class _ExportConfigScreenState extends State<ExportConfigScreen> {
   }
 
   Future<void> _generate() async {
+    if (widget.server.configLocked) {
+      _message('This imported configuration is locked and cannot be exported again.', error: true);
+      return;
+    }
+    if (widget.server.configExpiresAt != null &&
+        !DateTime.now().isBefore(widget.server.configExpiresAt!)) {
+      _message('This configuration has expired and cannot be exported.', error: true);
+      return;
+    }
     if (_hwidEnabled && _hwid.text.trim().isEmpty) {
       _message('Enter the Hardware ID or use This Device.', error: true);
       return;
