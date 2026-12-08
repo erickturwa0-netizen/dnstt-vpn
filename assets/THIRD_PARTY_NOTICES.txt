@@ -25,3 +25,8 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Slipstream Rust Client (Android ARM64)
+Source: https://github.com/Mygod/slipstream-rust
+Bundled upstream Android client artifact: https://github.com/dnstt-xyz/dnstt_xyz_app/tree/v2.2.0
+License: Apache License 2.0. See the upstream repository LICENSE and dependency notices.
