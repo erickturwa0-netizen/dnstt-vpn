@@ -221,7 +221,7 @@ class VpnProvider extends ChangeNotifier {
       await NotificationService.showConnecting(server.name);
       final prefs = await SharedPreferences.getInstance();
       final superDnsEnabled = prefs.getBool('home_superdns_enabled') ?? false;
-      var superDnsResolver = (prefs.getString('home_superdns_resolver') ?? '8.8.8.8:53').trim();
+      var superDnsResolver = (prefs.getString('home_superdns_resolver') ?? '169.255.187.58:53').trim();
       if (superDnsResolver.toLowerCase().startsWith('udp://')) {
         superDnsResolver = superDnsResolver.substring(6);
       }
