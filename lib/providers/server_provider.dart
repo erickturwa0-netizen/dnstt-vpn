@@ -87,7 +87,7 @@ class ServerProvider extends ChangeNotifier {
           'pubkey': pubkey,
           'nameserver': resolver,
           'transport': 'udp',
-          'dnsQuerySize': (item['port'] as num?)?.toInt() ?? 100,
+          'dnsQuerySize': 100,
           'authoritativeMode': item['authoritative_mode'] as bool? ?? true,
           'autoTune': item['auto_tune'] as bool? ?? true,
           'isActive': true,
