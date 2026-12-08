@@ -726,11 +726,11 @@ class DnsttVpnService : VpnService() {
             uploadBytes.set(0)
             downloadBytes.set(0)
             emitLog("INFO", "Server: $serverName")
-            emitLog("INFO", "DNSTT domain: $tunnelDomain")
+            emitLog("INFO", "Tunnel domain: $tunnelDomain")
             emitLog("INFO", "DNS resolver: $dnsServer:53")
             emitLog("INFO", if (transportType.equals("slipstream", true)) "Transport: Slipstream QUIC-over-DNS + SSH" else "Transport: DNSTT over DNS/UDP + SSH")
-            emitLog("INFO", "DNSTT local endpoint: 127.0.0.1:$dnsttPort")
-            emitLog("INFO", "Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN")
+            emitLog("INFO", "DNS tunnel local endpoint: 127.0.0.1:$dnsttPort")
+            emitLog("INFO", if (transportType.equals("slipstream", true)) "Tunnel path: DNS/UDP -> Slipstream QUIC -> SSH -> SOCKS5 -> Rust TUN" else "Tunnel path: DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN")
             emitLog("INFO", "SSH user: $sshUsername")
             emitLog("INFO", "SSH authentication: $sshAuthMode")
             emitLog("INFO", "VPN permission granted by Android")
@@ -760,7 +760,7 @@ class DnsttVpnService : VpnService() {
                 val transportStarted = if (isSlipstream) startSlipstreamClient(resolver) else startDnsttClient(resolver, attempt, resolvers.size)
                 if (!transportStarted) {
                     lastAttemptError = IllegalStateException(
-                        "DNSTT handshake failed through resolver $resolver:53"
+                        "${if (isSlipstream) "Slipstream" else "DNSTT"} startup failed through resolver $resolver:53"
                     )
                     continue
                 }
@@ -836,7 +836,7 @@ class DnsttVpnService : VpnService() {
 
             if (connectedSession == null) {
                 throw lastAttemptError
-                    ?: IllegalStateException("No DNS resolver produced a working DNSTT+SSH connection")
+                    ?: IllegalStateException("No DNS resolver produced a working ${if (isSlipstream) "Slipstream" else "DNSTT"}+SSH connection")
             }
 
             // The TUN must advertise the resolver that actually completed DNSTT + SSH.
@@ -858,7 +858,7 @@ class DnsttVpnService : VpnService() {
             startPacketEngine()
             isRunning.set(true)
             updateNotification("connected")
-            emitLog("INFO", "Rust TUN engine started; DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
+            emitLog("INFO", "Rust TUN engine started; ${if (transportType.equals("slipstream", true)) "Slipstream" else "DNSTT"} -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
             emitLog("INFO", "DNS UDP queries are converted to DNS-over-TCP through SSH SOCKS5; other UDP is not carried")
             reportUsage("connected", 0L)
             emitState("tunnel_started")
