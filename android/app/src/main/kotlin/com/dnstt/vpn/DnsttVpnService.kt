@@ -71,7 +71,7 @@ class DnsttVpnService : VpnService() {
     private var proxyHost: String = "127.0.0.1"
     private var proxyPort: Int = 10880
     private var dnsttPort: Int = 2222
-    private var dnsServer: String = "8.8.8.8"
+    private var dnsServer: String = "169.255.187.58"
     private var tunnelDomain: String = ""
     private var publicKey: String = ""
     private var serverName: String = "ETUZA server"
@@ -135,9 +135,9 @@ class DnsttVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                val resolver = (intent.getStringExtra("nameserver") ?: "8.8.8.8:53").trim()
+                val resolver = (intent.getStringExtra("nameserver") ?: "169.255.187.58:53").trim()
                 val udpResolver = if (resolver.startsWith("udp://", ignoreCase = true)) resolver.substring(6) else resolver
-                dnsServer = udpResolver.substringBeforeLast(':').ifBlank { "8.8.8.8" }
+                dnsServer = udpResolver.substringBeforeLast(':').ifBlank { "169.255.187.58" }
                 superDnsEnabled = intent.getBooleanExtra("super_dns_enabled", false)
                 superDnsFrequency = intent.getIntExtra("super_dns_frequency", 3).coerceIn(1, 10)
                 tunnelDomain = intent.getStringExtra("domain") ?: ""
@@ -378,7 +378,7 @@ class DnsttVpnService : VpnService() {
 
         // Public and project-configured fallback resolvers; only reached if prior
         // resolvers fail. The profile's configured resolver remains unchanged.
-        listOf("1.1.1.1", "169.255.187.58").forEach { resolvers.add(it) }
+        listOf("169.255.187.58", "1.1.1.1").forEach { resolvers.add(it) }
         return resolvers.toList()
     }
 
@@ -793,6 +793,7 @@ class DnsttVpnService : VpnService() {
             // resets; authentication failures should be surfaced immediately.
             val resolvers = getDnsttResolverCandidates()
             var connectedSession: com.jcraft.jsch.Session? = null
+            var connectedResolver: String? = null
             var lastAttemptError: Exception? = null
 
             for ((index, resolver) in resolvers.withIndex()) {
@@ -853,6 +854,7 @@ class DnsttVpnService : VpnService() {
                     }
 
                     connectedSession = candidateSession
+                    connectedResolver = resolver
                     break
                 } catch (e: Exception) {
                     emitLog("WARN", "TCP PROBE FAILED via $resolver:53: ${e.javaClass.simpleName}: ${e.message}")
@@ -876,6 +878,13 @@ class DnsttVpnService : VpnService() {
             if (connectedSession == null) {
                 throw lastAttemptError
                     ?: IllegalStateException("No DNS resolver produced a working DNSTT+SSH connection")
+            }
+
+            // The TUN must advertise the resolver that actually completed DNSTT + SSH.
+            // Otherwise a successful fallback can still leave Android apps querying a dead DNS.
+            connectedResolver?.let { activeResolver ->
+                dnsServer = activeResolver
+                emitLog("INFO", "Active TUN DNS resolver selected after connection fallback: $dnsServer:53")
             }
 
             stage = "TUN"
