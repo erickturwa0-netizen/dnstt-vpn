@@ -242,7 +242,9 @@ jobs:
           path.write_text(source)
           PY
           cd "$SLIPSTREAM_SRC"
-          cargo ndk -t armeabi-v7a --platform 24 build --release \
+          ANDROID_ABI=armeabi-v7a ANDROID_PLATFORM=24 \
+            PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build-armeabi-v7a" \
+            cargo ndk -t armeabi-v7a --platform 24 build --release \
             --package slipstream-client --features openssl-vendored,picoquic-minimal-build
           SLIPSTREAM_BIN="$SLIPSTREAM_SRC/target/armv7-linux-androideabi/release/slipstream-client"
           SLIPSTREAM_LIB="$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
@@ -260,7 +262,9 @@ jobs:
               x86) TARGET_TRIPLE="i686-linux-android" ;;
               x86_64) TARGET_TRIPLE="x86_64-linux-android" ;;
             esac
-            cargo ndk -t "$ABI" --platform 21 build --release --package slipstream-client --features openssl-vendored
+            ANDROID_ABI="$ABI" ANDROID_PLATFORM=21 \
+              PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build-$ABI" \
+              cargo ndk -t "$ABI" --platform 21 build --release --package slipstream-client --features openssl-vendored,picoquic-minimal-build
             OUTPUT="$SLIPSTREAM_SRC/target/$TARGET_TRIPLE/release/slipstream-client"
             DEST="$JNI_LIBS/$ABI/libslipstream_client.so"
             test -s "$OUTPUT"
