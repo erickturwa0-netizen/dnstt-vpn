@@ -8,12 +8,12 @@ class AccessCodeService {
   static const String _endpoint =
       'https://etuza-tunnel-plus-web.vercel.app/api/access-redeem';
 
-  static Future<Map<String, dynamic>> checkPolicy() async {
+  static Future<Map<String, dynamic>> checkPolicy(String serverProfileId) async {
     final deviceId = await DeviceIdentity.getAccessDeviceId();
     final uri = Uri.https(
       'etuza-tunnel-plus-web.vercel.app',
       '/api/access-policy',
-      {'deviceId': deviceId},
+      {'deviceId': deviceId, 'serverProfileId': serverProfileId},
     );
     final response = await http.get(uri, headers: const {'Cache-Control': 'no-cache'})
         .timeout(const Duration(seconds: 10));
@@ -35,7 +35,7 @@ class AccessCodeService {
     return decoded;
   }
 
-  static Future<DateTime?> redeem(String code) async {
+  static Future<DateTime?> redeem(String code, String serverProfileId) async {
     final deviceId = await DeviceIdentity.getAccessDeviceId();
     final response = await http
         .post(
@@ -44,6 +44,7 @@ class AccessCodeService {
           body: jsonEncode({
             'deviceId': deviceId,
             'code': code.trim(),
+            'serverProfileId': serverProfileId,
           }),
         )
         .timeout(const Duration(seconds: 15));

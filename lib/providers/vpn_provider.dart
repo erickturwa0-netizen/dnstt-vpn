@@ -164,7 +164,13 @@ class VpnProvider extends ChangeNotifier {
   Future<bool> _refreshAccessGateState() async {
     if (!_accessCodeRequired) return true;
     try {
-      final policy = await AccessCodeService.checkPolicy();
+      final serverProfileId = _connectedServer?.id;
+      if (serverProfileId == null || serverProfileId.isEmpty) {
+        _lastError = 'Server profile ID is missing; cannot verify server-specific access.';
+        notifyListeners();
+        return false;
+      }
+      final policy = await AccessCodeService.checkPolicy(serverProfileId);
       final enabled = policy['enabled'] == true;
       final allowed = policy['allowed'] == true;
       if (!enabled || allowed) {
@@ -301,7 +307,11 @@ class VpnProvider extends ChangeNotifier {
     }
     _addLog('ACCESS CODE: submitting one-time code for this device');
     try {
-      final expiresAt = await AccessCodeService.redeem(code);
+      final serverProfileId = _connectedServer?.id;
+      if (serverProfileId == null || serverProfileId.isEmpty) {
+        throw Exception('Server profile ID is missing. Reconnect to the selected server and try again.');
+      }
+      final expiresAt = await AccessCodeService.redeem(code, serverProfileId);
       _accessCodeRequired = false;
       _lastError = null;
       _stage = expiresAt == null

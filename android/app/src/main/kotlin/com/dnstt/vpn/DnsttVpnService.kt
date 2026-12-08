@@ -221,7 +221,10 @@ class DnsttVpnService : VpnService() {
         var connection: HttpURLConnection? = null
         return try {
             val encodedId = java.net.URLEncoder.encode(deviceId, "UTF-8")
-            connection = (URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId").openConnection() as HttpURLConnection).apply {
+            val profileId = serverProfileId?.takeIf { it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")) }
+                ?: throw IllegalStateException("Server profile ID is missing or invalid")
+            val encodedProfileId = java.net.URLEncoder.encode(profileId, "UTF-8")
+            connection = (URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId&serverProfileId=$encodedProfileId").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 7_000
                 readTimeout = 7_000
