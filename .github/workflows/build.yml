@@ -551,3 +551,5 @@ jobs:
           files: release/*
 
 # Smart delta updater: verify and publish signed APK patches with each release.
+
+# Rebuild with the cleaned popup and Smart Delta updater source.
