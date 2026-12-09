@@ -8,6 +8,9 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 
 class MainActivity : FlutterActivity() {
     private val METHOD_CHANNEL = "com.dnstt.vpn/engine"
@@ -81,6 +84,44 @@ class MainActivity : FlutterActivity() {
                             } catch (e: Exception) {
                                 result.error("DOWNLOAD_FAILED", e.message, null)
                             }
+                        }
+                    }
+                    "applyDeltaUpdate" -> {
+                        val patchUrl = call.argument<String>("patchUrl")
+                        val version = call.argument<String>("version")
+                        val baseVersionCode = call.argument<Number>("baseVersionCode")?.toLong()
+                        val targetVersionCode = call.argument<Number>("targetVersionCode")?.toLong()
+                        val patchSha256 = call.argument<String>("patchSha256")
+                        val baseSha256 = call.argument<String>("baseSha256")
+                        val apkSha256 = call.argument<String>("apkSha256")
+                        if (patchUrl.isNullOrBlank() || version.isNullOrBlank() ||
+                            baseVersionCode == null || targetVersionCode == null ||
+                            patchSha256.isNullOrBlank() || baseSha256.isNullOrBlank() ||
+                            apkSha256.isNullOrBlank() ||
+                            !patchUrl.startsWith("https://github.com/")) {
+                            result.error("BAD_DELTA_METADATA", "The update patch metadata is incomplete or untrusted.", null)
+                        } else {
+                            Thread {
+                                try {
+                                    downloadAndApplyDelta(
+                                        patchUrl,
+                                        version,
+                                        baseVersionCode,
+                                        targetVersionCode,
+                                        patchSha256,
+                                        baseSha256,
+                                        apkSha256
+                                    )
+                                    runOnUiThread { result.success(true) }
+                                } catch (error: Exception) {
+                                    val message = error.message ?: error.javaClass.simpleName
+                                    getSharedPreferences("etuza_updates", MODE_PRIVATE).edit()
+                                        .putString("state", "delta_failed")
+                                        .putString("last_error", message)
+                                        .apply()
+                                    runOnUiThread { result.error("DELTA_UPDATE_FAILED", message, null) }
+                                }
+                            }.apply { name = "EtuzaDeltaUpdate"; isDaemon = true; start() }
                         }
                     }
                     "getUpdateDownloadState" -> {
@@ -180,6 +221,152 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+
+    /**
+     * Downloads a verified BSDIFF40 patch, reconstructs the complete signed APK,
+     * validates its package/version/signing certificate, then hands it to Android.
+     */
+    private fun downloadAndApplyDelta(
+        patchUrl: String,
+        version: String,
+        baseVersionCode: Long,
+        targetVersionCode: Long,
+        patchSha256: String,
+        baseSha256: String,
+        apkSha256: String,
+    ) {
+        require(targetVersionCode > baseVersionCode) { "The update version is not newer than the installed app." }
+        require(patchSha256.matches(Regex("(?i)[0-9a-f]{64}")) &&
+            baseSha256.matches(Regex("(?i)[0-9a-f]{64}")) &&
+            apkSha256.matches(Regex("(?i)[0-9a-f]{64}"))) {
+            "The update manifest contains invalid SHA-256 checksums."
+        }
+
+        val prefs = getSharedPreferences("etuza_updates", MODE_PRIVATE)
+        prefs.edit().putString("version", version).putString("state", "downloading_patch").apply()
+
+        val installedFlags = android.content.pm.PackageManager.GET_SIGNATURES or
+            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        val installedInfo = packageManager.getPackageInfo(packageName, installedFlags)
+        val installedCode = packageLongVersionCode(installedInfo)
+        require(installedCode == baseVersionCode) {
+            "This patch is for v$baseVersionCode, but this phone has build $installedCode."
+        }
+
+        val installedApk = File(applicationInfo.sourceDir)
+        require(installedApk.isFile && sha256(installedApk).equals(baseSha256, ignoreCase = true)) {
+            "The installed APK does not match the delta patch base. A full update is required."
+        }
+
+        val patchFile = File(cacheDir, "etuza-update-$targetVersionCode.bsdiff")
+        val preparedApk = File(cacheDir, "etuza-update-$targetVersionCode.apk")
+        try {
+            downloadHttpsFile(patchUrl, patchFile, 100L * 1024L * 1024L)
+            require(sha256(patchFile).equals(patchSha256, ignoreCase = true)) {
+                "The downloaded delta patch failed SHA-256 verification."
+            }
+
+            prefs.edit().putString("state", "applying_patch").apply()
+            EtuzaBsdiff.apply(installedApk, patchFile, preparedApk)
+            require(sha256(preparedApk).equals(apkSha256, ignoreCase = true)) {
+                "The reconstructed APK failed SHA-256 verification."
+            }
+
+            val archiveInfo = packageManager.getPackageArchiveInfo(preparedApk.absolutePath, installedFlags)
+                ?: throw IllegalStateException("Android could not read the reconstructed APK.")
+            require(archiveInfo.packageName == packageName) { "The update APK belongs to another application." }
+            require(packageLongVersionCode(archiveInfo) == targetVersionCode) {
+                "The reconstructed APK has an unexpected version number."
+            }
+            require(packageSigningDigests(installedInfo) == packageSigningDigests(archiveInfo)) {
+                "The update APK signing certificate does not match the installed app."
+            }
+
+            prefs.edit()
+                .putString("state", "downloaded")
+                .putString("apk_file_path", preparedApk.absolutePath)
+                .putString("version", version)
+                .apply()
+            UpdateDownloadReceiver.installLocalApk(applicationContext, preparedApk, version)
+            require((prefs.getString("state", "") ?: "") != "install_failed") {
+                prefs.getString("last_error", "Android could not start the package installer") ?: "Android could not start the package installer"
+            }
+        } finally {
+            patchFile.delete()
+            // The prepared APK is retained if Android is waiting for install permission.
+            val state = prefs.getString("state", "") ?: ""
+            if (state != "awaiting_install_permission" && state != "installing") {
+                preparedApk.delete()
+            }
+        }
+    }
+
+    private fun downloadHttpsFile(url: String, destination: File, maxBytes: Long) {
+        val connection = java.net.URL(url).openConnection() as javax.net.ssl.HttpsURLConnection
+        connection.instanceFollowRedirects = true
+        connection.connectTimeout = 30_000
+        connection.readTimeout = 0
+        connection.requestMethod = "GET"
+        connection.setRequestProperty("User-Agent", "ETUZA-TUNNEL-PLUS-Updater")
+        try {
+            val status = connection.responseCode
+            require(status in 200..299) { "GitHub returned HTTP $status while downloading the patch." }
+            val contentLength = connection.contentLengthLong
+            require(contentLength <= 0L || contentLength <= maxBytes) { "The update patch is unexpectedly large." }
+            destination.parentFile?.mkdirs()
+            connection.inputStream.use { input ->
+                FileOutputStream(destination).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= maxBytes) { "The update patch exceeded the allowed size." }
+                        output.write(buffer, 0, count)
+                    }
+                    output.fd.sync()
+                }
+            }
+        } finally {
+            connection.disconnect()
+        }
+        require(destination.isFile && destination.length() > 0L) { "The update patch download was empty." }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun packageLongVersionCode(info: android.content.pm.PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
+        else info.versionCode.toLong()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun packageSigningDigests(info: android.content.pm.PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners
+        } else {
+            info.signatures
+        }
+        return signatures?.map { signature ->
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(signature.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }?.toSet() ?: emptySet()
     }
 
     override fun onResume() {

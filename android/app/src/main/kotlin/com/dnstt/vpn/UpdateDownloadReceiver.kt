@@ -12,6 +12,8 @@ import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import java.io.File
+import java.io.FileInputStream
 
 class UpdateDownloadReceiver : BroadcastReceiver() {
     companion object {
@@ -35,13 +37,97 @@ class UpdateDownloadReceiver : BroadcastReceiver() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                 !context.packageManager.canRequestPackageInstalls()) return
 
-            val uriValue = prefs.getString("apk_uri", null) ?: return
             val version = prefs.getString("version", "latest") ?: "latest"
+            val localPath = prefs.getString("apk_file_path", null)
+            val localFile = localPath?.let { File(it) }
+            if (localFile != null && localFile.isFile && localFile.length() > 0L) {
+                Thread {
+                    installLocalApk(context.applicationContext, localFile, version)
+                }.apply { name = "EtuzaResumeDeltaInstall"; isDaemon = true; start() }
+                return
+            }
+
+            val uriValue = prefs.getString("apk_uri", null) ?: return
             val downloadId = prefs.getLong("download_id", -1L)
             val totalBytes = prefs.getLong("total_bytes", -1L)
             Thread {
                 installDownloadedApk(context.applicationContext, Uri.parse(uriValue), version, downloadId, totalBytes)
             }.apply { name = "EtuzaResumeUpdateInstall"; isDaemon = true; start() }
+        }
+
+        /**
+         * Installs a fully reconstructed, checksum-verified APK produced from a
+         * delta patch. Android still receives a complete APK through PackageInstaller.
+         */
+        fun installLocalApk(context: Context, apkFile: File, version: String) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            try {
+                require(apkFile.isFile && apkFile.length() > 0L) { "Prepared APK is missing" }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    !context.packageManager.canRequestPackageInstalls()) {
+                    prefs.edit()
+                        .putString("state", "awaiting_install_permission")
+                        .putString("apk_file_path", apkFile.absolutePath)
+                        .putString("version", version)
+                        .apply()
+                    showInstallPermissionNotification(context)
+                    return
+                }
+
+                prefs.edit()
+                    .putString("state", "installing")
+                    .putString("apk_file_path", apkFile.absolutePath)
+                    .putString("version", version)
+                    .apply()
+                val installer = context.packageManager.packageInstaller
+                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                params.setAppPackageName(context.packageName)
+                params.setSize(apkFile.length())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+
+                val sessionId = installer.createSession(params)
+                val session = installer.openSession(sessionId)
+                try {
+                    FileInputStream(apkFile).use { source ->
+                        session.openWrite("base.apk", 0, apkFile.length()).use { output ->
+                            source.copyTo(output)
+                            session.fsync(output)
+                        }
+                    }
+
+                    val statusIntent = Intent(context, UpdateDownloadReceiver::class.java).apply {
+                        action = ACTION_INSTALL_STATUS
+                        putExtra("update_version", version)
+                        putExtra("download_id", -1L)
+                        putExtra("session_id", sessionId)
+                    }
+                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE
+                        else PendingIntent.FLAG_IMMUTABLE
+                    val statusPendingIntent = PendingIntent.getBroadcast(
+                        context,
+                        sessionId,
+                        statusIntent,
+                        flags
+                    )
+                    prefs.edit().putInt("session_id", sessionId).apply()
+                    session.commit(statusPendingIntent.intentSender)
+                } finally {
+                    session.close()
+                }
+            } catch (error: Exception) {
+                val message = error.message ?: error.javaClass.simpleName
+                prefs.edit().putString("state", "install_failed").putString("last_error", message).apply()
+                showNotification(
+                    context,
+                    NOTIFICATION_FAILED,
+                    "ETUZA update needs attention",
+                    "The prepared update v$version could not be installed. Open ETUZA and check again. $message",
+                    Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
         }
 
         private fun installDownloadedApk(
@@ -155,10 +241,14 @@ class UpdateDownloadReceiver : BroadcastReceiver() {
 
             when (status) {
                 PackageInstaller.STATUS_SUCCESS -> {
+                    prefs.getString("apk_file_path", null)?.let { path ->
+                        try { File(path).delete() } catch (_: Exception) {}
+                    }
                     prefs.edit()
                         .putString("state", "installed")
                         .putString("installed_version", version)
                         .remove("last_error")
+                        .remove("apk_file_path")
                         .apply()
                     showNotification(
                         context,

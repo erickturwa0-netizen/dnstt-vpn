@@ -64,6 +64,7 @@ flutter {
 
 dependencies {
     implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.22"
+    implementation "org.apache.commons:commons-compress:1.28.0"
     implementation files("libs/dnstt.aar")
     implementation "com.github.mwiede:jsch:0.2.18"
 }
