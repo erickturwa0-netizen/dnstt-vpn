@@ -301,6 +301,7 @@ class VpnProvider extends ChangeNotifier {
         // Website access-code gates apply only to website-managed profiles.
         // Local Custom Configurations must never be sent to the website gate.
         serverProfileId: server.isCustom ? null : server.id,
+        accessCodeRequired: server.isCustom ? false : server.accessCodeRequired,
       );
     } catch (e) {
       _lastError = 'Connection failed: $e';
