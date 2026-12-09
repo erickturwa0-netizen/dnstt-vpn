@@ -30,6 +30,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   );
 
   bool _obscure = true;
+  String _tunnelType = 'dnstt';
   String _sshAuthMode = 'password';
   String? _dnsError;
 
@@ -42,6 +43,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   void initState() {
     super.initState();
     _sshAuthMode = widget.edit?.sshAuthMode ?? 'password';
+    _tunnelType = widget.edit?.type == 'slipstream' ? 'slipstream' : 'dnstt';
   }
 
   @override
@@ -63,7 +65,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       !_readOnly &&
       _name.text.trim().isNotEmpty &&
       _domain.text.trim().isNotEmpty &&
-      _pubkey.text.trim().isNotEmpty &&
+      (_tunnelType == 'slipstream' || _pubkey.text.trim().isNotEmpty) &&
       _user.text.trim().isNotEmpty &&
       _pass.text.trim().isNotEmpty &&
       (int.tryParse(_sshPort.text) ?? 0) > 0 &&
@@ -166,7 +168,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     final server = Server(
       name: _name.text.trim(),
       domain: _domain.text.trim(),
-      pubkey: _pubkey.text.trim(),
+      pubkey: _tunnelType == 'slipstream' ? '' : _pubkey.text.trim(),
+      type: _tunnelType,
       nameserver: normalizedDns,
       transport: 'udp',
       sshUser: _user.text.trim(),
@@ -239,30 +242,44 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             ),
           _field(_name, 'Profile Name'),
           const SizedBox(height: 18),
-          _field(
-            _domain,
-            'Domain',
-            helper: 'DNSTT tunnel domain',
-            suggestions: false,
+          DropdownButtonFormField<String>(
+            value: _tunnelType,
+            dropdownColor: _panel,
+            decoration: _decoration('Tunnel Type', helper: 'Choose the tunnel engine for this custom profile'),
+            style: const TextStyle(color: Colors.white, fontSize: 16),
+            items: const [
+              DropdownMenuItem(value: 'dnstt', child: Text('DNSTT + SSH')),
+              DropdownMenuItem(value: 'slipstream', child: Text('Slipstream + SSH')),
+            ],
+            onChanged: _readOnly ? null : (value) => setState(() => _tunnelType = value ?? 'dnstt'),
           ),
           const SizedBox(height: 18),
           _field(
-            _pubkey,
-            'Public Key',
-            helper: "Server's Noise protocol public key in hex format",
+            _domain,
+            'Tunnel Domain',
+            helper: _tunnelType == 'slipstream' ? 'Slipstream server domain' : 'DNSTT tunnel domain',
             suggestions: false,
-            suffixIcon: IconButton(
-              tooltip: 'Paste public key',
-              icon: const Icon(Icons.content_paste, color: _accent),
-              onPressed: _readOnly ? null : () async {
-                final data = await Clipboard.getData(Clipboard.kTextPlain);
-                if (data?.text != null) {
-                  _pubkey.text = data!.text!.trim();
-                  setState(() {});
-                }
-              },
-            ),
           ),
+          if (_tunnelType == 'dnstt') ...[
+            const SizedBox(height: 18),
+            _field(
+              _pubkey,
+              'Public Key',
+              helper: "Server's Noise protocol public key in hex format",
+              suggestions: false,
+              suffixIcon: IconButton(
+                tooltip: 'Paste public key',
+                icon: const Icon(Icons.content_paste, color: _accent),
+                onPressed: _readOnly ? null : () async {
+                  final data = await Clipboard.getData(Clipboard.kTextPlain);
+                  if (data?.text != null) {
+                    _pubkey.text = data!.text!.trim();
+                    setState(() {});
+                  }
+                },
+              ),
+            ),
+          ],
 
           _sectionTitle('DNS Transport'),
           Container(
@@ -278,7 +295,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
                 SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'DNS over UDP (DNSTT transport). SuperDNS settings are managed from the Home screen.',
+                    _tunnelType == 'slipstream' ? 'Slipstream uses QUIC over DNS/UDP. SSH connects through the local Slipstream endpoint.' : 'DNSTT uses DNS over UDP. SuperDNS settings are managed from the Home screen.',
                     style: TextStyle(color: Colors.white),
                   ),
                 ),
@@ -372,7 +389,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
             ),
             subtitle: const Text(
-              'Defaults to the DNSTT domain when left blank.',
+              'Defaults to the tunnel domain when left blank.',
               style: TextStyle(color: _muted, fontSize: 12),
             ),
             children: [
