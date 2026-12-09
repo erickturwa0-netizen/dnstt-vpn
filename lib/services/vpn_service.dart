@@ -36,6 +36,7 @@ class VpnService {
     String sshAuthMode = 'password',
     DateTime? expiresAt,
     String? serverProfileId,
+    bool accessCodeRequired = false,
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -66,6 +67,7 @@ class VpnService {
         'mtu': [1280, 1350, 1400, 1500].contains(mtu) ? mtu : 1280,
         'config_expires_at': expiresAt?.millisecondsSinceEpoch ?? 0,
         'server_profile_id': serverProfileId,
+        'access_code_required': accessCodeRequired,
       });
     } on PlatformException catch (e) {
       debugPrint('VPN start failed: ${e.message}');
