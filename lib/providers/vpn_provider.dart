@@ -122,12 +122,18 @@ class VpnProvider extends ChangeNotifier {
           break;
         case 'access_code_required':
           _accessCodeRequired = true;
+          // Keep the established VPN session alive while the user enters a code.
+          _stage = 'ACCESS CODE REQUIRED • 01:30 remaining';
+          _lastError = 'Enter a valid ETUZA access code within 90 seconds.';
+          break;
+        case 'access_code_timeout':
+          _accessCodeRequired = false;
           _status = VpnStatus.disconnected;
           _statsTimer?.cancel();
           _downloadSpeed = 0;
           _uploadSpeed = 0;
-          _stage = 'ACCESS CODE REQUIRED';
-          _lastError = 'Enter a valid ETUZA access code to continue using this server.';
+          _stage = '';
+          _lastError = 'Access code time expired. VPN disconnected.';
           NotificationService.showDisconnected();
           break;
         case 'access_policy_unavailable':
@@ -314,12 +320,8 @@ class VpnProvider extends ChangeNotifier {
       _stage = expiresAt == null
           ? 'Access code accepted; reconnecting'
           : 'Access accepted until ${expiresAt.toLocal()}';
-      final server = _connectedServer;
       notifyListeners();
-      if (server != null) {
-        _addLog('ACCESS CODE ACCEPTED: reconnecting ${server.name}');
-        await connect(server);
-      }
+      _addLog('ACCESS CODE ACCEPTED: current VPN session continues without disconnecting');
       return true;
     } catch (error) {
       _lastError = error.toString().replaceFirst('Exception: ', '');
