@@ -47,7 +47,7 @@ class _HomeScreenState extends State<HomeScreen> {
               backgroundColor: _panel,
               title: const Text('ETUZA ACCESS CODE', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
               content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('Your connection grace period has ended. Enter the one-time code supplied by the ETUZA administrator. The code is linked to this device.', style: TextStyle(color: _muted, fontSize: 12, height: 1.45)),
+                const Text('Your VPN will stay connected for 90 seconds while you enter the one-time code supplied by the ETUZA administrator. The code is linked to this device. If the time expires without a valid code, the VPN will disconnect.', style: TextStyle(color: _muted, fontSize: 12, height: 1.45)),
                 const SizedBox(height: 14),
                 TextField(
                   controller: controller,
