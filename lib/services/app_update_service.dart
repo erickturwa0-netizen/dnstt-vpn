@@ -109,14 +109,7 @@ class AppUpdateService with WidgetsBindingObserver {
           .whereType<Map<String, dynamic>>()
           .toList();
 
-      Map<String, dynamic>? apkAsset;
-      for (final asset in assets) {
-        final name = (asset['name'] ?? '').toString().toLowerCase();
-        if (name == 'etuza-tunnel-plus-v$latest.apk') {
-          apkAsset = asset;
-          break;
-        }
-      }
+      final apkAsset = _findAsset(assets, 'ETUZA-TUNNEL-PLUS-v$latest.apk');
       final apkUrl = apkAsset?['browser_download_url']?.toString();
       if (apkUrl == null || !apkUrl.startsWith('https://github.com/')) {
         if (!silent) {
@@ -129,15 +122,18 @@ class AppUpdateService with WidgetsBindingObserver {
 
       Map<String, dynamic>? delta;
       var patchSize = 0;
-      final manifestAsset = _findAsset(assets, 'etuza-update-manifest-v$latest.json');
+      final manifestAsset =
+          _findAsset(assets, 'ETUZA-UPDATE-MANIFEST-v$latest.json');
       final manifestUrl = manifestAsset?['browser_download_url']?.toString();
       if (manifestUrl != null && manifestUrl.startsWith('https://github.com/')) {
         try {
-          final manifestResponse = await http.get(Uri.parse(manifestUrl)).timeout(
-                const Duration(seconds: 20),
-              );
+          final manifestResponse =
+              await http.get(Uri.parse(manifestUrl)).timeout(
+                    const Duration(seconds: 20),
+                  );
           if (manifestResponse.statusCode == 200) {
-            final manifest = jsonDecode(manifestResponse.body) as Map<String, dynamic>;
+            final manifest =
+                jsonDecode(manifestResponse.body) as Map<String, dynamic>;
             final baseCode = (manifest['baseVersionCode'] as num?)?.toInt();
             final targetCode = (manifest['versionCode'] as num?)?.toInt();
             final patchName = (manifest['patchAssetName'] ?? '').toString();
@@ -206,18 +202,21 @@ class AppUpdateService with WidgetsBindingObserver {
     String name,
   ) {
     for (final asset in assets) {
-      if ((asset['name'] ?? '').toString().toLowerCase() == name.toLowerCase()) {
+      if ((asset['name'] ?? '').toString().toLowerCase() ==
+          name.toLowerCase()) {
         return asset;
       }
     }
     return null;
   }
 
-  bool _isSha256(String value) => RegExp(r'^[0-9a-fA-F]{64}
+  bool _isSha256(String value) =>
+      RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(value);
 
   Future<Map<String, dynamic>?> _readNativeUpdateState() async {
     try {
-      return await _native.invokeMapMethod<String, dynamic>('getUpdateDownloadState');
+      return await _native.invokeMapMethod<String, dynamic>(
+          'getUpdateDownloadState');
     } on PlatformException {
       return null;
     } catch (_) {
@@ -241,8 +240,12 @@ class AppUpdateService with WidgetsBindingObserver {
         ? 'Bug fixes, stability improvements and performance updates.'
         : notes;
     final sizeLabel = delta != null && patchSizeBytes > 0
-        ? 'Smart patch: \${(patchSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB'
-        : 'Full APK: \${(apkSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+        ? 'Smart patch: ' +
+            (patchSizeBytes / (1024 * 1024)).toStringAsFixed(1) +
+            ' MB'
+        : 'Full APK: ' +
+            (apkSizeBytes / (1024 * 1024)).toStringAsFixed(1) +
+            ' MB';
 
     showDialog<void>(
       context: context,
@@ -321,7 +324,8 @@ class AppUpdateService with WidgetsBindingObserver {
             children: [
               CircularProgressIndicator(),
               SizedBox(width: 18),
-              Expanded(child: Text('Downloading and preparing the ETUZA update...')),
+              Expanded(
+                  child: Text('Downloading and preparing the ETUZA update...')),
             ],
           ),
         ),
@@ -333,7 +337,8 @@ class AppUpdateService with WidgetsBindingObserver {
       if (delta != null) {
         try {
           await prefs.setString('pending_update_state', 'applying_patch');
-          final started = await _native.invokeMethod<bool>('applyDeltaUpdate', {
+          final started =
+              await _native.invokeMethod<bool>('applyDeltaUpdate', {
             'patchUrl': delta['patchUrl'],
             'version': version,
             'baseVersionCode': delta['baseVersionCode'],
@@ -348,225 +353,31 @@ class AppUpdateService with WidgetsBindingObserver {
               message: 'ETUZA could not prepare the update patch.',
             );
           }
-          message = 'The smart patch has been applied and the complete APK has been handed to Android. Confirm installation if Android asks.';
+          message =
+              'The smart patch has been applied and the complete APK has been handed to Android. Confirm installation if Android asks.';
         } catch (_) {
           await prefs.setString('pending_update_state', 'full_fallback');
           await _native.invokeMethod<int>('downloadApk', {
             'url': fullApkUrl,
             'version': version,
           });
-          message = 'The patch could not be used on this phone. ETUZA has started downloading the full APK instead.';
+          message =
+              'The patch could not be used on this phone. ETUZA has started downloading the full APK instead.';
         }
       } else {
         await _native.invokeMethod<int>('downloadApk', {
           'url': fullApkUrl,
           'version': version,
         });
-        message = 'The full APK is downloading. Android will continue the installation process after the download finishes.';
+        message =
+            'The full APK is downloading. Android will continue the installation process after the download finishes.';
       }
       await prefs.setString('pending_update_state', 'installing');
     } catch (_) {
       _promptedVersion = null;
       await prefs.setString('pending_update_state', 'download_failed');
-      message = 'The update could not be started. Please check your internet connection and try again.';
-    } finally {
-      if (_progressVisible && navigatorKey.currentState?.canPop() == true) {
-        navigatorKey.currentState?.pop();
-      }
-      _progressVisible = false;
-      _updating = false;
-    }
-
-    if (message.isNotEmpty) {
-      _showMessage('ETUZA update', message);
-    }
-  }
-
-  void _showMessage(String title, String message) {
-    final context = navigatorKey.currentState?.overlay?.context;
-    if (context == null) return;
-    showDialog<void>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: Text(title),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  int _compare(String a, String b) {
-    final x = a.split(RegExp(r'[.+-]'));
-    final y = b.split(RegExp(r'[.+-]'));
-    for (var i = 0; i < (x.length > y.length ? x.length : y.length); i++) {
-      final p = i < x.length
-          ? int.tryParse(x[i].replaceAll(RegExp(r'[^0-9].*'), '')) ?? 0
-          : 0;
-      final q = i < y.length
-          ? int.tryParse(y[i].replaceAll(RegExp(r'[^0-9].*'), '')) ?? 0
-          : 0;
-      if (p != q) return p.compareTo(q);
-    }
-    return 0;
-  }
-}
-).hasMatch(value);
-
-  Future<Map<String, dynamic>?> _readNativeUpdateState() async {
-    try {
-      return await _native.invokeMapMethod<String, dynamic>('getUpdateDownloadState');
-    } on PlatformException {
-      return null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  void _showUpdateDialog(
-    String version,
-    String fullApkUrl,
-    String notes, {
-    required int apkSizeBytes,
-    required Map<String, dynamic>? delta,
-    required int patchSizeBytes,
-  }) {
-    final context = navigatorKey.currentState?.overlay?.context;
-    if (context == null || _dialogVisible) return;
-    _dialogVisible = true;
-
-    final details = notes.isEmpty
-        ? 'Bug fixes, stability improvements and performance updates.'
-        : notes;
-    final sizeLabel = delta != null && patchSizeBytes > 0
-        ? 'Smart patch: \${(patchSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB'
-        : 'Full APK: \${(apkSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('ETUZA TUNNEL PLUS UPDATE'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('New version: v$version',
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
-              const SizedBox(height: 4),
-              Text(sizeLabel,
-                  style: const TextStyle(color: Colors.white70)),
-              const SizedBox(height: 12),
-              const Text('WHAT IS NEW',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-              const SizedBox(height: 6),
-              Text(details),
-              const SizedBox(height: 12),
-              Text(
-                delta != null
-                    ? 'Press UPDATE NOW to download the changed parts, rebuild and verify the signed APK, then open Android installation. If the patch does not match this phone, ETUZA will use the full APK instead.'
-                    : 'Press UPDATE NOW to download and install the full APK for this version.',
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Android may ask for permission or one confirmation to finish installing the update.',
-                style: TextStyle(color: Colors.white60, fontSize: 12),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('LATER'),
-          ),
-          ElevatedButton.icon(
-            onPressed: () {
-              Navigator.pop(dialogContext);
-              unawaited(_performUpdate(version, fullApkUrl, delta: delta));
-            },
-            icon: const Icon(Icons.system_update_alt),
-            label: const Text('UPDATE NOW'),
-          ),
-        ],
-      ),
-    ).whenComplete(() => _dialogVisible = false);
-  }
-
-  Future<void> _performUpdate(
-    String version,
-    String fullApkUrl, {
-    required Map<String, dynamic>? delta,
-  }) async {
-    if (_updating) return;
-    _updating = true;
-    final context = navigatorKey.currentState?.overlay?.context;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('pending_update_version', version);
-    await prefs.setString('pending_update_state', 'starting');
-
-    if (context != null) {
-      _progressVisible = true;
-      showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => const AlertDialog(
-          content: Row(
-            children: [
-              CircularProgressIndicator(),
-              SizedBox(width: 18),
-              Expanded(child: Text('Downloading and preparing the ETUZA update...')),
-            ],
-          ),
-        ),
-      ).whenComplete(() => _progressVisible = false);
-    }
-
-    var message = '';
-    try {
-      if (delta != null) {
-        try {
-          await prefs.setString('pending_update_state', 'applying_patch');
-          final started = await _native.invokeMethod<bool>('applyDeltaUpdate', {
-            'patchUrl': delta['patchUrl'],
-            'version': version,
-            'baseVersionCode': delta['baseVersionCode'],
-            'targetVersionCode': delta['targetVersionCode'],
-            'patchSha256': delta['patchSha256'],
-            'baseSha256': delta['baseSha256'],
-            'apkSha256': delta['apkSha256'],
-          });
-          if (started != true) {
-            throw PlatformException(
-              code: 'DELTA_FAILED',
-              message: 'ETUZA could not prepare the update patch.',
-            );
-          }
-          message = 'The smart patch has been applied and the complete APK has been handed to Android. Confirm installation if Android asks.';
-        } catch (_) {
-          await prefs.setString('pending_update_state', 'full_fallback');
-          await _native.invokeMethod<int>('downloadApk', {
-            'url': fullApkUrl,
-            'version': version,
-          });
-          message = 'The patch could not be used on this phone. ETUZA has started downloading the full APK instead.';
-        }
-      } else {
-        await _native.invokeMethod<int>('downloadApk', {
-          'url': fullApkUrl,
-          'version': version,
-        });
-        message = 'The full APK is downloading. Android will continue the installation process after the download finishes.';
-      }
-      await prefs.setString('pending_update_state', 'installing');
-    } catch (_) {
-      await prefs.setString('pending_update_state', 'download_failed');
-      message = 'The update could not be started. Please check your internet connection and try again.';
+      message =
+          'The update could not be started. Please check your internet connection and try again.';
     } finally {
       if (_progressVisible && navigatorKey.currentState?.canPop() == true) {
         navigatorKey.currentState?.pop();
