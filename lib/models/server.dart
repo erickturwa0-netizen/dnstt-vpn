@@ -50,6 +50,13 @@ class Server {
     this.configNote,
   });
 
+  static String _normalizeTunnelType(Object? value) {
+    final raw = (value?.toString() ?? '').trim().toLowerCase();
+    if (raw.contains('slipstream')) return 'slipstream';
+    if (raw.contains('dnstt')) return 'dnstt';
+    return raw.isEmpty ? 'dnstt' : raw;
+  }
+
   factory Server.fromJson(Map<String, dynamic> json, {bool custom = false}) {
     String ns = json['resolver'] as String? ??
         json['nameserver'] as String? ??
@@ -63,7 +70,7 @@ class Server {
     if (!ns.contains(':')) ns = '$ns:53';
     return Server(
       name: json['name'] as String? ?? 'Unknown',
-      type: json['protocol'] as String? ?? json['type'] as String? ?? 'dnstt',
+      type: _normalizeTunnelType(json['tunnel_type'] ?? json['tunnelType'] ?? json['protocol'] ?? json['type']),
       domain: json['domain'] as String? ?? json['dnsQuery'] as String? ?? '',
       pubkey: json['publicKey'] as String? ?? json['pubkey'] as String? ?? '',
       nameserver: ns,
@@ -96,6 +103,7 @@ class Server {
 
   Map<String, dynamic> toJson() => {
         'name': name,
+        'tunnel_type': type,
         'type': type,
         'domain': domain,
         'pubkey': pubkey,
