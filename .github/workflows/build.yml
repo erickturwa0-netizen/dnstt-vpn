@@ -369,8 +369,8 @@ jobs:
       - name: pub get
         run: flutter pub get
 
-      - name: SuperDNS DNS resolver tests
-        run: flutter test test/utils/dns_validator_test.dart
+      - name: Flutter unit tests
+        run: flutter test
 
       - name: Dart analyze
         run: |
