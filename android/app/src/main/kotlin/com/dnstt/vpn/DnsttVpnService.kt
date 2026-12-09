@@ -260,20 +260,22 @@ class DnsttVpnService : VpnService() {
         val encodedId = java.net.URLEncoder.encode(deviceId, "UTF-8")
         val encodedProfileId = java.net.URLEncoder.encode(profileId, "UTF-8")
         val policyUrl = URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId&serverProfileId=$encodedProfileId")
-        val networks = underlyingInternetNetworks().take(2)
-        if (networks.isEmpty()) {
-            emitLog("WARN", "Access policy check has no physical internet network outside VPN")
-            return null
-        }
+        // Once the VPN is connected, prefer the normal app route (which uses the
+        // working VPN tunnel). Some mobile operators allow the tunnel but block
+        // direct access to Vercel/Supabase from the raw cellular connection.
+        // Fall back to physical networks for startup/disconnect and recovery cases.
+        val routes: List<android.net.Network?> = listOf(null) + underlyingInternetNetworks().take(2)
 
         var lastError: String? = null
-        for ((index, network) in networks.withIndex()) {
+        for ((index, network) in routes.withIndex()) {
+            val routeLabel = if (network == null) "VPN/default route" else "physical network ${index}"
             var connection: HttpURLConnection? = null
             try {
-                connection = (network.openConnection(policyUrl) as HttpURLConnection).apply {
+                connection = (if (network == null) policyUrl.openConnection() else network.openConnection(policyUrl)) as HttpURLConnection
+                connection.apply {
                     requestMethod = "GET"
-                    connectTimeout = 30_000
-                    readTimeout = 30_000
+                    connectTimeout = 12_000
+                    readTimeout = 15_000
                     instanceFollowRedirects = true
                     useCaches = false
                     setRequestProperty("Accept", "application/json")
@@ -298,12 +300,12 @@ class DnsttVpnService : VpnService() {
                 return policy
             } catch (error: Exception) {
                 lastError = error.message ?: error.javaClass.simpleName
-                emitLog("WARN", "Access policy network attempt ${index + 1} failed: $lastError")
+                emitLog("WARN", "Access policy $routeLabel attempt ${index + 1} failed: $lastError")
             } finally {
                 connection?.disconnect()
             }
         }
-        emitLog("WARN", "Access policy request failed: ${lastError ?: "No usable physical internet network"}")
+        emitLog("WARN", "Access policy request failed: ${lastError ?: "No usable network route"}")
         return null
     }
 
@@ -1092,11 +1094,10 @@ class DnsttVpnService : VpnService() {
             }
 
             usageExecutor.execute {
-                val networks = underlyingInternetNetworks().take(3)
-                if (networks.isEmpty()) {
-                    emitLog("WARN", "Usage report $event queued: no physical internet network is available")
-                    return@execute
-                }
+                // Try the VPN/default route first while connected. This is important
+                // on zero-rated/restricted mobile links where only the VPN tunnel has
+                // unrestricted internet access. Fall back to physical routes on teardown.
+                val networks: List<android.net.Network?> = listOf(null) + underlyingInternetNetworks().take(2)
 
                 val payload = JSONObject()
                     .put("deviceId", deviceId)
@@ -1115,12 +1116,14 @@ class DnsttVpnService : VpnService() {
                     var connection: HttpURLConnection? = null
                     var requestBodyStarted = false
                     try {
-                        connection = (network.openConnection(URL(SUPABASE_USAGE_ENDPOINT)) as HttpURLConnection).apply {
+                        val usageUrl = URL(SUPABASE_USAGE_ENDPOINT)
+                        connection = (if (network == null) usageUrl.openConnection() else network.openConnection(usageUrl)) as HttpURLConnection
+                        connection.apply {
                             requestMethod = "POST"
-                            connectTimeout = 20_000
-                            // Usage telemetry is background-only. Allow slow mobile links more time
-                            // without delaying VPN startup, traffic forwarding, or disconnect.
-                            readTimeout = 45_000
+                            connectTimeout = 12_000
+                            // The Edge Function acknowledges validated events quickly (202);
+                            // persistence runs server-side in the background.
+                            readTimeout = 20_000
                             doOutput = true
                             useCaches = false
                             instanceFollowRedirects = true
@@ -1160,7 +1163,7 @@ class DnsttVpnService : VpnService() {
                         }
                         lastConnectionError = error
                         if (networkIndex < networks.lastIndex) {
-                            emitLog("INFO", "Usage report $event: physical network route failed; trying another")
+                            emitLog("INFO", "Usage report $event: route ${networkIndex + 1} failed before send; trying another")
                         }
                     } finally {
                         connection?.disconnect()
