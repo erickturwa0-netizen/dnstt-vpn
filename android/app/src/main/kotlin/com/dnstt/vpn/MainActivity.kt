@@ -208,6 +208,7 @@ class MainActivity : FlutterActivity() {
         if (args != null) {
             intent.putExtra("server_name", args["server_name"] as? String ?: "ETUZA server")
             intent.putExtra("server_profile_id", args["server_profile_id"] as? String)
+            intent.putExtra("access_code_required", args["access_code_required"] as? Boolean ?: false)
             intent.putExtra("pubkey", args["pubkey"] as? String)
             intent.putExtra("domain", args["domain"] as? String)
             intent.putExtra("nameserver", args["nameserver"] as? String)
