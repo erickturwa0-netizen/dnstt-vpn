@@ -1,7 +1,7 @@
 name: dnstt_vpn
 description: DNSTT VPN - SSH + DNSTT UDP VPN Client for Android
 publish_to: 'none'
-version: 622.0.0+622
+version: 623.0.0+623
 environment:
   sdk: '>=3.4.0 <4.0.0'
 
@@ -11,6 +11,7 @@ dependencies:
   cupertino_icons: ^1.0.8
   provider: ^6.1.2
   shared_preferences: ^2.3.2
+  flutter_secure_storage: ^10.3.4
   http: ^1.2.2
   supabase_flutter: 2.15.4
   permission_handler: ^11.3.1
