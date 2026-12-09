@@ -1092,44 +1092,82 @@ class DnsttVpnService : VpnService() {
             }
 
             usageExecutor.execute {
-                var connection: HttpURLConnection? = null
-                try {
-                    connection = openConnectionOutsideVpn(URL(SUPABASE_USAGE_ENDPOINT)).apply {
-                        requestMethod = "POST"
-                        connectTimeout = 15_000
-                        readTimeout = 15_000
-                        doOutput = true
-                        useCaches = false
-                        instanceFollowRedirects = true
-                        setRequestProperty("apikey", SUPABASE_USAGE_PUBLISHABLE_KEY)
-                        setRequestProperty("Content-Type", "application/json")
-                        setRequestProperty("Accept", "application/json")
-                        setRequestProperty("Cache-Control", "no-cache")
-                        setRequestProperty("Connection", "close")
-                    }
-                    val payload = JSONObject()
-                        .put("deviceId", deviceId)
-                        .put("sessionId", sessionId)
-                        .put("deviceLabel", deviceLabel)
-                        .put("appVersion", appVersion)
-                        .put("serverProfileId", profileId ?: JSONObject.NULL)
-                        .put("event", event)
-                        .put("bytesUp", safeUp)
-                        .put("bytesDown", safeDown)
-                    connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-                    val responseCode = connection.responseCode
-                    emitLog(
-                        if (responseCode in 200..299) "INFO" else "WARN",
-                        "Usage report $event: HTTP $responseCode, upload=$safeUp, download=$safeDown"
-                    )
+                val networks = underlyingInternetNetworks().take(3)
+                if (networks.isEmpty()) {
+                    emitLog("WARN", "Usage report $event queued: no physical internet network is available")
+                    return@execute
+                }
+
+                val payload = JSONObject()
+                    .put("deviceId", deviceId)
+                    .put("sessionId", sessionId)
+                    .put("deviceLabel", deviceLabel)
+                    .put("appVersion", appVersion)
+                    .put("serverProfileId", profileId ?: JSONObject.NULL)
+                    .put("event", event)
+                    .put("bytesUp", safeUp)
+                    .put("bytesDown", safeDown)
+
+                var lastConnectionError: Exception? = null
+                var delivered = false
+
+                for ((networkIndex, network) in networks.withIndex()) {
+                    var connection: HttpURLConnection? = null
+                    var requestBodyStarted = false
                     try {
-                        val responseStream = if (responseCode in 200..299) connection.inputStream else connection.errorStream
-                        responseStream?.close()
-                    } catch (_: Exception) { }
-                } catch (error: Exception) {
-                    emitLog("WARN", "Usage report $event failed: ${error.message}")
-                } finally {
-                    connection?.disconnect()
+                        connection = (network.openConnection(URL(SUPABASE_USAGE_ENDPOINT)) as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            connectTimeout = 20_000
+                            // Usage telemetry is background-only. Allow slow mobile links more time
+                            // without delaying VPN startup, traffic forwarding, or disconnect.
+                            readTimeout = 45_000
+                            doOutput = true
+                            useCaches = false
+                            instanceFollowRedirects = true
+                            setRequestProperty("apikey", SUPABASE_USAGE_PUBLISHABLE_KEY)
+                            setRequestProperty("Content-Type", "application/json")
+                            setRequestProperty("Accept", "application/json")
+                            setRequestProperty("Cache-Control", "no-cache")
+                            setRequestProperty("Connection", "close")
+                        }
+
+                        // Establish the physical-network route before sending the event body.
+                        // A different physical network may be tried only before the body is sent;
+                        // retrying after send could count transferred bytes twice.
+                        connection.connect()
+                        requestBodyStarted = true
+                        connection.outputStream.use {
+                            it.write(payload.toString().toByteArray(Charsets.UTF_8))
+                        }
+
+                        val responseCode = connection.responseCode
+                        emitLog(
+                            if (responseCode in 200..299) "INFO" else "WARN",
+                            "Usage report $event: HTTP $responseCode, upload=$safeUp, download=$safeDown"
+                        )
+                        try {
+                            val responseStream = if (responseCode in 200..299) connection.inputStream else connection.errorStream
+                            responseStream?.close()
+                        } catch (_: Exception) { }
+                        delivered = responseCode in 200..299
+                        break
+                    } catch (error: Exception) {
+                        if (requestBodyStarted) {
+                            // The server may already have committed this event. Do not replay a
+                            // byte-count payload after a read/write timeout.
+                            throw error
+                        }
+                        lastConnectionError = error
+                        if (networkIndex < networks.lastIndex) {
+                            emitLog("INFO", "Usage report $event: physical network route failed; trying another")
+                        }
+                    } finally {
+                        connection?.disconnect()
+                    }
+                }
+
+                if (!delivered && lastConnectionError != null) {
+                    emitLog("WARN", "Usage report $event could not connect: ${lastConnectionError.message}")
                 }
             }
         } catch (error: Exception) {
