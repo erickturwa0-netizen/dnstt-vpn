@@ -104,6 +104,7 @@ class DnsttVpnService : VpnService() {
     @Volatile private var lastKnownPolicyEnabled: Boolean? = null
     @Volatile private var accessPolicyFailures: Int = 0
     private var serverProfileId: String? = null
+    @Volatile private var accessCodeGateEnabled: Boolean = false
     @Volatile private var usageSessionId: String? = null
 
     private fun scheduleConfigExpiry(expiryMillis: Long): Boolean {
@@ -158,6 +159,7 @@ class DnsttVpnService : VpnService() {
                 dnsttPort = dnsttLocal.substringAfterLast(':', "2222").toIntOrNull()?.coerceIn(1024, 65535) ?: 2222
                 serverName = intent.getStringExtra("server_name") ?: "ETUZA server"
                 serverProfileId = intent.getStringExtra("server_profile_id")
+                accessCodeGateEnabled = intent.getBooleanExtra("access_code_required", false)
                 usageSessionId = UUID.randomUUID().toString()
                 accessGracePending = false
                 hasValidAccessGrant = false
@@ -198,6 +200,17 @@ class DnsttVpnService : VpnService() {
     }
 
     private fun beginAccessPolicyMonitoring() {
+        // Gate OFF is an explicit open-access mode: do not contact the website,
+        // so the server can connect even when the device has no internet access.
+        if (!accessCodeGateEnabled) {
+            accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
+            accessPolicyRunnable = null
+            accessGracePending = false
+            hasValidAccessGrant = false
+            lastKnownPolicyEnabled = false
+            emitLog("INFO", "Server Access Code Gate is OFF; connecting without an online policy check")
+            return
+        }
         // Only website-managed Supabase profiles have UUIDs and access-gate policies.
         // Custom profiles are local and must never be blocked by the website gate.
         val profileId = serverProfileId
