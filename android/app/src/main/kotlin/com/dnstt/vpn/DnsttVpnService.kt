@@ -38,6 +38,8 @@ class DnsttVpnService : VpnService() {
         const val TAG = "DnsttVpnService"
         const val NOTIFICATION_CHANNEL_ID = "dnstt_vpn_channel_v2"
         const val NOTIFICATION_ID = 1
+        const SUPABASE_USAGE_ENDPOINT = "https://vfdiuratrukfsubwldaq.supabase.co/functions/v1/usage-event"
+        const SUPABASE_USAGE_PUBLISHABLE_KEY = "sb_publishable_t_cOZ0Z0Z9QlIRQF-2YaLA_xJvLHxc8"
 
         const val ACTION_START = "com.dnstt.vpn.START"
         const val ACTION_STOP = "com.dnstt.vpn.STOP"
@@ -102,6 +104,7 @@ class DnsttVpnService : VpnService() {
     @Volatile private var lastKnownPolicyEnabled: Boolean? = null
     @Volatile private var accessPolicyFailures: Int = 0
     private var serverProfileId: String? = null
+    @Volatile private var usageSessionId: String? = null
 
     private fun scheduleConfigExpiry(expiryMillis: Long): Boolean {
         expiryRunnable?.let { expiryHandler.removeCallbacks(it) }
@@ -131,7 +134,8 @@ class DnsttVpnService : VpnService() {
 
     private val uploadBytes = java.util.concurrent.atomic.AtomicLong(0)
     private val downloadBytes = java.util.concurrent.atomic.AtomicLong(0)
-    private val pendingUsageBytes = AtomicLong(0)
+    private val pendingUsageUpBytes = AtomicLong(0)
+    private val pendingUsageDownBytes = AtomicLong(0)
     @Volatile private var trafficStatsThread: Thread? = null
 
     // Go-based dnstt client from gomobile library
@@ -154,6 +158,7 @@ class DnsttVpnService : VpnService() {
                 dnsttPort = dnsttLocal.substringAfterLast(':', "2222").toIntOrNull()?.coerceIn(1024, 65535) ?: 2222
                 serverName = intent.getStringExtra("server_name") ?: "ETUZA server"
                 serverProfileId = intent.getStringExtra("server_profile_id")
+                usageSessionId = UUID.randomUUID().toString()
                 accessGracePending = false
                 hasValidAccessGrant = false
                 sshHost = intent.getStringExtra("ssh_host")?.takeIf { it.isNotBlank() } ?: (intent.getStringExtra("domain") ?: "")
@@ -1002,7 +1007,7 @@ class DnsttVpnService : VpnService() {
             updateNotification("connected")
             emitLog("INFO", "Rust TUN engine started; DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
             emitLog("INFO", "DNS UDP queries are converted to DNS-over-TCP through SSH SOCKS5; other UDP is not carried")
-            reportUsage("connected", 0L)
+            reportUsage("connected", 0L, 0L)
             emitState("tunnel_started")
             beginAccessPolicyMonitoring()
         } catch (e: Exception) {
@@ -1033,7 +1038,8 @@ class DnsttVpnService : VpnService() {
 
     private fun startTrafficStats() {
         trafficStatsThread?.interrupt()
-        pendingUsageBytes.set(0L)
+        pendingUsageUpBytes.set(0L)
+        pendingUsageDownBytes.set(0L)
         trafficStatsThread = Thread {
             var previousUpload = 0L
             var previousDownload = 0L
@@ -1050,11 +1056,13 @@ class DnsttVpnService : VpnService() {
                     val downDelta = (currentDownload - previousDownload).coerceAtLeast(0)
                     previousUpload = currentUpload
                     previousDownload = currentDownload
-                    pendingUsageBytes.addAndGet(upDelta + downDelta)
+                    pendingUsageUpBytes.addAndGet(upDelta)
+                    pendingUsageDownBytes.addAndGet(downDelta)
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (now - lastUsageReportAt >= 60_000L) {
-                        val reportBytes = pendingUsageBytes.getAndSet(0L)
-                        reportUsage("heartbeat", reportBytes)
+                        val reportUp = pendingUsageUpBytes.getAndSet(0L)
+                        val reportDown = pendingUsageDownBytes.getAndSet(0L)
+                        reportUsage("heartbeat", reportUp, reportDown)
                         lastUsageReportAt = now
                     }
                     android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -1067,35 +1075,52 @@ class DnsttVpnService : VpnService() {
         }.apply { name = "EtuzaTrafficStats"; isDaemon = true; start() }
     }
 
-    private fun reportUsage(event: String, transferredBytes: Long) {
+    private fun reportUsage(event: String, bytesUp: Long, bytesDown: Long) {
         try {
             val deviceId = getUsageDeviceId(this)
-            val safeBytes = transferredBytes.coerceIn(0L, 1_073_741_824L)
+            val safeUp = bytesUp.coerceIn(0L, 1_073_741_824L)
+            val safeDown = bytesDown.coerceIn(0L, 1_073_741_824L)
+            val sessionId = usageSessionId ?: UUID.randomUUID().toString()
+            val profileId = serverProfileId?.takeIf {
+                it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
+            }
+            val deviceLabel = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(160)
+            val appVersion = try {
+                packageManager.getPackageInfo(packageName, 0).versionName ?: "unknown"
+            } catch (_: Exception) {
+                "unknown"
+            }
+
             usageExecutor.execute {
                 var connection: HttpURLConnection? = null
                 try {
-                    connection = openConnectionOutsideVpn(URL("https://etuza.floot.app/_api/usage-event")).apply {
+                    connection = openConnectionOutsideVpn(URL(SUPABASE_USAGE_ENDPOINT)).apply {
                         requestMethod = "POST"
-                        connectTimeout = 8_000
-                        readTimeout = 8_000
+                        connectTimeout = 15_000
+                        readTimeout = 15_000
                         doOutput = true
+                        useCaches = false
+                        instanceFollowRedirects = true
+                        setRequestProperty("apikey", SUPABASE_USAGE_PUBLISHABLE_KEY)
                         setRequestProperty("Content-Type", "application/json")
+                        setRequestProperty("Accept", "application/json")
+                        setRequestProperty("Cache-Control", "no-cache")
+                        setRequestProperty("Connection", "close")
                     }
-                    val payloadObject = JSONObject()
+                    val payload = JSONObject()
                         .put("deviceId", deviceId)
+                        .put("sessionId", sessionId)
+                        .put("deviceLabel", deviceLabel)
+                        .put("appVersion", appVersion)
+                        .put("serverProfileId", profileId ?: JSONObject.NULL)
                         .put("event", event)
-                        .put("transferredBytes", safeBytes)
-                    val profileId = serverProfileId
-                    if (!profileId.isNullOrBlank() &&
-                        profileId.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) {
-                        payloadObject.put("serverProfileId", profileId)
-                    }
-                    val payload = payloadObject.toString()
-                    connection.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                        .put("bytesUp", safeUp)
+                        .put("bytesDown", safeDown)
+                    connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
                     val responseCode = connection.responseCode
                     emitLog(
                         if (responseCode in 200..299) "INFO" else "WARN",
-                        "Usage report $event: HTTP $responseCode, bytes=$safeBytes"
+                        "Usage report $event: HTTP $responseCode, upload=$safeUp, download=$safeDown"
                     )
                     try {
                         val responseStream = if (responseCode in 200..299) connection.inputStream else connection.errorStream
@@ -1124,8 +1149,9 @@ class DnsttVpnService : VpnService() {
         val wasConnected = isRunning.getAndSet(false)
         trafficStatsThread?.interrupt()
         if (wasConnected) {
-            val finalBytes = pendingUsageBytes.getAndSet(0L)
-            reportUsage("disconnected", finalBytes)
+            val finalUp = pendingUsageUpBytes.getAndSet(0L)
+            val finalDown = pendingUsageDownBytes.getAndSet(0L)
+            reportUsage("disconnected", finalUp, finalDown)
         }
         trafficStatsThread = null
         emitLog("INFO", "Stopping Rust TUN, SSH, DNSTT and Slipstream components")
