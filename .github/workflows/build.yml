@@ -202,7 +202,13 @@ jobs:
           echo "OpenSSL ARM64 crypto: $OPENSSL_CRYPTO_LIBRARY"
           echo "OpenSSL ARM64 ssl: $OPENSSL_SSL_LIBRARY"
 
+          NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC="$NDK_BIN/aarch64-linux-android24-clang"
+          export RUST_ANDROID_GRADLE_CC="$CC"
+          export AR="$NDK_BIN/llvm-ar"
+          export RUST_ANDROID_GRADLE_AR="$AR"
           export PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build/arm64-v8a"
+          echo "ARM64 native compiler: $CC"
           cargo ndk -t arm64-v8a --platform 24 build --target-dir "$SLIPSTREAM_SRC/target" -p slipstream-client --bin slipstream-client --release --features openssl-vendored,picoquic-minimal-build 2>&1 | tee "$GITHUB_WORKSPACE/slipstream_build.log"
 
           export ANDROID_ABI=armeabi-v7a
@@ -237,7 +243,12 @@ jobs:
           echo "OpenSSL ARMv7 crypto: $OPENSSL_CRYPTO_LIBRARY"
           echo "OpenSSL ARMv7 ssl: $OPENSSL_SSL_LIBRARY"
 
+          export CC="$NDK_BIN/armv7a-linux-androideabi24-clang"
+          export RUST_ANDROID_GRADLE_CC="$CC"
+          export AR="$NDK_BIN/llvm-ar"
+          export RUST_ANDROID_GRADLE_AR="$AR"
           export PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build/armeabi-v7a"
+          echo "ARMv7 native compiler: $CC"
           cargo ndk -t armeabi-v7a --platform 24 build --target-dir "$SLIPSTREAM_SRC/target" -p slipstream-client --bin slipstream-client --release --features openssl-vendored,picoquic-minimal-build 2>&1 | tee -a "$GITHUB_WORKSPACE/slipstream_build.log"
           install -m 755 "$SLIPSTREAM_SRC/target/aarch64-linux-android/release/slipstream-client" "$JNI_LIBS/arm64-v8a/libslipstream_client.so"
           install -m 755 "$SLIPSTREAM_SRC/target/armv7-linux-androideabi/release/slipstream-client" "$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
