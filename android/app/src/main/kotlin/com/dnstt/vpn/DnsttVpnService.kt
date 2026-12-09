@@ -98,6 +98,7 @@ class DnsttVpnService : VpnService() {
     private val accessPolicyHandler = android.os.Handler(android.os.Looper.getMainLooper())
     @Volatile private var accessPolicyRunnable: Runnable? = null
     @Volatile private var accessGracePending = false
+    @Volatile private var accessGraceRunnable: Runnable? = null
     @Volatile private var hasValidAccessGrant = false
     @Volatile private var lastKnownPolicyEnabled: Boolean? = null
     @Volatile private var accessPolicyFailures: Int = 0
@@ -375,6 +376,8 @@ class DnsttVpnService : VpnService() {
 
         lastKnownPolicyEnabled = true
         if (allowed) {
+            accessGraceRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
+            accessGraceRunnable = null
             hasValidAccessGrant = true
             accessGracePending = false
             val expiryText = policy.optString("expiresAt", "")
@@ -400,26 +403,31 @@ class DnsttVpnService : VpnService() {
         }
 
         if (hasValidAccessGrant) {
-            requireAccessCode()
+            startAccessCodeGrace(deviceId)
             return
         }
-        // No fixed 25-second grace/countdown: wait for the website response above,
-        // then enforce the policy immediately when the gate is ON and no grant exists.
-        accessGracePending = false
-        emitLog("WARN", "Website confirms access-code requirement is ON; requesting code now")
-        requireAccessCode()
+        startAccessCodeGrace(deviceId)
     }
 
-    private fun requireAccessCode() {
+    private fun startAccessCodeGrace(deviceId: String) {
         if (!shouldRun.get()) return
-        emitLog("WARN", "Access code missing or expired; stopping VPN tunnel")
-        accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
-        accessPolicyRunnable = null
-        accessPolicyHandler.post {
-            if (!shouldRun.get()) return@post
-            disconnect()
+        if (!accessGracePending) {
+            accessGracePending = true
+            emitLog("WARN", "Access Code Gate is ON. VPN remains connected for 90 seconds while waiting for a one-time code.")
             emitState("access_code_required")
+            val deadline = Runnable {
+                if (!shouldRun.get() || !accessGracePending || hasValidAccessGrant) return@Runnable
+                emitLog("WARN", "Access code was not accepted within 90 seconds; disconnecting VPN")
+                accessGracePending = false
+                accessGraceRunnable = null
+                disconnect()
+                emitState("access_code_timeout")
+            }
+            accessGraceRunnable = deadline
+            accessPolicyHandler.postDelayed(deadline, 90_000L)
         }
+        // Poll during grace so a redeemed code is detected without restarting VPN.
+        scheduleAccessPolicyCheck(deviceId, 5_000L)
     }
 
     /**
@@ -1147,6 +1155,8 @@ class DnsttVpnService : VpnService() {
         expiryRunnable = null
         accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
         accessPolicyRunnable = null
+        accessGraceRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
+        accessGraceRunnable = null
         accessGracePending = false
         hasValidAccessGrant = false
         lastKnownPolicyEnabled = null
