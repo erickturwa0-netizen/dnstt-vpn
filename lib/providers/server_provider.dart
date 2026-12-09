@@ -2,12 +2,15 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../models/server.dart';
 import '../utils/dns_validator.dart';
 import '../utils/config_crypto.dart';
 import '../services/etuza_server_api.dart';
 
 class ServerProvider extends ChangeNotifier {
+  static const String _remoteServerCacheKey = 'etuza_remote_servers_secure_v1';
+  final FlutterSecureStorage _secureStorage = FlutterSecureStorage();
   List<Server> _remoteServers = [];
   List<Server> _customServers = [];
   Server? _selected;
@@ -29,7 +32,46 @@ class ServerProvider extends ChangeNotifier {
 
   Future<void> loadServers() async {
     await _loadCustom();
+    await _loadRemoteCache();
+    if (_selected == null && servers.isNotEmpty) {
+      _selected = servers.first;
+    }
     await updateServers(silent: true);
+  }
+
+  // Website profiles contain SSH credentials. Cache them in encrypted,
+  // Android Keystore-backed storage rather than plain SharedPreferences.
+  Future<void> _loadRemoteCache() async {
+    try {
+      final raw = await _secureStorage.read(key: _remoteServerCacheKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+      _remoteServers = decoded
+          .whereType<Map>()
+          .map((item) => Server.fromJson(Map<String, dynamic>.from(item)))
+          .where((server) => !server.isCustom && server.isActive)
+          .toList();
+      if (_selected == null && servers.isNotEmpty) {
+        _selected = servers.first;
+      }
+      notifyListeners();
+    } catch (e) {
+      debugPrint('ETUZA: secure server cache could not be loaded: $e');
+    }
+  }
+
+  Future<void> _saveRemoteCache() async {
+    try {
+      await _secureStorage.write(
+        key: _remoteServerCacheKey,
+        value: jsonEncode(
+          _remoteServers.map((server) => server.toJson()).toList(),
+        ),
+      );
+    } catch (e) {
+      debugPrint('ETUZA: secure server cache could not be saved: $e');
+    }
   }
 
   Future<void> _loadCustom() async {
@@ -100,7 +142,8 @@ class ServerProvider extends ChangeNotifier {
 
       _remoteServers = parsed;
       _lastUpdatedCount = parsed.length;
-      // Do not persist downloaded SSH passwords in plain SharedPreferences.
+      // Save the latest successful website response securely on this device.
+      await _saveRemoteCache();
       if (_selected == null || (_selected!.isCustom == false &&
           !parsed.any((s) => s.id == _selected!.id))) {
         _selected = servers.isNotEmpty ? servers.first : null;
