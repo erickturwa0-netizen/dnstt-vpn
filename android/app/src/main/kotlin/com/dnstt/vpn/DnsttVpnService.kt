@@ -371,18 +371,10 @@ class DnsttVpnService : VpnService() {
             requireAccessCode()
             return
         }
-        if (!accessGracePending) {
-            accessGracePending = true
-            val graceSeconds = policy.optInt("graceSeconds", 60).coerceIn(0, 300)
-            if (policy.optBoolean("blocked", false) || graceSeconds <= 0) {
-                emitLog("WARN", "The saved one-time grace period has expired; access code is required now")
-                requireAccessCode()
-                return
-            }
-            emitLog("INFO", "Access code is required; ${graceSeconds}s remain in the one-time grace period")
-            scheduleAccessPolicyCheck(deviceId, graceSeconds * 1_000L)
-            return
-        }
+        // No fixed 25-second grace/countdown: wait for the website response above,
+        // then enforce the policy immediately when the gate is ON and no grant exists.
+        accessGracePending = false
+        emitLog("WARN", "Website confirms access-code requirement is ON; requesting code now")
         requireAccessCode()
     }
 
