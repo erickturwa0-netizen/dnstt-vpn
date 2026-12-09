@@ -288,7 +288,9 @@ class VpnProvider extends ChangeNotifier {
         superDnsFrequency: superDnsFrequency,
         sshAuthMode: server.sshAuthMode,
         expiresAt: server.configExpiresAt,
-        serverProfileId: server.id,
+        // Website access-code gates apply only to website-managed profiles.
+        // Local Custom Configurations must never be sent to the website gate.
+        serverProfileId: server.isCustom ? null : server.id,
       );
     } catch (e) {
       _lastError = 'Connection failed: $e';
