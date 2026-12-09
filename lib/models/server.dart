@@ -11,6 +11,8 @@ class Server {
   final bool autoTune;
   final String country;
   final bool isActive;
+  // Website per-server Access Code Gate (separate from profile enabled state).
+  final bool accessCodeRequired;
   final String sshUser;
   final String sshPass;
   final String sshAuthMode;
@@ -37,6 +39,7 @@ class Server {
     this.autoTune = true,
     this.country = 'XX',
     this.isActive = true,
+    this.accessCodeRequired = false,
     required this.sshUser,
     required this.sshPass,
     this.sshAuthMode = 'password',
@@ -81,6 +84,8 @@ class Server {
       autoTune: json['autoTune'] as bool? ?? true,
       country: json['countryCode'] as String? ?? json['country'] as String? ?? 'XX',
       isActive: json['isActive'] as bool? ?? true,
+      accessCodeRequired: json['access_code_required'] as bool? ??
+          json['accessCodeRequired'] as bool? ?? false,
       sshUser: json['ssh_username'] as String? ??
           json['ssh_user'] as String? ??
           json['sshUser'] as String? ?? '',
@@ -117,6 +122,7 @@ class Server {
         'autoTune': autoTune,
         'country': country,
         'isActive': isActive,
+        'access_code_required': accessCodeRequired,
         'ssh_user': sshUser,
         'ssh_pass': sshPass,
         'ssh_auth_mode': sshAuthMode,
@@ -148,6 +154,7 @@ class Server {
     bool? isCustom,
     String? id,
     bool? configLocked,
+    bool? accessCodeRequired,
     String? configHwid,
     DateTime? configExpiresAt,
     String? configNote,
@@ -171,6 +178,7 @@ class Server {
       id: id ?? this.id,
       type: type,
       isActive: isActive,
+      accessCodeRequired: accessCodeRequired ?? this.accessCodeRequired,
       configLocked: configLocked ?? this.configLocked,
       configHwid: configHwid ?? this.configHwid,
       configExpiresAt: configExpiresAt ?? this.configExpiresAt,
