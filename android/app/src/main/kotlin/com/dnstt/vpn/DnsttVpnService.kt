@@ -226,6 +226,24 @@ class DnsttVpnService : VpnService() {
         accessPolicyHandler.postDelayed(task, delayMillis.coerceAtLeast(1_000L))
     }
 
+    // Control-plane HTTP calls must bypass the VPN tunnel itself. Otherwise
+    // access-policy and usage requests can be routed back into this VPN and time out.
+    private fun openConnectionOutsideVpn(url: URL): HttpURLConnection {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val candidates = manager.allNetworks.mapNotNull { network ->
+            val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) network else null
+        }
+        val network = candidates.firstOrNull { candidate ->
+            manager.getNetworkCapabilities(candidate)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+        } ?: candidates.firstOrNull { candidate ->
+            manager.getNetworkCapabilities(candidate)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        } ?: candidates.firstOrNull()
+            ?: throw java.io.IOException("No underlying internet network available outside VPN")
+        return network.openConnection(url) as HttpURLConnection
+    }
+
     private fun fetchAccessPolicy(deviceId: String): JSONObject? {
         var connection: HttpURLConnection? = null
         return try {
@@ -233,10 +251,10 @@ class DnsttVpnService : VpnService() {
             val profileId = serverProfileId?.takeIf { it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")) }
                 ?: throw IllegalStateException("Server profile ID is missing or invalid")
             val encodedProfileId = java.net.URLEncoder.encode(profileId, "UTF-8")
-            connection = (URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId&serverProfileId=$encodedProfileId").openConnection() as HttpURLConnection).apply {
+            connection = openConnectionOutsideVpn(URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId&serverProfileId=$encodedProfileId")).apply {
                 requestMethod = "GET"
-                connectTimeout = 7_000
-                readTimeout = 7_000
+                connectTimeout = 15_000
+                readTimeout = 15_000
                 useCaches = false
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("Cache-Control", "no-cache")
@@ -1032,7 +1050,7 @@ class DnsttVpnService : VpnService() {
             usageExecutor.execute {
                 var connection: HttpURLConnection? = null
                 try {
-                    connection = (URL("https://etuza.floot.app/_api/usage-event").openConnection() as HttpURLConnection).apply {
+                    connection = openConnectionOutsideVpn(URL("https://etuza.floot.app/_api/usage-event")).apply {
                         requestMethod = "POST"
                         connectTimeout = 8_000
                         readTimeout = 8_000
