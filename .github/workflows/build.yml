@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build Universal ARMv7 + ARM64 Release APK
+    name: Build Universal ARMv7 + ARM64 + x86_64 Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
@@ -41,6 +41,10 @@ jobs:
           flutter-version: '3.24.5'
           channel: stable
           cache: true
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
 
       - name: Backup custom sources
         run: |
@@ -76,7 +80,7 @@ jobs:
             sed -i 's/compileSdk = .*/compileSdk = 35/' android/app/build.gradle || true
             sed -i '/ndk {/,/}/d' android/app/build.gradle || true
             sed -i '/abiFilters/d' android/app/build.gradle || true
-            sed -i '/defaultConfig {/a\        ndk { abiFilters "armeabi-v7a", "arm64-v8a" }' android/app/build.gradle
+            sed -i '/defaultConfig {/a\        ndk { abiFilters "armeabi-v7a", "arm64-v8a", "x86_64" }' android/app/build.gradle
             sed -i '/targetCompatibility = JavaVersion.VERSION_17/a\        coreLibraryDesugaringEnabled true' android/app/build.gradle
             sed -i "/implementation \"org.jetbrains.kotlin:kotlin-stdlib:1.9.22\"/a\\    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'" android/app/build.gradle
             sed -i 's/minifyEnabled false/minifyEnabled true/' android/app/build.gradle
@@ -97,28 +101,50 @@ jobs:
             cp assets/etuza_tunnel_plus_logo.png "android/app/src/main/res/mipmap-$density/ic_launcher_round.png"
           done
 
-      - name: Fetch pinned upstream Go DNSTT Android library
-        run: |
-          set -e
-          mkdir -p android/app/libs
-          curl --fail --location --retry 3 \
-            https://raw.githubusercontent.com/dnstt-xyz/dnstt_xyz_app/8155cde0353433646aceacca1414913fc9a304a7/android/app/libs/dnstt.aar \
-            -o android/app/libs/dnstt.aar
-          test -s android/app/libs/dnstt.aar
-          unzip -l android/app/libs/dnstt.aar | tee dnstt-aar-contents.txt
-          grep -q 'jni/armeabi-v7a/' dnstt-aar-contents.txt
-          grep -q 'jni/arm64-v8a/' dnstt-aar-contents.txt
-
       - name: Set up Rust Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android, armv7-linux-androideabi
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
 
       - name: Set up Android SDK and NDK
         uses: android-actions/setup-android@v3
         with:
           packages: |
             ndk;27.2.12479018
+
+      - name: Build Go DNSTT Android library (ARMv7 + ARM64 + x86_64)
+        run: |
+          set -euo pipefail
+          DNSTT_SRC="$RUNNER_TEMP/dnstt_xyz_app"
+          mkdir -p "$DNSTT_SRC"
+          git -C "$DNSTT_SRC" init
+          git -C "$DNSTT_SRC" remote add origin https://github.com/dnstt-xyz/dnstt_xyz_app.git
+          git -C "$DNSTT_SRC" fetch --depth 1 origin 8155cde0353433646aceacca1414913fc9a304a7
+          git -C "$DNSTT_SRC" checkout --detach FETCH_HEAD
+
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          export NDK_HOME="$ANDROID_NDK_HOME"
+          export PATH="$(go env GOPATH)/bin:$PATH"
+
+          cd "$DNSTT_SRC/go_src"
+          GO_MOBILE_VERSION="v0.0.0-20260112195712-5b9ecdfb8721"
+          go install "golang.org/x/mobile/cmd/gomobile@$GO_MOBILE_VERSION"
+          go install "golang.org/x/mobile/cmd/gobind@$GO_MOBILE_VERSION"
+          gomobile init
+          mkdir -p "$GITHUB_WORKSPACE/android/app/libs"
+          GOFLAGS="-trimpath" gomobile bind -v -ldflags="-s -w" \
+            -androidapi 24 -target=android \
+            -o "$GITHUB_WORKSPACE/android/app/libs/dnstt.aar" ./mobile
+
+          test -s "$GITHUB_WORKSPACE/android/app/libs/dnstt.aar"
+          unzip -l "$GITHUB_WORKSPACE/android/app/libs/dnstt.aar" | tee "$GITHUB_WORKSPACE/dnstt-aar-contents.txt"
+          for ABI in armeabi-v7a arm64-v8a x86_64; do
+            grep -q "jni/$ABI/" "$GITHUB_WORKSPACE/dnstt-aar-contents.txt" || {
+              echo "DNSTT AAR is missing $ABI"
+              exit 1
+            }
+          done
 
       - name: Install cargo-ndk
         run: |
@@ -129,14 +155,14 @@ jobs:
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           cargo install cargo-ndk --locked
 
-      - name: Build Slipstream Android client (ARMv7 + ARM64)
+      - name: Build Slipstream Android client (ARMv7 + ARM64 + x86_64)
         run: |
           set -euo pipefail
           SLIPSTREAM_SRC="$RUNNER_TEMP/slipstream-rust"
           git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git "$SLIPSTREAM_SRC"
           cd "$SLIPSTREAM_SRC"
           JNI_LIBS="$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
-          mkdir -p "$JNI_LIBS/arm64-v8a" "$JNI_LIBS/armeabi-v7a"
+          mkdir -p "$JNI_LIBS/arm64-v8a" "$JNI_LIBS/armeabi-v7a" "$JNI_LIBS/x86_64"
           export PICOQUIC_AUTO_BUILD=1
           export BUILD_TYPE=Release
           export ANDROID_PLATFORM=android-24
@@ -250,16 +276,58 @@ jobs:
           export PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build/armeabi-v7a"
           echo "ARMv7 native compiler: $CC"
           cargo ndk -t armeabi-v7a --platform 24 build --target-dir "$SLIPSTREAM_SRC/target" -p slipstream-client --bin slipstream-client --release --features openssl-vendored,picoquic-minimal-build 2>&1 | tee -a "$GITHUB_WORKSPACE/slipstream_build.log"
+          # Build OpenSSL for x86_64 Android before compiling Slipstream.
+          export ANDROID_ABI=x86_64
+          cargo ndk -t x86_64 --platform 24 build --manifest-path "$BOOTSTRAP/Cargo.toml" --target-dir "$SLIPSTREAM_SRC/target" --release
+          OPENSSL_OUTPUT="$(find "$RUNNER_TEMP" -type f -path '*/openssl-sys-*/output' | grep 'x86_64-linux-android' | head -n 1 || true)"
+          if [ -n "$OPENSSL_OUTPUT" ]; then
+            export DEP_OPENSSL_ROOT="$(sed -n 's/^cargo:root=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
+            export DEP_OPENSSL_INCLUDE="$(sed -n 's/^cargo:include=//p' "$OPENSSL_OUTPUT" | tail -n 1)"
+          else
+            OPENSSL_CRYPTO_LIBRARY="$(find "$RUNNER_TEMP" -type f -path '*x86_64-linux-android*' -name 'libcrypto.a' | head -n 1 || true)"
+            OPENSSL_SSL_LIBRARY="$(find "$RUNNER_TEMP" -type f -path '*x86_64-linux-android*' -name 'libssl.a' | head -n 1 || true)"
+            if [ -z "$OPENSSL_CRYPTO_LIBRARY" ] || [ -z "$OPENSSL_SSL_LIBRARY" ]; then
+              echo "No Android x86_64 OpenSSL static libraries found."
+              find "$RUNNER_TEMP" -type f \( -name 'libcrypto.a' -o -name 'libssl.a' \) -print || true
+              exit 1
+            fi
+            DEP_OPENSSL_ROOT="$(dirname "$(dirname "$OPENSSL_CRYPTO_LIBRARY")")"
+            DEP_OPENSSL_INCLUDE="$DEP_OPENSSL_ROOT/include"
+          fi
+          export DEP_OPENSSL_ROOT DEP_OPENSSL_INCLUDE
+          export OPENSSL_ROOT_DIR="$DEP_OPENSSL_ROOT"
+          export OPENSSL_INCLUDE_DIR="$DEP_OPENSSL_INCLUDE"
+          export OPENSSL_USE_STATIC_LIBS=TRUE
+          export OPENSSL_CRYPTO_LIBRARY="$(find "$DEP_OPENSSL_ROOT" -type f -name 'libcrypto.a' | head -n 1)"
+          export OPENSSL_SSL_LIBRARY="$(find "$DEP_OPENSSL_ROOT" -type f -name 'libssl.a' | head -n 1)"
+          if [ -z "$OPENSSL_CRYPTO_LIBRARY" ] || [ -z "$OPENSSL_SSL_LIBRARY" ]; then
+            echo "OpenSSL static libraries missing under $DEP_OPENSSL_ROOT"
+            exit 1
+          fi
+          echo "Resolved OpenSSL x86_64 root: $DEP_OPENSSL_ROOT"
+          echo "OpenSSL x86_64 crypto: $OPENSSL_CRYPTO_LIBRARY"
+          echo "OpenSSL x86_64 ssl: $OPENSSL_SSL_LIBRARY"
+
+          export CC="$NDK_BIN/x86_64-linux-android24-clang"
+          export RUST_ANDROID_GRADLE_CC="$CC"
+          export AR="$NDK_BIN/llvm-ar"
+          export RUST_ANDROID_GRADLE_AR="$AR"
+          export PICOQUIC_BUILD_DIR="$SLIPSTREAM_SRC/.picoquic-build/x86_64"
+          echo "x86_64 native compiler: $CC"
+          cargo ndk -t x86_64 --platform 24 build --target-dir "$SLIPSTREAM_SRC/target" -p slipstream-client --bin slipstream-client --release --features openssl-vendored,picoquic-minimal-build 2>&1 | tee -a "$GITHUB_WORKSPACE/slipstream_build.log"
+
           install -m 755 "$SLIPSTREAM_SRC/target/aarch64-linux-android/release/slipstream-client" "$JNI_LIBS/arm64-v8a/libslipstream_client.so"
           install -m 755 "$SLIPSTREAM_SRC/target/armv7-linux-androideabi/release/slipstream-client" "$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
-          file "$JNI_LIBS/arm64-v8a/libslipstream_client.so" "$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
+          install -m 755 "$SLIPSTREAM_SRC/target/x86_64-linux-android/release/slipstream-client" "$JNI_LIBS/x86_64/libslipstream_client.so"
+          file "$JNI_LIBS/arm64-v8a/libslipstream_client.so" "$JNI_LIBS/armeabi-v7a/libslipstream_client.so" "$JNI_LIBS/x86_64/libslipstream_client.so"
           test -x "$JNI_LIBS/arm64-v8a/libslipstream_client.so"
           test -x "$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
+          test -x "$JNI_LIBS/x86_64/libslipstream_client.so"
 
       - name: Rust Booster and QUIC fallback unit tests
         run: cargo test --manifest-path android/app/src/main/rust/etuza-tun2socks/Cargo.toml --lib
 
-      - name: Build Rust TUN-to-SOCKS5 engine (ARMv7 + ARM64)
+      - name: Build Rust TUN-to-SOCKS5 engine (ARMv7 + ARM64 + x86_64)
         run: |
           set -euo pipefail
           JNI_LIBS="$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
@@ -271,8 +339,12 @@ jobs:
           cargo ndk -t armeabi-v7a --platform 24 \
             -o "$JNI_LIBS" \
             build --release 2>&1 | tee -a "$GITHUB_WORKSPACE/rust_build_log.txt"
+          cargo ndk -t x86_64 --platform 24 \
+            -o "$JNI_LIBS" \
+            build --release 2>&1 | tee -a "$GITHUB_WORKSPACE/rust_build_log.txt"
           test -s "$JNI_LIBS/arm64-v8a/libetuza_tun2socks.so"
           test -s "$JNI_LIBS/armeabi-v7a/libetuza_tun2socks.so"
+          test -s "$JNI_LIBS/x86_64/libetuza_tun2socks.so"
 
       - name: Configure Maven Central mirror
         run: |
@@ -330,11 +402,11 @@ jobs:
           echo "ETUZA_KEY_ALIAS=$ETUZA_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ETUZA_KEY_PASSWORD=$ETUZA_KEY_PASSWORD" >> "$GITHUB_ENV"
 
-      - name: Build universal ARMv7 + ARM64 APK
+      - name: Build universal ARMv7 + ARM64 + x86_64 APK
         run: |
           set -o pipefail
           for attempt in 1 2 3; do
-            if flutter build apk --release --target-platform android-arm,android-arm64 2>&1 | tee -a build_log.txt; then
+            if flutter build apk --release --target-platform android-arm,android-arm64,android-x64 2>&1 | tee -a build_log.txt; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
@@ -349,10 +421,20 @@ jobs:
           APK=build/app/outputs/flutter-apk/app-release.apk
           test -s "$APK"
           unzip -l "$APK" > apk_contents.txt
-          grep -q 'lib/arm64-v8a/' apk_contents.txt
-          grep -q 'lib/armeabi-v7a/' apk_contents.txt
+          for ABI in arm64-v8a armeabi-v7a x86_64; do
+            grep -q "lib/$ABI/" apk_contents.txt || {
+              echo "APK is missing native libraries for $ABI"
+              exit 1
+            }
+            for LIB in libgojni.so libslipstream_client.so libetuza_tun2socks.so; do
+              grep -q "lib/$ABI/$LIB" apk_contents.txt || {
+                echo "APK is missing $LIB for $ABI"
+                exit 1
+              }
+            done
+          done
           SIZE=$(stat -c%s "$APK")
-          MAX=$((30 * 1024 * 1024))
+          MAX=$((50 * 1024 * 1024))
           echo "APK size: $SIZE bytes (maximum: $MAX bytes)"
           if [ "$SIZE" -gt "$MAX" ]; then
             echo "APK exceeds 30 MB limit"
@@ -377,7 +459,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: etuza-tunnel-plus-armv7-arm64-apk
+          name: etuza-tunnel-plus-armv7-arm64-x86_64-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 30
