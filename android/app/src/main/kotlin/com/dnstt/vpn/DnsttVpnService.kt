@@ -192,6 +192,15 @@ class DnsttVpnService : VpnService() {
     }
 
     private fun beginAccessPolicyMonitoring() {
+        // Only website-managed Supabase profiles have UUIDs and access-gate policies.
+        // Custom profiles are local and must never be blocked by the website gate.
+        val profileId = serverProfileId
+        if (profileId.isNullOrBlank() || !profileId.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) {
+            accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
+            accessPolicyRunnable = null
+            emitLog("INFO", "Custom/local profile detected; website access-code gate is not applied")
+            return
+        }
         accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
         accessPolicyRunnable = null
         accessGracePending = false
