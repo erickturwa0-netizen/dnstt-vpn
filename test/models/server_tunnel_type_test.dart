@@ -1,0 +1,54 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:dnstt_vpn/models/server.dart';
+
+void main() {
+  group('Website server profile tunnel type mapping', () {
+    test('maps Slipstream website enum to the native Slipstream type', () {
+      final server = Server.fromJson({
+        'id': 'profile-slipstream',
+        'name': 'Slipstream server',
+        'tunnel_type': 'slipstream_ssh',
+        'domain': 'tunnel.example.com',
+        'dns_resolver': '1.1.1.1:53',
+        'ssh_username': 'vpn-user',
+        'ssh_password': 'secret',
+        'host': 'ssh.example.com',
+        'ssh_port': 22,
+      });
+
+      expect(server.type, 'slipstream');
+      expect(server.sshHost, 'ssh.example.com');
+      expect(server.sshUser, 'vpn-user');
+      expect(server.sshPass, 'secret');
+    });
+
+    test('maps DNSTT website enum to the native DNSTT type', () {
+      final server = Server.fromJson({
+        'name': 'DNSTT server',
+        'tunnel_type': 'dnstt_ssh',
+        'domain': 'dns.example.com',
+        'public_key': 'public-key',
+        'dns_resolver': '169.255.187.58:53',
+        'ssh_username': 'vpn-user',
+        'ssh_password': 'secret',
+        'host': 'ssh.example.com',
+        'ssh_port': 22,
+      });
+
+      expect(server.type, 'dnstt');
+    });
+
+    test('persists normalized type under the website field name', () {
+      final server = Server.fromJson({
+        'name': 'Slipstream server',
+        'tunnel_type': 'slipstream_ssh',
+        'domain': 'tunnel.example.com',
+        'dns_resolver': '1.1.1.1:53',
+        'ssh_username': 'vpn-user',
+        'ssh_password': 'secret',
+      });
+
+      expect(server.toJson()['tunnel_type'], 'slipstream');
+    });
+  });
+}
