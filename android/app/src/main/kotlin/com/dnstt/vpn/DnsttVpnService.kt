@@ -361,6 +361,8 @@ class DnsttVpnService : VpnService() {
         val enabled = policy.optBoolean("enabled", false)
         val allowed = policy.optBoolean("allowed", false)
         if (!enabled) {
+            accessGraceRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
+            accessGraceRunnable = null
             accessGracePending = false
             hasValidAccessGrant = false
             val shouldLogDisabled = lastKnownPolicyEnabled != false
