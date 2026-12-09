@@ -549,3 +549,5 @@ jobs:
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
           files: release/*
+
+# Smart delta updater: verify and publish signed APK patches with each release.
