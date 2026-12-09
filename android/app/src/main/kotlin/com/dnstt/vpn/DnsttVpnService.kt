@@ -1155,7 +1155,8 @@ class DnsttVpnService : VpnService() {
                         if (requestBodyStarted) {
                             // The server may already have committed this event. Do not replay a
                             // byte-count payload after a read/write timeout.
-                            throw error
+                            emitLog("WARN", "Usage report $event response timed out after send; not replayed to avoid duplicate usage: ${error.message}")
+                            break
                         }
                         lastConnectionError = error
                         if (networkIndex < networks.lastIndex) {
