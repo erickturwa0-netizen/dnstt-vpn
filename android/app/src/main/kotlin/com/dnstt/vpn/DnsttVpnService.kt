@@ -267,8 +267,8 @@ class DnsttVpnService : VpnService() {
             try {
                 connection = (network.openConnection(policyUrl) as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    connectTimeout = 6_000
-                    readTimeout = 6_000
+                    connectTimeout = 30_000
+                    readTimeout = 30_000
                     instanceFollowRedirects = true
                     useCaches = false
                     setRequestProperty("Accept", "application/json")
@@ -308,17 +308,11 @@ class DnsttVpnService : VpnService() {
         if (policy == null) {
             if (shouldRun.get()) {
                 accessPolicyFailures += 1
-                if (accessPolicyFailures < 2) {
-                    emitLog("WARN", "Website access policy is temporarily unreachable; retrying once. No access code will be requested from an API error.")
-                    scheduleAccessPolicyCheck(deviceId, 4_000L)
-                } else {
-                    emitLog("ERROR", "Website access policy could not be verified after retry; stopping the tunnel without requesting an access code.")
-                    accessPolicyHandler.post {
-                        if (!shouldRun.get()) return@post
-                        disconnect()
-                        emitState("access_policy_unavailable")
-                    }
-                }
+                emitLog("WARN", "Website access policy has not replied yet (attempt $accessPolicyFailures). Keeping the session while waiting; no access code will be requested until the website confirms the gate is ON.")
+                // Mobile data and the website may be slow. Keep waiting and retry
+                // until a valid policy response arrives instead of treating delay
+                // as an enabled gate or disconnecting after a fixed number of tries.
+                scheduleAccessPolicyCheck(deviceId, 10_000L)
             }
             return
         }
