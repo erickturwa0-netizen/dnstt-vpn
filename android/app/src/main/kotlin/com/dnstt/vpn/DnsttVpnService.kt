@@ -38,8 +38,8 @@ class DnsttVpnService : VpnService() {
         const val TAG = "DnsttVpnService"
         const val NOTIFICATION_CHANNEL_ID = "dnstt_vpn_channel_v2"
         const val NOTIFICATION_ID = 1
-        const SUPABASE_USAGE_ENDPOINT = "https://vfdiuratrukfsubwldaq.supabase.co/functions/v1/usage-event"
-        const SUPABASE_USAGE_PUBLISHABLE_KEY = "sb_publishable_t_cOZ0Z0Z9QlIRQF-2YaLA_xJvLHxc8"
+        const val SUPABASE_USAGE_ENDPOINT = "https://vfdiuratrukfsubwldaq.supabase.co/functions/v1/usage-event"
+        const val SUPABASE_USAGE_PUBLISHABLE_KEY = "sb_publishable_t_cOZ0Z0Z9QlIRQF-2YaLA_xJvLHxc8"
 
         const val ACTION_START = "com.dnstt.vpn.START"
         const val ACTION_STOP = "com.dnstt.vpn.STOP"
