@@ -130,6 +130,16 @@ class VpnProvider extends ChangeNotifier {
           _lastError = 'Enter a valid ETUZA access code to continue using this server.';
           NotificationService.showDisconnected();
           break;
+        case 'access_policy_unavailable':
+          _accessCodeRequired = false;
+          _status = VpnStatus.disconnected;
+          _statsTimer?.cancel();
+          _downloadSpeed = 0;
+          _uploadSpeed = 0;
+          _stage = 'ACCESS POLICY CHECK FAILED';
+          _lastError = 'Website access policy could not be verified. No access code was requested. Check your internet connection and reconnect.';
+          NotificationService.showError('Access Check Failed');
+          break;
         case 'ssh_failed':
           _lastError = 'SSH connection through DNSTT failed. Check the DNSTT-to-SSH route and server access; see Logs for the exact cause.';
           _status = VpnStatus.disconnected;

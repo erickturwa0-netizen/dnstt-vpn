@@ -100,6 +100,7 @@ class DnsttVpnService : VpnService() {
     @Volatile private var accessGracePending = false
     @Volatile private var hasValidAccessGrant = false
     @Volatile private var lastKnownPolicyEnabled: Boolean? = null
+    @Volatile private var accessPolicyFailures: Int = 0
     private var serverProfileId: String? = null
 
     private fun scheduleConfigExpiry(expiryMillis: Long): Boolean {
@@ -206,6 +207,7 @@ class DnsttVpnService : VpnService() {
         accessGracePending = false
         hasValidAccessGrant = false
         lastKnownPolicyEnabled = null
+        accessPolicyFailures = 0
         val deviceId = getAccessDeviceId(this)
         Thread({ evaluateAccessPolicy(deviceId) }, "EtuzaAccessPolicy").apply {
             isDaemon = true
@@ -226,50 +228,78 @@ class DnsttVpnService : VpnService() {
         accessPolicyHandler.postDelayed(task, delayMillis.coerceAtLeast(1_000L))
     }
 
-    // Control-plane HTTP calls must bypass the VPN tunnel itself. Otherwise
-    // access-policy and usage requests can be routed back into this VPN and time out.
-    private fun openConnectionOutsideVpn(url: URL): HttpURLConnection {
+    // Control-plane HTTP calls must bypass the VPN tunnel itself.
+    // Prefer a validated physical network, and retry another physical network if available.
+    private fun underlyingInternetNetworks(): List<android.net.Network> {
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val candidates = manager.allNetworks.mapNotNull { network ->
+        return manager.allNetworks.mapNotNull { network ->
             val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
             if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) network else null
+        }.sortedByDescending { network ->
+            manager.getNetworkCapabilities(network)
+                ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
         }
-        val network = candidates.firstOrNull { candidate ->
-            manager.getNetworkCapabilities(candidate)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
-        } ?: candidates.firstOrNull { candidate ->
-            manager.getNetworkCapabilities(candidate)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true
-        } ?: candidates.firstOrNull()
+    }
+
+    private fun openConnectionOutsideVpn(url: URL): HttpURLConnection {
+        val network = underlyingInternetNetworks().firstOrNull()
             ?: throw java.io.IOException("No underlying internet network available outside VPN")
         return network.openConnection(url) as HttpURLConnection
     }
 
     private fun fetchAccessPolicy(deviceId: String): JSONObject? {
-        var connection: HttpURLConnection? = null
-        return try {
-            val encodedId = java.net.URLEncoder.encode(deviceId, "UTF-8")
-            val profileId = serverProfileId?.takeIf { it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")) }
-                ?: throw IllegalStateException("Server profile ID is missing or invalid")
-            val encodedProfileId = java.net.URLEncoder.encode(profileId, "UTF-8")
-            connection = openConnectionOutsideVpn(URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId&serverProfileId=$encodedProfileId")).apply {
-                requestMethod = "GET"
-                connectTimeout = 15_000
-                readTimeout = 15_000
-                useCaches = false
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Cache-Control", "no-cache")
-            }
-            val status = connection.responseCode
-            if (status !in 200..299) throw IllegalStateException("HTTP $status from access policy")
-            val body = connection.inputStream.bufferedReader().use { it.readText() }
-            val envelope = JSONObject(body)
-            envelope.optJSONObject("json") ?: envelope
-        } catch (error: Exception) {
-            emitLog("WARN", "Access policy request failed: ${error.message}")
-            null
-        } finally {
-            connection?.disconnect()
+        val profileId = serverProfileId?.takeIf {
+            it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
+        } ?: throw IllegalStateException("Server profile ID is missing or invalid")
+        val encodedId = java.net.URLEncoder.encode(deviceId, "UTF-8")
+        val encodedProfileId = java.net.URLEncoder.encode(profileId, "UTF-8")
+        val policyUrl = URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId&serverProfileId=$encodedProfileId")
+        val networks = underlyingInternetNetworks().take(2)
+        if (networks.isEmpty()) {
+            emitLog("WARN", "Access policy check has no physical internet network outside VPN")
+            return null
         }
+
+        var lastError: String? = null
+        for ((index, network) in networks.withIndex()) {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (network.openConnection(policyUrl) as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 6_000
+                    readTimeout = 6_000
+                    instanceFollowRedirects = true
+                    useCaches = false
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Cache-Control", "no-cache")
+                    setRequestProperty("Pragma", "no-cache")
+                    setRequestProperty("Connection", "close")
+                }
+                val status = connection.responseCode
+                if (status !in 200..299) {
+                    throw java.io.IOException("HTTP $status from access policy API")
+                }
+                val body = connection.inputStream.bufferedReader().use { it.readText() }
+                val envelope = JSONObject(body)
+                val policy = envelope.optJSONObject("json") ?: envelope
+
+                // An API/backend error is not proof that the administrator enabled the gate.
+                if (policy.has("error") || !policy.has("enabled") || !policy.has("allowed")) {
+                    throw java.io.IOException(
+                        policy.optString("error", "Incomplete access policy response")
+                    )
+                }
+                return policy
+            } catch (error: Exception) {
+                lastError = error.message ?: error.javaClass.simpleName
+                emitLog("WARN", "Access policy network attempt ${index + 1} failed: $lastError")
+            } finally {
+                connection?.disconnect()
+            }
+        }
+        emitLog("WARN", "Access policy request failed: ${lastError ?: "No usable physical internet network"}")
+        return null
     }
 
     private fun evaluateAccessPolicy(deviceId: String) {
@@ -277,15 +307,23 @@ class DnsttVpnService : VpnService() {
         val policy = fetchAccessPolicy(deviceId)
         if (policy == null) {
             if (shouldRun.get()) {
-                // Fail closed when policy cannot be verified. Otherwise a device
-                // could keep using a shared SSH profile while intentionally
-                // blocking the website access-policy endpoint.
-                emitLog("WARN", "Access policy could not be verified; disconnecting until the server can confirm whether access is allowed")
-                requireAccessCode()
+                accessPolicyFailures += 1
+                if (accessPolicyFailures < 2) {
+                    emitLog("WARN", "Website access policy is temporarily unreachable; retrying once. No access code will be requested from an API error.")
+                    scheduleAccessPolicyCheck(deviceId, 4_000L)
+                } else {
+                    emitLog("ERROR", "Website access policy could not be verified after retry; stopping the tunnel without requesting an access code.")
+                    accessPolicyHandler.post {
+                        if (!shouldRun.get()) return@post
+                        disconnect()
+                        emitState("access_policy_unavailable")
+                    }
+                }
             }
             return
         }
         if (!shouldRun.get()) return
+        accessPolicyFailures = 0
 
         val enabled = policy.optBoolean("enabled", false)
         val allowed = policy.optBoolean("allowed", false)
