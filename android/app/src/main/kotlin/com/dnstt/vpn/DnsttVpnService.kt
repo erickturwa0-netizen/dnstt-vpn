@@ -247,10 +247,25 @@ class DnsttVpnService : VpnService() {
         }
     }
 
-    private fun openConnectionOutsideVpn(url: URL): HttpURLConnection {
-        val network = underlyingInternetNetworks().firstOrNull()
-            ?: throw java.io.IOException("No underlying internet network available outside VPN")
-        return network.openConnection(url) as HttpURLConnection
+    // The app package is excluded from Android's VPN routing to prevent the tunnel
+    // transport from looping back into its own TUN. Therefore URL.openConnection()
+    // would use the carrier route, not the VPN. Send control-plane traffic through
+    // the already-established local SSH SOCKS5 proxy instead.
+    private fun hasActiveSshSocksTunnel(): Boolean {
+        val server = socksServer
+        val session = sshSession
+        return server != null && !server.isClosed && server.isBound && session?.isConnected == true
+    }
+
+    private fun openConnectionThroughVpnTunnel(url: URL): HttpURLConnection {
+        if (!hasActiveSshSocksTunnel()) {
+            throw java.io.IOException("SSH SOCKS5 VPN tunnel is not ready")
+        }
+        val proxy = java.net.Proxy(
+            java.net.Proxy.Type.SOCKS,
+            java.net.InetSocketAddress("127.0.0.1", proxyPort)
+        )
+        return url.openConnection(proxy) as HttpURLConnection
     }
 
     private fun fetchAccessPolicy(deviceId: String): JSONObject? {
@@ -260,22 +275,29 @@ class DnsttVpnService : VpnService() {
         val encodedId = java.net.URLEncoder.encode(deviceId, "UTF-8")
         val encodedProfileId = java.net.URLEncoder.encode(profileId, "UTF-8")
         val policyUrl = URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId&serverProfileId=$encodedProfileId")
-        // Once the VPN is connected, prefer the normal app route (which uses the
-        // working VPN tunnel). Some mobile operators allow the tunnel but block
-        // direct access to Vercel/Supabase from the raw cellular connection.
-        // Fall back to physical networks for startup/disconnect and recovery cases.
-        val routes: List<android.net.Network?> = listOf(null) + underlyingInternetNetworks().take(2)
+        // Use the active SSH SOCKS5 tunnel first. The app itself is excluded
+        // from Android VPN routing, so the process default route is not the VPN.
+        // Physical mobile networks are only a fallback if the in-tunnel request fails.
+        val routes = mutableListOf<Pair<String, android.net.Network?>>()
+        if (hasActiveSshSocksTunnel()) routes.add("SSH SOCKS5 VPN tunnel" to null)
+        underlyingInternetNetworks().take(2).forEachIndexed { index, network ->
+            routes.add("physical network ${index + 1}" to network)
+        }
 
         var lastError: String? = null
-        for ((index, network) in routes.withIndex()) {
-            val routeLabel = if (network == null) "VPN/default route" else "physical network ${index}"
+        for ((index, route) in routes.withIndex()) {
+            val (routeLabel, network) = route
             var connection: HttpURLConnection? = null
             try {
-                connection = (if (network == null) policyUrl.openConnection() else network.openConnection(policyUrl)) as HttpURLConnection
+                connection = if (network == null) {
+                    openConnectionThroughVpnTunnel(policyUrl)
+                } else {
+                    network.openConnection(policyUrl) as HttpURLConnection
+                }
                 connection.apply {
                     requestMethod = "GET"
-                    connectTimeout = 12_000
-                    readTimeout = 15_000
+                    connectTimeout = 20_000
+                    readTimeout = 30_000
                     instanceFollowRedirects = true
                     useCaches = false
                     setRequestProperty("Accept", "application/json")
@@ -1094,10 +1116,14 @@ class DnsttVpnService : VpnService() {
             }
 
             usageExecutor.execute {
-                // Try the VPN/default route first while connected. This is important
-                // on zero-rated/restricted mobile links where only the VPN tunnel has
-                // unrestricted internet access. Fall back to physical routes on teardown.
-                val networks: List<android.net.Network?> = listOf(null) + underlyingInternetNetworks().take(2)
+                // The app process is excluded from Android VPN routing. Use the
+                // established SSH SOCKS5 tunnel explicitly, then physical fallback
+                // routes only if the tunnel proxy is unavailable.
+                val routes = mutableListOf<Pair<String, android.net.Network?>>()
+                if (hasActiveSshSocksTunnel()) routes.add("SSH SOCKS5 VPN tunnel" to null)
+                underlyingInternetNetworks().take(2).forEachIndexed { index, network ->
+                    routes.add("physical network ${index + 1}" to network)
+                }
 
                 val payload = JSONObject()
                     .put("deviceId", deviceId)
@@ -1112,18 +1138,23 @@ class DnsttVpnService : VpnService() {
                 var lastConnectionError: Exception? = null
                 var delivered = false
 
-                for ((networkIndex, network) in networks.withIndex()) {
+                for ((networkIndex, route) in routes.withIndex()) {
+                    val (routeLabel, network) = route
                     var connection: HttpURLConnection? = null
                     var requestBodyStarted = false
                     try {
                         val usageUrl = URL(SUPABASE_USAGE_ENDPOINT)
-                        connection = (if (network == null) usageUrl.openConnection() else network.openConnection(usageUrl)) as HttpURLConnection
+                        connection = if (network == null) {
+                            openConnectionThroughVpnTunnel(usageUrl)
+                        } else {
+                            network.openConnection(usageUrl) as HttpURLConnection
+                        }
                         connection.apply {
                             requestMethod = "POST"
-                            connectTimeout = 12_000
+                            connectTimeout = 20_000
                             // The Edge Function acknowledges validated events quickly (202);
-                            // persistence runs server-side in the background.
-                            readTimeout = 20_000
+                            // allow slow VPN paths time to return the acknowledgement.
+                            readTimeout = 30_000
                             doOutput = true
                             useCaches = false
                             instanceFollowRedirects = true
@@ -1134,9 +1165,9 @@ class DnsttVpnService : VpnService() {
                             setRequestProperty("Connection", "close")
                         }
 
-                        // Establish the physical-network route before sending the event body.
-                        // A different physical network may be tried only before the body is sent;
-                        // retrying after send could count transferred bytes twice.
+                        // Establish the selected route before sending the event body.
+                        // Retry another route only before the body is sent; replaying after send
+                        // could count transferred bytes twice.
                         connection.connect()
                         requestBodyStarted = true
                         connection.outputStream.use {
@@ -1163,7 +1194,7 @@ class DnsttVpnService : VpnService() {
                         }
                         lastConnectionError = error
                         if (networkIndex < networks.lastIndex) {
-                            emitLog("INFO", "Usage report $event: route ${networkIndex + 1} failed before send; trying another")
+                            emitLog("INFO", "Usage report $event: $routeLabel failed before send; trying another")
                         }
                     } finally {
                         connection?.disconnect()
