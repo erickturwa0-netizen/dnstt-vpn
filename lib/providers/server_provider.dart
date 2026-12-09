@@ -49,7 +49,13 @@ class ServerProvider extends ChangeNotifier {
       if (decoded is! List) return;
       _remoteServers = decoded
           .whereType<Map>()
-          .map((item) => Server.fromJson(Map<String, dynamic>.from(item)))
+          .map((item) {
+            final json = Map<String, dynamic>.from(item);
+            // Legacy cache entries predate the gate flag: fail closed until a
+            // successful website sync supplies the real per-server setting.
+            json.putIfAbsent('access_code_required', () => true);
+            return Server.fromJson(json);
+          })
           .where((server) => !server.isCustom && server.isActive)
           .toList();
       if (_selected == null && servers.isNotEmpty) {
@@ -133,6 +139,7 @@ class ServerProvider extends ChangeNotifier {
           'authoritativeMode': item['authoritative_mode'] as bool? ?? true,
           'autoTune': item['auto_tune'] as bool? ?? true,
           'isActive': true,
+          'access_code_required': item['access_code_required'] as bool? ?? false,
           'ssh_user': sshUser,
           'ssh_pass': sshPass,
           'ssh_host': sshHost,
