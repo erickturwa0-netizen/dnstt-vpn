@@ -1193,7 +1193,7 @@ class DnsttVpnService : VpnService() {
                             break
                         }
                         lastConnectionError = error
-                        if (networkIndex < networks.lastIndex) {
+                        if (networkIndex < routes.lastIndex) {
                             emitLog("INFO", "Usage report $event: $routeLabel failed before send; trying another")
                         }
                     } finally {
