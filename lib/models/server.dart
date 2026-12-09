@@ -59,6 +59,7 @@ class Server {
 
   factory Server.fromJson(Map<String, dynamic> json, {bool custom = false}) {
     String ns = json['resolver'] as String? ??
+        json['dns_resolver'] as String? ??
         json['nameserver'] as String? ??
         '169.255.187.58';
     // Older app versions used Google DNS as the implicit default. Migrate only that
@@ -72,7 +73,7 @@ class Server {
       name: json['name'] as String? ?? 'Unknown',
       type: _normalizeTunnelType(json['tunnel_type'] ?? json['tunnelType'] ?? json['protocol'] ?? json['type']),
       domain: json['domain'] as String? ?? json['dnsQuery'] as String? ?? '',
-      pubkey: json['publicKey'] as String? ?? json['pubkey'] as String? ?? '',
+      pubkey: json['publicKey'] as String? ?? json['public_key'] as String? ?? json['pubkey'] as String? ?? '',
       nameserver: ns,
       transport: json['transport'] as String? ?? 'udp',
       dnsQuerySize: (json['dnsQuerySize'] as num?)?.toInt() ?? 100,
@@ -88,6 +89,7 @@ class Server {
           json['sshPass'] as String? ?? '',
       sshAuthMode: (json['ssh_auth_mode'] as String? ?? json['sshAuthMode'] as String? ?? 'password').toLowerCase(),
       sshHost: json['ssh_host'] as String? ??
+          json['host'] as String? ??
           json['sshHost'] as String? ??
           json['sshServer'] as String? ?? '',
       sshPort: (json['ssh_port'] as num?)?.toInt() ??
