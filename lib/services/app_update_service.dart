@@ -180,7 +180,7 @@ class AppUpdateService with WidgetsBindingObserver {
         await prefs.setString('last_update_notice', latest);
       }
 
-      if (_promptedVersion != latest && !_dialogVisible) {
+      if ((_promptedVersion != latest || !silent) && !_dialogVisible) {
         _promptedVersion = latest;
         _showUpdateDialog(
           latest,
@@ -280,7 +280,10 @@ class AppUpdateService with WidgetsBindingObserver {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
+            onPressed: () {
+              _promptedVersion = null;
+              Navigator.pop(dialogContext);
+            },
             child: const Text('LATER'),
           ),
           ElevatedButton.icon(
@@ -363,6 +366,7 @@ class AppUpdateService with WidgetsBindingObserver {
       }
       await prefs.setString('pending_update_state', 'installing');
     } catch (_) {
+      _promptedVersion = null;
       await prefs.setString('pending_update_state', 'download_failed');
       message = 'The update could not be started. Please check your internet connection and try again.';
     } finally {

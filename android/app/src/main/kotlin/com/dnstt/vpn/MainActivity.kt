@@ -78,6 +78,7 @@ class MainActivity : FlutterActivity() {
                                         .putLong("download_id", id)
                                         .putString("state", "downloading")
                                         .remove("apk_uri")
+                                        .remove("apk_file_path")
                                         .apply()
                                     result.success(id)
                                 }
