@@ -289,7 +289,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: const Color(0xFF777B88)),
             ),
-            child: const Row(
+            child: Row(
               children: [
                 Icon(Icons.check_circle, color: _accent, size: 18),
                 SizedBox(width: 10),
