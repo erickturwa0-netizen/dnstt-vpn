@@ -222,6 +222,10 @@ class MainActivity : FlutterActivity() {
             intent.putExtra("socks_listen_port", (args["socks_listen_port"] as? Int) ?: 10880)
             intent.putExtra("mtu", (args["mtu"] as? Int) ?: 1280)
             intent.putExtra("transport", args["transport"] as? String ?: "udp")
+            // Preserve the selected website/app tunnel type through the Android service boundary.
+            // Without this extra, Slipstream silently falls back to the service's DNSTT default.
+            intent.putExtra("tunnel_type", (args["tunnel_type"] as? String)?.trim()?.lowercase() ?: "dnstt")
+            intent.putExtra("authoritative_mode", args["authoritative_mode"] as? Boolean ?: true)
             intent.putExtra("super_dns_enabled", args["super_dns_enabled"] as? Boolean ?: false)
             intent.putExtra("super_dns_frequency", (args["super_dns_frequency"] as? Int ?: 3).coerceIn(1, 10))
             intent.putExtra("config_expires_at", (args["config_expires_at"] as? Number)?.toLong() ?: 0L)
