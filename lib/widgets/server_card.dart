@@ -31,7 +31,7 @@ class ServerCard extends StatelessWidget {
         onTap: onTap,
         leading: NetworkLogo(
           fallbackUrl: server.logoUrl,
-          fallbackLabel: server.country,
+          fallbackLabel: '${server.name} ${server.domain} ${server.country}',
           size: 48,
         ),
         title: Text(server.name, style: TextStyle(fontWeight: selected ? FontWeight.w700 : FontWeight.w500)),

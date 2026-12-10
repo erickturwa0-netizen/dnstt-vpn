@@ -116,7 +116,16 @@ class _NetworkLogoState extends State<NetworkLogo> {
 
   @override
   Widget build(BuildContext context) {
-    final logo = _carrierLogo ?? widget.fallbackUrl;
+    final profileLabel = (widget.fallbackLabel ?? '').trim().toLowerCase();
+    String? profileDomain;
+    for (final entry in _domains.entries) {
+      if (profileLabel.contains(entry.key)) {
+        profileDomain = entry.value;
+        break;
+      }
+    }
+    final inferredLogo = profileDomain == null ? null : 'https://logos.hunter.io/${profileDomain}p';
+    final logo = _carrierLogo ?? widget.fallbackUrl ?? inferredLogo;
     final label = _operator.isNotEmpty
         ? _operator
         : (widget.fallbackLabel ?? '').trim();
@@ -147,7 +156,7 @@ class _NetworkLogoState extends State<NetworkLogo> {
         ),
       );
     }
-    if (widget.fallbackUrl == null && label.isEmpty) {
+    if ((widget.fallbackUrl == null && label.isEmpty) || label.toUpperCase() == 'XX') {
       return Icon(widget.fallbackIcon, color: Colors.white70, size: widget.size * .48);
     }
     return Center(

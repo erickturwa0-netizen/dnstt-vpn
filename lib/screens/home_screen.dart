@@ -518,7 +518,7 @@ class _InfoCard extends StatelessWidget {
             ),
             child: NetworkLogo(
               fallbackUrl: logoUrl,
-              fallbackLabel: trailing,
+              fallbackLabel: '$title $subtitle $trailing',
               size: 42,
               fallbackIcon: icon,
             ),
