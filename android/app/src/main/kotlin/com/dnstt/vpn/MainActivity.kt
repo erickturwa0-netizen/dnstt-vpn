@@ -192,6 +192,21 @@ class MainActivity : FlutterActivity() {
                         )
                         result.success(androidId ?: "")
                     }
+                    "openBatterySettings" -> {
+                        try {
+                            val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = android.net.Uri.parse("package:$packageName")
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (error: Exception) {
+                            result.error(
+                                "BATTERY_SETTINGS_UNAVAILABLE",
+                                error.message ?: "Could not open ETUZA app settings",
+                                null
+                            )
+                        }
+                    }
                     "prepare" -> {
                         val intent = VpnService.prepare(this)
                         if (intent != null) {
