@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/server.dart';
+import 'network_logo.dart';
 
 class ServerCard extends StatelessWidget {
   final Server server;
@@ -28,37 +29,11 @@ class ServerCard extends StatelessWidget {
       ),
       child: ListTile(
         onTap: onTap,
-        leading: server.logoUrl?.isNotEmpty == true
-            ? Container(
-                width: 48,
-                height: 48,
-                clipBehavior: Clip.antiAlias,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF21262D),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Image.network(
-                  server.logoUrl!,
-                  fit: BoxFit.contain,
-                  errorBuilder: (context, error, stackTrace) => Center(
-                    child: Text(
-                      server.country.toUpperCase().length >= 2
-                          ? server.country.toUpperCase().substring(0, 2)
-                          : server.country.toUpperCase(),
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white70),
-                    ),
-                  ),
-                ),
-              )
-            : CircleAvatar(
-                backgroundColor: const Color(0xFF21262D),
-                child: Text(
-                  server.country.toUpperCase().length >= 2
-                      ? server.country.toUpperCase().substring(0, 2)
-                      : server.country.toUpperCase(),
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white70),
-                ),
-              ),
+        leading: NetworkLogo(
+          fallbackUrl: server.logoUrl,
+          fallbackLabel: '${server.name} ${server.domain} ${server.country}',
+          size: 48,
+        ),
         title: Text(server.name, style: TextStyle(fontWeight: selected ? FontWeight.w700 : FontWeight.w500)),
         subtitle: Text(
           [
