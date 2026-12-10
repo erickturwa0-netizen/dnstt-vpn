@@ -102,6 +102,7 @@ class DnsttVpnService : VpnService() {
     @Volatile private var hasValidAccessGrant = false
     @Volatile private var lastKnownPolicyEnabled: Boolean? = null
     @Volatile private var accessPolicyFailures: Int = 0
+    @Volatile private var lastLoggedGraceBucket: Int = -1
     private var serverProfileId: String? = null
     @Volatile private var accessCodeGateEnabled: Boolean = false
     @Volatile private var usageSessionId: String? = null
@@ -202,16 +203,12 @@ class DnsttVpnService : VpnService() {
     }
 
     private fun beginAccessPolicyMonitoring() {
-        // Gate OFF is an explicit open-access mode: do not contact the website,
-        // so the server can connect even when the device has no internet access.
+        // The server list is cached on-device and may be stale after an admin
+        // changes its toggle. Always verify the live policy for website-managed
+        // UUID profiles. A failed check never blocks the tunnel: OFF remains
+        // open access, including when the phone has no internet connection.
         if (!accessCodeGateEnabled) {
-            accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
-            accessPolicyRunnable = null
-            accessGracePending = false
-            hasValidAccessGrant = false
-            lastKnownPolicyEnabled = false
-            emitLog("INFO", "Server Access Code Gate is OFF; connecting without an online policy check")
-            return
+            emitLog("INFO", "Cached Access Code Gate is OFF; checking the live website policy for recent admin changes")
         }
         // Only website-managed Supabase profiles have UUIDs and access-gate policies.
         // Custom profiles are local and must never be blocked by the website gate.
@@ -372,6 +369,7 @@ class DnsttVpnService : VpnService() {
             hasValidAccessGrant = false
             val shouldLogDisabled = lastKnownPolicyEnabled != false
             lastKnownPolicyEnabled = false
+            lastLoggedGraceBucket = -1
             if (shouldLogDisabled) {
                 emitLog("INFO", "Website access-code requirement is OFF; no code is needed")
             }
@@ -383,6 +381,7 @@ class DnsttVpnService : VpnService() {
 
         lastKnownPolicyEnabled = true
         if (allowed) {
+            lastLoggedGraceBucket = -1
             accessGraceRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
             accessGraceRunnable = null
             hasValidAccessGrant = true
@@ -409,10 +408,24 @@ class DnsttVpnService : VpnService() {
             return
         }
 
-        if (hasValidAccessGrant) {
-            startAccessCodeGrace(deviceId)
+        // The website returns the remaining per-server grace period. Keep
+        // the VPN online during that period, then request the one-time code.
+        // Poll at most every five seconds so a toggle or an existing grant is
+        // picked up promptly without relying on the cached server-list flag.
+        val remainingGraceSeconds = policy.optInt("graceSeconds", 0).coerceAtLeast(0)
+        if (!accessGracePending && remainingGraceSeconds > 0) {
+            val graceBucket = (remainingGraceSeconds + 4) / 5
+            if (graceBucket != lastLoggedGraceBucket) {
+                lastLoggedGraceBucket = graceBucket
+                emitLog("INFO", "Access Code Gate is ON; code request begins in about ${remainingGraceSeconds} seconds")
+            }
+            scheduleAccessPolicyCheck(
+                deviceId,
+                minOf(remainingGraceSeconds.toLong() * 1_000L, 5_000L)
+            )
             return
         }
+        lastLoggedGraceBucket = -1
         startAccessCodeGrace(deviceId)
     }
 
@@ -1067,9 +1080,22 @@ class DnsttVpnService : VpnService() {
                 // established SSH SOCKS5 tunnel explicitly, then physical fallback
                 // routes only if the tunnel proxy is unavailable.
                 val routes = mutableListOf<Pair<String, android.net.Network?>>()
+                val physicalNetworks = underlyingInternetNetworks()
+                val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                val validatedNetworks = physicalNetworks.filter { network ->
+                    connectivity.getNetworkCapabilities(network)
+                        ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+                }
+                val unvalidatedNetworks = physicalNetworks.filterNot { it in validatedNetworks }
+
+                // Prefer a healthy direct network for lightweight telemetry. If
+                // the carrier only permits tunnel traffic, use SSH SOCKS5 next.
+                validatedNetworks.take(2).forEachIndexed { index, network ->
+                    routes.add("validated physical network ${index + 1}" to network)
+                }
                 if (hasActiveSshSocksTunnel()) routes.add("SSH SOCKS5 VPN tunnel" to null)
-                underlyingInternetNetworks().take(2).forEachIndexed { index, network ->
-                    routes.add("physical network ${index + 1}" to network)
+                unvalidatedNetworks.take(2).forEachIndexed { index, network ->
+                    routes.add("fallback physical network ${index + 1}" to network)
                 }
 
                 val payload = JSONObject()
@@ -1083,10 +1109,13 @@ class DnsttVpnService : VpnService() {
                     .put("bytesDown", safeDown)
 
                 var lastConnectionError: Exception? = null
+                var lastRouteLabel = "no usable route"
+                var payloadMayHaveBeenSent = false
                 var delivered = false
 
                 for ((networkIndex, route) in routes.withIndex()) {
                     val (routeLabel, network) = route
+                    lastRouteLabel = routeLabel
                     var connection: HttpURLConnection? = null
                     var requestBodyStarted = false
                     try {
@@ -1117,6 +1146,7 @@ class DnsttVpnService : VpnService() {
                         // could count transferred bytes twice.
                         connection.connect()
                         requestBodyStarted = true
+                        payloadMayHaveBeenSent = true
                         connection.outputStream.use {
                             it.write(payload.toString().toByteArray(Charsets.UTF_8))
                         }
@@ -1148,8 +1178,16 @@ class DnsttVpnService : VpnService() {
                     }
                 }
 
+                if (!delivered && !payloadMayHaveBeenSent && event == "heartbeat" &&
+                    (safeUp > 0L || safeDown > 0L)) {
+                    // Nothing was sent, so preserve the measured bytes for the
+                    // next heartbeat rather than silently losing usage totals.
+                    pendingUsageUpBytes.addAndGet(safeUp)
+                    pendingUsageDownBytes.addAndGet(safeDown)
+                    emitLog("INFO", "Usage heartbeat could not reach the server; traffic totals were retained for retry")
+                }
                 if (!delivered && lastConnectionError != null) {
-                    emitLog("WARN", "Usage report $event could not connect: ${lastConnectionError.message}")
+                    emitLog("WARN", "Usage report $event could not connect via $lastRouteLabel: ${lastConnectionError.message}")
                 }
             }
         } catch (error: Exception) {
