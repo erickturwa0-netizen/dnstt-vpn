@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/settings_provider.dart';
+import '../services/vpn_service.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -108,6 +109,64 @@ class SettingsScreen extends StatelessWidget {
                   const SizedBox(height: 8),
                   Text(
                     'The proxy endpoint is a configuration target. It will only accept connections after a SOCKS5 engine is running.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Text('Background performance',
+              style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.battery_saver_outlined),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Keep VPN active in the background',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Android or the phone manufacturer may limit background activity. '
+                    'You do not need to keep Floating Window open while the VPN is running.',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: () async {
+                        final opened = await VpnService().openBatterySettings();
+                        if (!context.mounted) return;
+                        if (!opened) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Could not open battery settings. Open ETUZA App info from Android Settings.'),
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.settings),
+                      label: const Text('Open battery settings'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'On the page that opens, select Battery > Unrestricted or Allow background activity. '
+                    'On Samsung, also add ETUZA to Never sleeping apps under Background usage limits, if available. '
+                    'This can use more battery; it cannot increase the speed beyond your network and server capacity.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
