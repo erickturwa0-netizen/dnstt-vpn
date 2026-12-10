@@ -351,6 +351,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   title: server?.name ?? 'No server selected',
                   subtitle: server == null ? 'Open Servers to choose a server' : server.domain,
                   trailing: server?.country ?? '—',
+                  logoUrl: server?.logoUrl,
                   onTap: () => ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(content: Text('Tumia kichupo cha Servers kuchagua server.')),
                   ),
@@ -490,9 +491,10 @@ class _MetricCard extends StatelessWidget {
 class _InfoCard extends StatelessWidget {
   final IconData icon;
   final String eyebrow, title, subtitle, trailing;
+  final String? logoUrl;
   final VoidCallback? onTap;
   const _InfoCard({required this.icon, required this.eyebrow, required this.title,
-    required this.subtitle, required this.trailing, this.onTap});
+    required this.subtitle, required this.trailing, this.logoUrl, this.onTap});
 
   @override
   Widget build(BuildContext context) => Material(
@@ -505,9 +507,23 @@ class _InfoCard extends StatelessWidget {
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), border: Border.all(color: _line)),
         child: Row(children: [
-          Container(width: 42, height: 42, decoration: BoxDecoration(
-            color: _blue.withOpacity(.14), borderRadius: BorderRadius.circular(11),
-          ), child: Icon(icon, color: _cyan, size: 22)),
+          Container(
+            width: 42,
+            height: 42,
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: _blue.withOpacity(.14),
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: logoUrl?.isNotEmpty == true
+                ? Image.network(
+                    logoUrl!,
+                    fit: BoxFit.contain,
+                    errorBuilder: (context, error, stackTrace) =>
+                        Icon(icon, color: _cyan, size: 22),
+                  )
+                : Icon(icon, color: _cyan, size: 22),
+          ),
           const SizedBox(width: 12),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(eyebrow, style: const TextStyle(color: _muted, fontSize: 9, letterSpacing: .9)),
