@@ -172,8 +172,13 @@ class DnsttVpnService : VpnService() {
                 }
                 createNotificationChannel()
                 startForeground(NOTIFICATION_ID, createNotification("connecting"))
-                Thread { connect() }.start()
-                return START_STICKY
+                Thread { connect() }.apply {
+                    name = "EtuzaVpnConnect"
+                    isDaemon = true
+                    start()
+                }
+                emitLog("INFO", "VPN service will redeliver its start request if Android recreates it")
+                return START_REDELIVER_INTENT
             }
             ACTION_STOP -> {
                 disconnect()
@@ -1296,7 +1301,9 @@ class DnsttVpnService : VpnService() {
             wakeLock = powerManager.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,
                 "DnsttVpnService::WakeLock"
-            )
+            ).apply {
+                setReferenceCounted(false)
+            }
         }
         wakeLock?.let {
             if (!it.isHeld) {
