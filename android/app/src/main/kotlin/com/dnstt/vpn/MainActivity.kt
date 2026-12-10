@@ -179,23 +179,6 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "getNetworkOperatorName" -> {
-                        try {
-                            val connectivity = getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-                            val active = connectivity.activeNetwork
-                            val activeCaps = active?.let { connectivity.getNetworkCapabilities(it) }
-                            val isCellular = activeCaps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true
-                            val isVpn = activeCaps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
-                            if (!isCellular && !isVpn) {
-                                result.success("")
-                            } else {
-                                val telephony = getSystemService(android.content.Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
-                                result.success(telephony.networkOperatorName ?: "")
-                            }
-                        } catch (_: Exception) {
-                            result.success("")
-                        }
-                    }
                     "getUsageDeviceId" -> {
                         result.success(DnsttVpnService.getUsageDeviceId(this))
                     }
