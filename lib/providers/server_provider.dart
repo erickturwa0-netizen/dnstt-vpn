@@ -140,6 +140,7 @@ class ServerProvider extends ChangeNotifier {
           'autoTune': item['auto_tune'] as bool? ?? true,
           'isActive': true,
           'access_code_required': item['access_code_required'] as bool? ?? false,
+          'logo_url': item['logo_url'] as String?,
           'ssh_user': sshUser,
           'ssh_pass': sshPass,
           'ssh_host': sshHost,
