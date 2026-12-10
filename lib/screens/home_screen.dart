@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/vpn_provider.dart';
+import '../widgets/network_logo.dart';
 import '../providers/server_provider.dart';
 
 const _bg = Color(0xFF050D09);
@@ -515,14 +516,12 @@ class _InfoCard extends StatelessWidget {
               color: _blue.withOpacity(.14),
               borderRadius: BorderRadius.circular(11),
             ),
-            child: logoUrl?.isNotEmpty == true
-                ? Image.network(
-                    logoUrl!,
-                    fit: BoxFit.contain,
-                    errorBuilder: (context, error, stackTrace) =>
-                        Icon(icon, color: _cyan, size: 22),
-                  )
-                : Icon(icon, color: _cyan, size: 22),
+            child: NetworkLogo(
+              fallbackUrl: logoUrl,
+              fallbackLabel: trailing,
+              size: 42,
+              fallbackIcon: icon,
+            ),
           ),
           const SizedBox(width: 12),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
