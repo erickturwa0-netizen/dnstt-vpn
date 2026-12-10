@@ -20,6 +20,8 @@ class Server {
   final int sshPort;
   final bool isCustom;
   final String? id;
+  // Optional network/operator logo supplied by the ETUZA website.
+  final String? logoUrl;
 
   // Import/export policy metadata. These do not alter the DNSTT/SSH engine.
   final bool configLocked;
@@ -47,6 +49,7 @@ class Server {
     this.sshPort = 22,
     this.isCustom = false,
     this.id,
+    this.logoUrl,
     this.configLocked = false,
     this.configHwid,
     this.configExpiresAt,
@@ -97,6 +100,7 @@ class Server {
           (json['sshPort'] as num?)?.toInt() ?? 22,
       isCustom: custom || (json['isCustom'] as bool? ?? false),
       id: json['id'] as String?,
+      logoUrl: json['logo_url'] as String? ?? json['logoUrl'] as String?,
       configLocked: json['configLocked'] as bool? ?? false,
       configHwid: json['configHwid'] as String?,
       configExpiresAt: DateTime.tryParse(json['configExpiresAt'] as String? ?? ''),
@@ -125,6 +129,7 @@ class Server {
         'ssh_host': sshHost,
         'ssh_port': sshPort,
         'isCustom': isCustom,
+        if (logoUrl != null && logoUrl!.isNotEmpty) 'logo_url': logoUrl,
         'configLocked': configLocked,
         if (configHwid != null) 'configHwid': configHwid,
         if (configExpiresAt != null) 'configExpiresAt': configExpiresAt!.toIso8601String(),
@@ -149,6 +154,7 @@ class Server {
     bool? autoTune,
     bool? isCustom,
     String? id,
+    String? logoUrl,
     bool? configLocked,
     bool? accessCodeRequired,
     String? configHwid,
@@ -172,6 +178,7 @@ class Server {
       autoTune: autoTune ?? this.autoTune,
       isCustom: isCustom ?? this.isCustom,
       id: id ?? this.id,
+      logoUrl: logoUrl ?? this.logoUrl,
       type: type,
       isActive: isActive,
       accessCodeRequired: accessCodeRequired ?? this.accessCodeRequired,
