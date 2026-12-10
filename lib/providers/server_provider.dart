@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -18,6 +19,9 @@ class ServerProvider extends ChangeNotifier {
   String? _error;
   int _lastUpdatedCount = 0;
   int get lastUpdatedCount => _lastUpdatedCount;
+  Timer? _serverSyncTimer;
+  bool _syncInProgress = false;
+  Future<void> Function(String serverId)? onRemoteServerRemoved;
 
   List<Server> get servers => [
         ..._customServers,
@@ -37,6 +41,9 @@ class ServerProvider extends ChangeNotifier {
       _selected = servers.first;
     }
     await updateServers(silent: true);
+    _serverSyncTimer ??= Timer.periodic(const Duration(seconds: 90), (_) {
+      updateServers(silent: true);
+    });
   }
 
   // Website profiles contain SSH credentials. Cache them in encrypted,
@@ -97,6 +104,8 @@ class ServerProvider extends ChangeNotifier {
   }
 
   Future<bool> updateServers({bool silent = false}) async {
+    if (_syncInProgress) return false;
+    _syncInProgress = true;
     if (!silent) { _loading = true; _error = null; notifyListeners(); }
     try {
       final serverRows = await EtuzaServerApi.fetchProfiles();
@@ -148,8 +157,16 @@ class ServerProvider extends ChangeNotifier {
         }));
       }
 
+      final parsedIds = parsed.map((server) => server.id).whereType<String>().toSet();
+      final removedIds = _remoteServers
+          .where((server) => server.id != null && !parsedIds.contains(server.id))
+          .map((server) => server.id!)
+          .toSet();
       _remoteServers = parsed;
       _lastUpdatedCount = parsed.length;
+      for (final removedId in removedIds) {
+        await onRemoteServerRemoved?.call(removedId);
+      }
       // Save the latest successful website response securely on this device.
       await _saveRemoteCache();
       if (_selected == null || (_selected!.isCustom == false &&
@@ -167,12 +184,14 @@ class ServerProvider extends ChangeNotifier {
         _error = 'Server profiles were received, but none are compatible. Check that DNSTT profiles have a domain, public key, SSH host, username, password and UDP DNS resolver.';
       }
       _loading = false;
+      _syncInProgress = false;
       notifyListeners();
       return true;
     } catch (e) {
       _error = e.toString().replaceFirst('Bad state: ', '');
     }
     _loading = false;
+    _syncInProgress = false;
     notifyListeners();
     return false;
   }
@@ -324,4 +343,9 @@ class ServerProvider extends ChangeNotifier {
   }
 
 
+  @override
+  void dispose() {
+    _serverSyncTimer?.cancel();
+    super.dispose();
+  }
 }

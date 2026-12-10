@@ -24,12 +24,15 @@ void main() async {
   );
   await NotificationService.initialize();
   await NotificationService.requestPermission();
+  final vpnProvider = VpnProvider();
+  final serverProvider = ServerProvider();
+  serverProvider.onRemoteServerRemoved = vpnProvider.disconnectIfServerRemoved;
   runApp(MultiProvider(
     providers: [
-      ChangeNotifierProvider(create: (_) => ServerProvider()..loadServers()),
+      ChangeNotifierProvider<ServerProvider>.value(value: serverProvider..loadServers()),
       ChangeNotifierProvider(create: (_) => SettingsProvider()..load()),
       ChangeNotifierProvider(create: (_) => StatsProvider()..load()),
-      ChangeNotifierProvider(create: (_) => VpnProvider()),
+      ChangeNotifierProvider<VpnProvider>.value(value: vpnProvider),
     ],
     child: const DnsttVpnApp(),
   ));

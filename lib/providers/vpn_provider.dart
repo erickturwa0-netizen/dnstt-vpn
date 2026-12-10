@@ -331,6 +331,15 @@ class VpnProvider extends ChangeNotifier {
     }
   }
 
+  Future<void> disconnectIfServerRemoved(String serverId) async {
+    final active = _connectedServer;
+    if (active == null || active.isCustom || active.id != serverId) return;
+    _addLog('SERVER REMOVED: ${active.name} was deleted or disabled on the ETUZA website; disconnecting stale profile');
+    _lastError = 'This server was removed or disabled by the administrator. Choose another server.';
+    await disconnect();
+    notifyListeners();
+  }
+
   Future<void> disconnect() async {
     _addLog('DISCONNECT REQUESTED');
     _status = VpnStatus.disconnecting;
