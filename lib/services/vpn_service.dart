@@ -71,6 +71,15 @@ class VpnService {
     }
   }
 
+  Future<bool> openBatterySettings() async {
+    try {
+      return await _method.invokeMethod<bool>('openBatterySettings') ?? false;
+    } on PlatformException catch (e) {
+      debugPrint('Could not open battery settings: ${e.message}');
+      return false;
+    }
+  }
+
   Future<void> stop() async {
     try {
       await _method.invokeMethod('stop');
