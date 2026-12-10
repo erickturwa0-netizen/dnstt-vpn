@@ -1,13 +1,23 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class EtuzaServerApi {
   static const String endpoint =
       'https://etuza-tunnel-plus-web.vercel.app/api/server-profiles';
+  static const String _etagKey = 'etuza_server_profiles_etag_v1';
+  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
 
-  static Future<List<Map<String, dynamic>>> fetchProfiles() async {
+  // Returns null only when the website confirms that the secure cached profile
+  // list is still current (HTTP 304). Existing profiles are left untouched.
+  static Future<List<Map<String, dynamic>>?> fetchProfiles({
+    bool useEtag = true,
+  }) async {
     final auth = Supabase.instance.client.auth;
     var session = auth.currentSession;
 
@@ -34,21 +44,25 @@ class EtuzaServerApi {
       );
     }
 
-    var response = await _requestProfiles(session.accessToken);
+    final etag = useEtag
+        ? await _secureStorage.read(key: _etagKey)
+        : null;
+    var response = await _requestProfiles(session.accessToken, etag);
 
-    // A cached anonymous session can expire while the app remains installed.
-    // Refresh it once before reporting an authentication failure.
+    // Refresh an expired anonymous session once.
     if (response.statusCode == 401) {
       try {
         final refreshed = await auth.refreshSession();
         final refreshedSession = refreshed.session;
         if (refreshedSession != null) {
-          response = await _requestProfiles(refreshedSession.accessToken);
+          response = await _requestProfiles(refreshedSession.accessToken, etag);
         }
       } catch (_) {
-        // The response below contains the useful API error for the user.
+        // Preserve the useful API error below.
       }
     }
+
+    if (response.statusCode == 304) return null;
 
     dynamic decoded;
     try {
@@ -85,21 +99,56 @@ class EtuzaServerApi {
       );
     }
 
+    final nextEtag = response.headers['etag'];
+    if (nextEtag != null && nextEtag.isNotEmpty) {
+      await _secureStorage.write(key: _etagKey, value: nextEtag);
+    }
+
     return rows
         .whereType<Map>()
         .map((row) => Map<String, dynamic>.from(row))
         .toList();
   }
 
-  static Future<http.Response> _requestProfiles(String accessToken) {
-    return http
-        .get(
-          Uri.parse(endpoint),
-          headers: {
-            'Accept': 'application/json',
-            'Authorization': 'Bearer $accessToken',
-          },
-        )
-        .timeout(const Duration(seconds: 20));
+  static Future<http.Response> _requestProfiles(
+    String accessToken,
+    String? etag,
+  ) async {
+    Object? lastError;
+    final random = Random();
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        final headers = <String, String>{
+          'Accept': 'application/json',
+          'Authorization': 'Bearer $accessToken',
+        };
+        if (etag != null && etag.isNotEmpty) {
+          headers['If-None-Match'] = etag;
+        }
+        final response = await http
+            .get(Uri.parse(endpoint), headers: headers)
+            .timeout(const Duration(seconds: 15));
+
+        if (response.statusCode < 500 && response.statusCode != 429) {
+          return response;
+        }
+        lastError = StateError('HTTP ${response.statusCode}');
+      } on TimeoutException catch (error) {
+        lastError = error;
+      } on SocketException catch (error) {
+        lastError = error;
+      } on http.ClientException catch (error) {
+        lastError = error;
+      }
+
+      if (attempt < 2) {
+        final baseDelay = 600 * (1 << attempt);
+        final jitter = random.nextInt(350);
+        await Future<void>.delayed(
+          Duration(milliseconds: baseDelay + jitter),
+        );
+      }
+    }
+    throw StateError('ETUZA sync network unavailable after retries: $lastError');
   }
 }

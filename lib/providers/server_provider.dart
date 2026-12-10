@@ -108,7 +108,17 @@ class ServerProvider extends ChangeNotifier {
     _syncInProgress = true;
     if (!silent) { _loading = true; _error = null; notifyListeners(); }
     try {
-      final serverRows = await EtuzaServerApi.fetchProfiles();
+      final serverRows = await EtuzaServerApi.fetchProfiles(
+        useEtag: _remoteServers.isNotEmpty,
+      );
+      if (serverRows == null) {
+        // HTTP 304: the website confirms that the secure cached list is current.
+        _loading = false;
+        _error = null;
+        _syncInProgress = false;
+        notifyListeners();
+        return true;
+      }
       final parsed = <Server>[];
       for (final item in serverRows) {
         final tunnelType = (item['tunnel_type'] as String? ?? '').toLowerCase();
