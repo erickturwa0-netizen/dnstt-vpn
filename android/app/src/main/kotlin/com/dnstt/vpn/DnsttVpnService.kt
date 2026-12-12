@@ -586,12 +586,66 @@ class DnsttVpnService : VpnService() {
 
     private fun verifyTcpListener(port: Int, label: String): Boolean {
         return try {
-            java.net.Socket().use { socket -> socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 2000) }
+            java.net.Socket().use { socket ->
+                socket.soTimeout = 3000
+                socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 2000)
+                socket.getOutputStream().apply {
+                    write(byteArrayOf(0x05, 0x01, 0x00))
+                    flush()
+                }
+                val reply = readExact(socket.getInputStream(), 2)
+                if (reply[0] != 0x05.toByte() || reply[1] != 0x00.toByte()) {
+                    throw java.io.IOException("SOCKS5 no-auth handshake was rejected")
+                }
+            }
+            emitLog("INFO", "$label listener and SOCKS5 handshake verified on port $port")
             true
         } catch (e: Exception) {
-            emitLog("WARN", "$label TCP listener check failed on port $port: ${e.message}")
+            emitLog("WARN", "$label TCP/SOCKS5 check failed on port $port: ${e.message}")
             false
         }
+    }
+
+    // SSH login alone does not prove that the SSH server permits direct-tcpip
+    // forwarding to the public internet. Probe HTTPS through the local SOCKS5
+    // proxy before Android is told that the VPN is connected.
+    private fun verifyInternetThroughSocks(): String {
+        val endpoints = listOf(
+            "https://www.google.com/generate_204",
+            "https://connectivitycheck.gstatic.com/generate_204",
+            "https://www.cloudflare.com/cdn-cgi/trace"
+        )
+        var lastError = "No endpoint returned a successful response"
+        for (endpoint in endpoints) {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = openConnectionThroughVpnTunnel(URL(endpoint))
+                connection.apply {
+                    requestMethod = "GET"
+                    connectTimeout = 9000
+                    readTimeout = 9000
+                    instanceFollowRedirects = true
+                    useCaches = false
+                    setRequestProperty("Cache-Control", "no-cache")
+                    setRequestProperty("Connection", "close")
+                }
+                val status = connection.responseCode
+                if (status in 200..299) {
+                    if (status == 200) {
+                        connection.inputStream.bufferedReader().use { it.readText() }
+                    }
+                    emitLog("INFO", "Internet probe passed through SSH SOCKS5: $endpoint (HTTP $status)")
+                    return endpoint
+                }
+                lastError = "$endpoint returned HTTP $status"
+            } catch (e: Exception) {
+                lastError = "$endpoint: ${e.javaClass.simpleName}: ${e.message}"
+                emitLog("WARN", "SSH SOCKS5 internet probe failed: $lastError")
+            } finally {
+                connection?.disconnect()
+            }
+        }
+        throw java.io.IOException("SSH authenticated, but outbound TCP internet through SOCKS5 failed. $lastError")
     }
 
     private fun stopDnsttClient() {
@@ -980,6 +1034,10 @@ class DnsttVpnService : VpnService() {
                 dnsServer = activeResolver
                 emitLog("INFO", "Active TUN DNS resolver selected after connection fallback: $dnsServer:53")
             }
+
+            stage = "INTERNET"
+            emitLog("INFO", "Checking real HTTPS internet access through SSH SOCKS5 before marking VPN connected")
+            verifyInternetThroughSocks()
 
             stage = "TUN"
             val activeMtu = mtu.coerceIn(576, 1500)
