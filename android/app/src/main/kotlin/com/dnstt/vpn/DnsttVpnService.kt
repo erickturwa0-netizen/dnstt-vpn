@@ -86,7 +86,7 @@ class DnsttVpnService : VpnService() {
     private var transportType: String = "udp"
     private var tunnelType: String = "dnstt"
     private var slipstreamAuthoritativeMode: Boolean = true
-    private val slipstreamLocalPort: Int = 2223
+    private var slipstreamLocalPort: Int = 2223
     private var slipstreamBridge: SlipstreamBridge? = null
     private var sshSession: com.jcraft.jsch.Session? = null
     private var socksServer: ServerSocket? = null
@@ -916,8 +916,12 @@ class DnsttVpnService : VpnService() {
             if (useSlipstream) {
                 stage = "Slipstream"
                 if (!SlipstreamBridge.binaryAvailable(this)) throw IllegalStateException("Slipstream native client is missing from this APK.")
+                // Clean up any stale child process before starting a fresh Slipstream client.
+                try { slipstreamBridge?.stopClient() } catch (_: Exception) {}
+                slipstreamBridge = null
                 val bridge = SlipstreamBridge(this) { line -> emitLog(if (line.contains("error", true) || line.contains("fatal", true)) "WARN" else "INFO", "Slipstream: $line") }
                 if (!bridge.startClient(tunnelDomain, dnsServer, slipstreamLocalPort, slipstreamAuthoritativeMode)) throw IllegalStateException("Slipstream client failed to start: ${bridge.lastError ?: "unknown error"}")
+                slipstreamLocalPort = bridge.boundPort ?: throw IllegalStateException("Slipstream local port was not assigned")
                 slipstreamBridge = bridge
                 emitLog("INFO", "Slipstream QUIC client ready on 127.0.0.1:$slipstreamLocalPort; server target must forward to SSH $sshHost:$sshPort")
                 stage = "SSH"
