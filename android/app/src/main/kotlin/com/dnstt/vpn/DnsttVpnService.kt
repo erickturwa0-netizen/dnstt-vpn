@@ -717,6 +717,15 @@ class DnsttVpnService : VpnService() {
         var requestedTarget = "not parsed"
         try {
             client.soTimeout = 15000
+            // Slipstream + SSH uses the same proven channel lifecycle as SlipNet:
+            // keep the local relay socket low-latency and only attach JSch streams
+            // after the remote direct-tcpip channel has been accepted.
+            val isSlipstreamSsh = tunnelType.equals("slipstream", ignoreCase = true)
+            if (isSlipstreamSsh) {
+                client.tcpNoDelay = true
+                client.receiveBufferSize = 65536
+                client.sendBufferSize = 65536
+            }
             val input = client.getInputStream()
             val output = client.getOutputStream()
 
@@ -805,13 +814,21 @@ class DnsttVpnService : VpnService() {
             channel.setOrgIPAddress(client.inetAddress.hostAddress ?: "127.0.0.1")
             channel.setOrgPort(client.port)
 
-            // Attach both JSch streams BEFORE channel.connect(). This ensures the
-            // channel reader has a live receive pipe as soon as the server confirms
-            // the direct-tcpip channel.
             val activeChannel = channel ?: throw java.io.IOException("SSH direct-tcpip channel was not created")
-            val remoteInput = activeChannel.inputStream
-            val remoteOutput = activeChannel.outputStream
-            activeChannel.connect(45000)
+            val remoteInput: java.io.InputStream
+            val remoteOutput: java.io.OutputStream
+            if (isSlipstreamSsh) {
+                // Match SlipNet's working Slipstream+SSH path: first wait for
+                // SSH_MSG_CHANNEL_OPEN_CONFIRMATION, then obtain the channel streams.
+                activeChannel.connect(15000)
+                remoteInput = activeChannel.inputStream
+                remoteOutput = activeChannel.outputStream
+            } else {
+                // Preserve the existing DNSTT stream ordering and timeout exactly.
+                remoteInput = activeChannel.inputStream
+                remoteOutput = activeChannel.outputStream
+                activeChannel.connect(45000)
+            }
 
             emitLog("INFO", "SSH direct-tcpip channel opened to $requestedTarget")
             output.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
