@@ -71,15 +71,21 @@ class Server {
     ns = ns.trim();
     if (ns.toLowerCase().startsWith('udp://')) ns = ns.substring(6);
     if (!ns.contains(':')) ns = '$ns:53';
+    final tunnelType = _normalizeTunnelType(
+      json['tunnel_type'] ?? json['tunnelType'] ?? json['protocol'] ?? json['type'],
+    );
+    final authoritativeMode = json['authoritativeMode'] as bool? ??
+        json['authoritative_mode'] as bool? ??
+        (tunnelType == 'slipstream' ? false : true);
     return Server(
       name: json['name'] as String? ?? 'Unknown',
-      type: _normalizeTunnelType(json['tunnel_type'] ?? json['tunnelType'] ?? json['protocol'] ?? json['type']),
+      type: tunnelType,
       domain: json['domain'] as String? ?? json['dnsQuery'] as String? ?? '',
       pubkey: json['publicKey'] as String? ?? json['public_key'] as String? ?? json['pubkey'] as String? ?? '',
       nameserver: ns,
       transport: json['transport'] as String? ?? 'udp',
       dnsQuerySize: (json['dnsQuerySize'] as num?)?.toInt() ?? 100,
-      authoritativeMode: json['authoritativeMode'] as bool? ?? true,
+      authoritativeMode: authoritativeMode,
       autoTune: json['autoTune'] as bool? ?? true,
       country: json['countryCode'] as String? ?? json['country'] as String? ?? 'XX',
       isActive: json['isActive'] as bool? ?? true,
