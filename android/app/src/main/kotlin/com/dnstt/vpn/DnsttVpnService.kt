@@ -982,9 +982,14 @@ class DnsttVpnService : VpnService() {
                 if (!bridge.startClient(tunnelDomain, dnsServer, slipstreamLocalPort, slipstreamAuthoritativeMode)) throw IllegalStateException("Slipstream client failed to start: ${bridge.lastError ?: "unknown error"}")
                 slipstreamLocalPort = bridge.boundPort ?: throw IllegalStateException("Slipstream local port was not assigned")
                 slipstreamBridge = bridge
-                emitLog("INFO", "Slipstream QUIC client ready on 127.0.0.1:$slipstreamLocalPort; server target must forward to SSH $sshHost:$sshPort")
+                emitLog("INFO", "Slipstream SOCKS5 proxy ready on 127.0.0.1:$slipstreamLocalPort; SSH target=$sshHost:$sshPort")
                 stage = "SSH"
-                val candidateSession = JSch().getSession(sshUsername, "127.0.0.1", slipstreamLocalPort)
+                val candidateSession = JSch().getSession(sshUsername, sshHost, sshPort)
+                // Slipstream exposes a local SOCKS5 proxy. Match SlipNet by opening
+                // the SSH TCP connection THROUGH that SOCKS5 proxy to the configured
+                // website SSH host/port. Connecting JSch directly to the local
+                // Slipstream listener skips the SOCKS5 handshake and is not equivalent.
+                candidateSession.setProxy(com.jcraft.jsch.ProxySOCKS5("127.0.0.1", slipstreamLocalPort))
                 if (sshAuthMode == "keyboard-interactive") candidateSession.setUserInfo(SinglePasswordKeyboardInteractive(sshPassword)) else candidateSession.setPassword(sshPassword)
                 val config = Properties()
                 config.setProperty("StrictHostKeyChecking", "no")
