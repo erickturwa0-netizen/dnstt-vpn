@@ -91,6 +91,9 @@ class DnsttVpnService : VpnService() {
     private var sshSession: com.jcraft.jsch.Session? = null
     private var socksServer: ServerSocket? = null
     private var socksAcceptThread: Thread? = null
+    // Limit concurrent Slipstream channel-open handshakes; DNS and app traffic can burst together.
+    // DNSTT keeps its original channel path and is not governed by this limiter.
+    private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(8, true)
 
     private val shouldRun = AtomicBoolean(false)
     private val expiryHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -721,31 +724,48 @@ class DnsttVpnService : VpnService() {
         host: String,
         port: Int
     ): ChannelDirectTCPIP {
-        var lastError: Exception? = null
-        for (attempt in 1..3) {
-            var candidate: ChannelDirectTCPIP? = null
-            try {
-                if (!session.isConnected) {
-                    throw java.io.IOException("SSH session disconnected before opening $host:$port")
-                }
-                candidate = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
-                candidate.setHost(host)
-                candidate.setPort(port)
-                // Match SlipNet: do not add loopback origin-address metadata.
-                candidate.connect(15000)
-                return candidate
-            } catch (error: Exception) {
-                try { candidate?.disconnect() } catch (_: Exception) {}
-                lastError = error
-                emitLog(
-                    "WARN",
-                    "Slipstream direct-tcpip attempt $attempt/3 failed for $host:$port: ${error.message}"
-                )
-                if (!session.isConnected || attempt == 3) throw error
-                Thread.sleep(250L * attempt)
-            }
+        // Avoid flooding one SSH session with simultaneous CHANNEL_OPEN requests.
+        // SlipNet uses the same bounded-open pattern; ETUZA's DNS worker pool can
+        // otherwise create a burst of 20+ concurrent channel handshakes.
+        val acquired = try {
+            slipstreamChannelOpenSemaphore.tryAcquire(30, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw java.io.IOException("Interrupted while waiting to open SSH channel to $host:$port", interrupted)
         }
-        throw lastError ?: java.io.IOException("Could not open SSH direct-tcpip channel to $host:$port")
+        if (!acquired) {
+            throw java.io.IOException("Timed out waiting for a Slipstream SSH channel slot for $host:$port")
+        }
+
+        try {
+            var lastError: Exception? = null
+            for (attempt in 1..3) {
+                var candidate: ChannelDirectTCPIP? = null
+                try {
+                    if (!session.isConnected) {
+                        throw java.io.IOException("SSH session disconnected before opening $host:$port")
+                    }
+                    candidate = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                    candidate.setHost(host)
+                    candidate.setPort(port)
+                    // Match SlipNet: do not add loopback origin-address metadata.
+                    candidate.connect(15000)
+                    return candidate
+                } catch (error: Exception) {
+                    try { candidate?.disconnect() } catch (_: Exception) {}
+                    lastError = error
+                    emitLog(
+                        "WARN",
+                        "Slipstream direct-tcpip attempt $attempt/3 failed for $host:$port: ${error.message}"
+                    )
+                    if (!session.isConnected || attempt == 3) throw error
+                    Thread.sleep(250L * attempt)
+                }
+            }
+            throw lastError ?: java.io.IOException("Could not open SSH direct-tcpip channel to $host:$port")
+        } finally {
+            slipstreamChannelOpenSemaphore.release()
+        }
     }
 
     private fun handleSocksClient(client: Socket, session: com.jcraft.jsch.Session) {
