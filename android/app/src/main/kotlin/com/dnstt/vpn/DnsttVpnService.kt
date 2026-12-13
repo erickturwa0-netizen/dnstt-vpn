@@ -711,6 +711,43 @@ class DnsttVpnService : VpnService() {
         return data
     }
 
+    /**
+     * Open a Slipstream SSH forwarding channel using the same request fields as
+     * SlipNet. Retry transient channel-open failures while the parent SSH session
+     * is still alive. DNSTT continues to use its original channel path below.
+     */
+    private fun openSlipstreamDirectChannel(
+        session: com.jcraft.jsch.Session,
+        host: String,
+        port: Int
+    ): ChannelDirectTCPIP {
+        var lastError: Exception? = null
+        for (attempt in 1..3) {
+            var candidate: ChannelDirectTCPIP? = null
+            try {
+                if (!session.isConnected) {
+                    throw java.io.IOException("SSH session disconnected before opening $host:$port")
+                }
+                candidate = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                candidate.setHost(host)
+                candidate.setPort(port)
+                // Match SlipNet: do not add loopback origin-address metadata.
+                candidate.connect(15000)
+                return candidate
+            } catch (error: Exception) {
+                try { candidate?.disconnect() } catch (_: Exception) {}
+                lastError = error
+                emitLog(
+                    "WARN",
+                    "Slipstream direct-tcpip attempt $attempt/3 failed for $host:$port: ${error.message}"
+                )
+                if (!session.isConnected || attempt == 3) throw error
+                Thread.sleep(250L * attempt)
+            }
+        }
+        throw lastError ?: java.io.IOException("Could not open SSH direct-tcpip channel to $host:$port")
+    }
+
     private fun handleSocksClient(client: Socket, session: com.jcraft.jsch.Session) {
         var channel: ChannelDirectTCPIP? = null
         var relayStage = "SOCKS greeting"
@@ -808,19 +845,24 @@ class DnsttVpnService : VpnService() {
 
             if (!session.isConnected) throw java.io.IOException("SSH session is disconnected")
             relayStage = "opening SSH direct-tcpip channel"
-            channel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
-            channel.setHost(host)
-            channel.setPort(port)
-            channel.setOrgIPAddress(client.inetAddress.hostAddress ?: "127.0.0.1")
-            channel.setOrgPort(client.port)
+            val activeChannel = if (isSlipstreamSsh) {
+                // Match SlipNet's proven channel-open request and retry behavior.
+                openSlipstreamDirectChannel(session, host, port)
+            } else {
+                // Keep the existing DNSTT channel request unchanged.
+                (session.openChannel("direct-tcpip") as ChannelDirectTCPIP).apply {
+                    setHost(host)
+                    setPort(port)
+                    setOrgIPAddress(client.inetAddress.hostAddress ?: "127.0.0.1")
+                    setOrgPort(client.port)
+                }
+            }
+            channel = activeChannel
 
-            val activeChannel = channel ?: throw java.io.IOException("SSH direct-tcpip channel was not created")
             val remoteInput: java.io.InputStream
             val remoteOutput: java.io.OutputStream
             if (isSlipstreamSsh) {
-                // Match SlipNet's working Slipstream+SSH path: first wait for
-                // SSH_MSG_CHANNEL_OPEN_CONFIRMATION, then obtain the channel streams.
-                activeChannel.connect(15000)
+                // The Slipstream helper has already received CHANNEL_OPEN_CONFIRMATION.
                 remoteInput = activeChannel.inputStream
                 remoteOutput = activeChannel.outputStream
             } else {
