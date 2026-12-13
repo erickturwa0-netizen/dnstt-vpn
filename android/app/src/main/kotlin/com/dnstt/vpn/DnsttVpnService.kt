@@ -982,14 +982,13 @@ class DnsttVpnService : VpnService() {
                 if (!bridge.startClient(tunnelDomain, dnsServer, slipstreamLocalPort, slipstreamAuthoritativeMode)) throw IllegalStateException("Slipstream client failed to start: ${bridge.lastError ?: "unknown error"}")
                 slipstreamLocalPort = bridge.boundPort ?: throw IllegalStateException("Slipstream local port was not assigned")
                 slipstreamBridge = bridge
-                emitLog("INFO", "Slipstream SOCKS5 proxy ready on 127.0.0.1:$slipstreamLocalPort; SSH target=$sshHost:$sshPort")
+                emitLog("INFO", "Slipstream raw TCP tunnel ready on 127.0.0.1:$slipstreamLocalPort; SSH profile target=$sshHost:$sshPort")
                 stage = "SSH"
-                val candidateSession = JSch().getSession(sshUsername, sshHost, sshPort)
-                // Slipstream exposes a local SOCKS5 proxy. Match SlipNet by opening
-                // the SSH TCP connection THROUGH that SOCKS5 proxy to the configured
-                // website SSH host/port. Connecting JSch directly to the local
-                // Slipstream listener skips the SOCKS5 handshake and is not equivalent.
-                candidateSession.setProxy(com.jcraft.jsch.ProxySOCKS5("127.0.0.1", slipstreamLocalPort))
+                // Slipstream + SSH uses a raw TCP tunnel, like SlipNet's
+                // startOverProxy() path. Its local listener is NOT a SOCKS5 proxy:
+                // JSch must connect directly to the local Slipstream TCP port.
+                // Sending a SOCKS5 greeting here causes the listener to close the stream.
+                val candidateSession = JSch().getSession(sshUsername, "127.0.0.1", slipstreamLocalPort)
                 if (sshAuthMode == "keyboard-interactive") candidateSession.setUserInfo(SinglePasswordKeyboardInteractive(sshPassword)) else candidateSession.setPassword(sshPassword)
                 val config = Properties()
                 config.setProperty("StrictHostKeyChecking", "no")
@@ -999,7 +998,7 @@ class DnsttVpnService : VpnService() {
                 candidateSession.setConfig(config)
                 candidateSession.setServerAliveInterval(15000)
                 candidateSession.setServerAliveCountMax(3)
-                emitLog("INFO", "TCP PROBE: waiting for SSH banner and authentication through Slipstream (45-second timeout)")
+                emitLog("INFO", "TCP PROBE: waiting for SSH banner and authentication over raw Slipstream TCP (45-second timeout)")
                 candidateSession.connect(45000)
                 if (!candidateSession.isConnected) throw IllegalStateException("SSH authentication did not establish through Slipstream")
                 sshSession = candidateSession
