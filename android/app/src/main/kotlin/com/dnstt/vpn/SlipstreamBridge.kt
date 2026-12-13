@@ -69,8 +69,10 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
             )
             args.add(if (authoritative) "--authoritative" else "--resolver")
             args.add(if (dnsServer.contains(":")) dnsServer else "$dnsServer:53")
+            args.add("--congestion-control")
+            args.add("bbr")
             args.add("--keep-alive-interval")
-            args.add("400")
+            args.add("5000")
 
             val started = ProcessBuilder(args).redirectErrorStream(true).start()
             process = started
