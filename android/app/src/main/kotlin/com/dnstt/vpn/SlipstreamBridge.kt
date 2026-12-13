@@ -67,8 +67,27 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
                 "--tcp-listen-port", port.toString(),
                 "--domain", domain.trim().trimEnd('.')
             )
-            args.add(if (authoritative) "--authoritative" else "--resolver")
-            args.add(if (dnsServer.contains(":")) dnsServer else "$dnsServer:53")
+            val configuredResolver = if (dnsServer.contains(":")) dnsServer else "$dnsServer:53"
+            if (authoritative) {
+                // Keep the profile's authoritative DNS endpoint as the primary path.
+                args.add("--authoritative")
+                args.add(configuredResolver)
+                // Also offer recursive DNS fallbacks in case the carrier cannot reach
+                // the configured authoritative endpoint. Slipstream accepts repeatable
+                // --resolver/--authoritative flags and selects an available path.
+                listOf("1.1.1.1:53", "9.9.9.9:53").forEach { fallback ->
+                    args.add("--resolver")
+                    args.add(fallback)
+                }
+            } else {
+                // Keep the website/profile resolver first, then fall back when a mobile
+                // carrier blocks or drops UDP/53 to that resolver (seen on Halotel).
+                val resolvers = linkedSetOf(configuredResolver, "1.1.1.1:53", "9.9.9.9:53")
+                resolvers.forEach { resolver ->
+                    args.add("--resolver")
+                    args.add(resolver)
+                }
+            }
             args.add("--congestion-control")
             args.add("bbr")
             args.add("--keep-alive-interval")
