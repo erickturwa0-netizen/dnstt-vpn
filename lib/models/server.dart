@@ -9,6 +9,9 @@ class Server {
   final int dnsQuerySize;
   final bool authoritativeMode;
   final bool autoTune;
+  final int slipstreamKeepAliveInterval;
+  final String slipstreamCongestionControl;
+  final bool slipstreamGso;
   final String country;
   final bool isActive;
   // Website per-server Access Code Gate (separate from profile enabled state).
@@ -39,6 +42,9 @@ class Server {
     this.dnsQuerySize = 100,
     this.authoritativeMode = true,
     this.autoTune = true,
+    this.slipstreamKeepAliveInterval = 5000,
+    this.slipstreamCongestionControl = 'bbr',
+    this.slipstreamGso = false,
     this.country = 'XX',
     this.isActive = true,
     this.accessCodeRequired = false,
@@ -87,6 +93,9 @@ class Server {
       dnsQuerySize: (json['dnsQuerySize'] as num?)?.toInt() ?? 100,
       authoritativeMode: authoritativeMode,
       autoTune: json['autoTune'] as bool? ?? true,
+      slipstreamKeepAliveInterval: (json['slipstream_keep_alive_interval'] as num?)?.toInt() ?? (json['slipstreamKeepAliveInterval'] as num?)?.toInt() ?? 5000,
+      slipstreamCongestionControl: (json['slipstream_congestion_control'] as String? ?? json['slipstreamCongestionControl'] as String? ?? 'bbr').toLowerCase(),
+      slipstreamGso: json['slipstream_gso'] as bool? ?? json['slipstreamGso'] as bool? ?? false,
       country: json['countryCode'] as String? ?? json['country'] as String? ?? 'XX',
       isActive: json['isActive'] as bool? ?? true,
       accessCodeRequired: json['access_code_required'] as bool? ??
@@ -126,6 +135,9 @@ class Server {
         'dnsQuerySize': dnsQuerySize,
         'authoritativeMode': authoritativeMode,
         'autoTune': autoTune,
+        'slipstream_keep_alive_interval': slipstreamKeepAliveInterval,
+        'slipstream_congestion_control': slipstreamCongestionControl,
+        'slipstream_gso': slipstreamGso,
         'country': country,
         'isActive': isActive,
         'access_code_required': accessCodeRequired,
@@ -158,6 +170,9 @@ class Server {
     int? dnsQuerySize,
     bool? authoritativeMode,
     bool? autoTune,
+    int? slipstreamKeepAliveInterval,
+    String? slipstreamCongestionControl,
+    bool? slipstreamGso,
     bool? isCustom,
     String? id,
     String? logoUrl,
@@ -182,6 +197,9 @@ class Server {
       dnsQuerySize: dnsQuerySize ?? this.dnsQuerySize,
       authoritativeMode: authoritativeMode ?? this.authoritativeMode,
       autoTune: autoTune ?? this.autoTune,
+      slipstreamKeepAliveInterval: slipstreamKeepAliveInterval ?? this.slipstreamKeepAliveInterval,
+      slipstreamCongestionControl: slipstreamCongestionControl ?? this.slipstreamCongestionControl,
+      slipstreamGso: slipstreamGso ?? this.slipstreamGso,
       isCustom: isCustom ?? this.isCustom,
       id: id ?? this.id,
       logoUrl: logoUrl ?? this.logoUrl,
