@@ -2,6 +2,7 @@ use futures::{SinkExt, StreamExt};
 use log::{error, info, warn};
 use netstack_smoltcp::{AnyIpPktFrame, StackBuilder};
 use parking_lot::Mutex;
+use reqwest::Client;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::fd::{IntoRawFd, OwnedFd, RawFd};
@@ -26,6 +27,8 @@ const DNS_WORK_CHANNEL_CAPACITY: usize = 50;
 struct ProxyConfig {
     host: String,
     port: u16,
+    dns_over_https: bool,
+    doh_client: Option<Client>,
 }
 
 #[derive(Clone)]
@@ -49,6 +52,7 @@ pub fn start(
     mtu: usize,
     proxy_host: String,
     proxy_port: u16,
+    dns_over_https: bool,
 ) -> Result<(), String> {
     // The duplicated TUN descriptor is transferred to Rust and always closed here.
     if RUNNING.swap(true, Ordering::SeqCst) {
@@ -71,7 +75,23 @@ pub fn start(
         }
     }
 
-    let proxy = ProxyConfig { host: proxy_host, port: proxy_port };
+    let doh_client = if dns_over_https {
+        let proxy_url = format!("socks5h://{}:{}", proxy_host, proxy_port);
+        let socks_proxy = reqwest::Proxy::all(proxy_url)
+            .map_err(|error| format!("Could not configure DNS-over-HTTPS SOCKS5 proxy: {error}"))?;
+        Some(
+            reqwest::Client::builder()
+                .proxy(socks_proxy)
+                .connect_timeout(Duration::from_secs(8))
+                .timeout(Duration::from_secs(12))
+                .pool_max_idle_per_host(4)
+                .build()
+                .map_err(|error| format!("Could not create DNS-over-HTTPS client: {error}"))?,
+        )
+    } else {
+        None
+    };
+    let proxy = ProxyConfig { host: proxy_host, port: proxy_port, dns_over_https, doh_client };
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let (started_tx, started_rx) = std_mpsc::sync_channel::<Result<(), String>>(1);
     let task_started_tx = started_tx.clone();
@@ -140,7 +160,8 @@ async fn run_tun2socks(
     let dns_proxy = proxy.clone();
     let dns_egress = egress_tx.clone();
     let dns_workers_task = tokio::spawn(async move {
-        let semaphore = Arc::new(Semaphore::new(DNS_WORKERS));
+        let worker_count = if dns_proxy.dns_over_https { 4 } else { DNS_WORKERS };
+        let semaphore = Arc::new(Semaphore::new(worker_count));
         while let Some(dns) = dns_rx.recv().await {
             let permit = match semaphore.clone().acquire_owned().await {
                 Ok(permit) => permit,
@@ -150,7 +171,7 @@ async fn run_tun2socks(
             let output = dns_egress.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                match forward_dns_over_tcp(&proxy, &dns).await {
+                match forward_dns(&proxy, &dns).await {
                     Ok(response) => {
                         let reply = build_dns_reply(&dns, &response);
                         let _ = output.send(reply);
@@ -273,7 +294,11 @@ async fn run_tun2socks(
     });
 
     let _ = started_tx.send(Ok(()));
-    info!("Rust TUN stack ready: TCP via local SOCKS5; DNS UDP converted to DNS-over-TCP");
+    if proxy.dns_over_https {
+        info!("Rust TUN stack ready: TCP via local SOCKS5; app DNS via DNS-over-HTTPS over SSH SOCKS5/443");
+    } else {
+        info!("Rust TUN stack ready: TCP via local SOCKS5; app DNS via DNS-over-TCP over SSH SOCKS5");
+    }
 
     tokio::select! {
         _ = reader_task => info!("TUN descriptor reader finished"),
@@ -341,6 +366,45 @@ async fn relay_tcp_stream(
         }
         Err(error) => warn!("SOCKS5 CONNECT failed for {remote_addr}: {error}"),
     }
+}
+
+async fn forward_dns(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>> {
+    if proxy.dns_over_https {
+        match forward_dns_over_https(proxy, dns).await {
+            Ok(response) => return Ok(response),
+            Err(error) => warn!("DNS-over-HTTPS failed; trying DNS-over-TCP fallback: {error}"),
+        }
+    }
+    forward_dns_over_tcp(proxy, dns).await
+}
+
+async fn forward_dns_over_https(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>> {
+    let client = proxy.doh_client.as_ref().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotConnected, "DNS-over-HTTPS client is unavailable")
+    })?;
+    let response = client
+        .post("https://dns.google/dns-query")
+        .header(reqwest::header::CONTENT_TYPE, "application/dns-message")
+        .header(reqwest::header::ACCEPT, "application/dns-message")
+        .body(dns.payload.clone())
+        .send()
+        .await
+        .map_err(|error| io::Error::other(format!("DNS-over-HTTPS request failed: {error}")))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(io::Error::other(format!("DNS-over-HTTPS returned HTTP {status}")));
+    }
+    let response = response
+        .bytes()
+        .await
+        .map_err(|error| io::Error::other(format!("DNS-over-HTTPS response read failed: {error}")))?;
+    if response.is_empty() || response.len() > u16::MAX as usize {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "DNS-over-HTTPS returned an invalid response size"));
+    }
+    UPLOAD_BYTES.fetch_add(dns.payload.len() as u64, Ordering::Relaxed);
+    DOWNLOAD_BYTES.fetch_add(response.len() as u64, Ordering::Relaxed);
+    info!("DNS-over-HTTPS succeeded through SSH SOCKS5 (HTTP {status}, {} bytes)", response.len());
+    Ok(response.to_vec())
 }
 
 async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>> {
