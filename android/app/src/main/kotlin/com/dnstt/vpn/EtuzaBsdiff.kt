@@ -18,7 +18,12 @@ internal object EtuzaBsdiff {
     private const val MAX_OUTPUT_SIZE = 100L * 1024L * 1024L
     private const val BUFFER_SIZE = 64 * 1024
 
-    fun apply(oldFile: File, patchFile: File, outputFile: File) {
+    fun apply(
+        oldFile: File,
+        patchFile: File,
+        outputFile: File,
+        onProgress: ((Long, Long) -> Unit)? = null
+    ) {
         require(oldFile.isFile && oldFile.length() > 0L) { "Installed APK is not readable" }
         require(patchFile.isFile && patchFile.length() >= HEADER_SIZE) { "Delta patch is incomplete" }
 
@@ -62,7 +67,9 @@ internal object EtuzaBsdiff {
                         val oldBuffer = ByteArray(BUFFER_SIZE)
                         var oldPosition = 0L
                         var newPosition = 0L
+                        var writtenBytes = 0L
                         val oldLength = old.length()
+                        onProgress?.invoke(0L, newSize)
 
                         while (newPosition < newSize) {
                             val addLength = readOffset(control)
@@ -99,6 +106,8 @@ internal object EtuzaBsdiff {
                                 }
                                 output.write(diffBuffer, 0, count)
                                 added += count
+                                writtenBytes += count
+                                onProgress?.invoke(writtenBytes, newSize)
                             }
 
                             oldPosition += addLength
@@ -108,12 +117,15 @@ internal object EtuzaBsdiff {
                                 readFully(extra, diffBuffer, count)
                                 output.write(diffBuffer, 0, count)
                                 copied += count
+                                writtenBytes += count
+                                onProgress?.invoke(writtenBytes, newSize)
                             }
 
                             oldPosition += seekLength
                             newPosition += addLength + copyLength
                         }
                         output.fd.sync()
+                        onProgress?.invoke(newSize, newSize)
                     }
                 }
             } finally {
