@@ -1362,7 +1362,7 @@ class DnsttVpnService : VpnService() {
 
             }
 
-            if (connectedSession == null) {
+            if (connectedSession == null && !slipstreamSocksReady) {
                 throw lastAttemptError
                     ?: IllegalStateException("No DNS resolver produced a working DNSTT+SSH connection")
             }
@@ -1376,11 +1376,12 @@ class DnsttVpnService : VpnService() {
 
             stage = "INTERNET"
             if (tunnelType.equals("slipstream", ignoreCase = true)) {
-                // SlipNet treats authenticated SSH + a ready local SOCKS5 listener as
-                // sufficient to continue to TUN. Its Slipstream+SSH path does not gate
-                // startup on a separate HTTPS response-body probe, which can falsely
-                // fail on servers that close a completed response stream.
-                emitLog("INFO", "Slipstream+SSH ready: SSH authenticated and local SOCKS5 handshake passed; proceeding to TUN")
+                if (slipstreamSocksMode) {
+                    emitLog("INFO", "Slipstream+SOCKS5 ready: local bridge is listening; remote proxy connectivity will be confirmed by app requests")
+                } else {
+                    // Slipstream+SSH retains its existing startup path.
+                    emitLog("INFO", "Slipstream+SSH ready: SSH authenticated and local SOCKS5 handshake passed; proceeding to TUN")
+                }
             } else {
                 emitLog("INFO", "Checking real HTTPS internet access through SSH SOCKS5 before marking VPN connected")
                 // Preserve the established DNSTT connectivity check unchanged.
@@ -1399,8 +1400,8 @@ class DnsttVpnService : VpnService() {
             startPacketEngine()
             isRunning.set(true)
             updateNotification("connected")
-            emitLog("INFO", "Rust TUN engine started; DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
-            emitLog("INFO", "DNS UDP queries are converted to DNS-over-TCP through SSH SOCKS5; other UDP is not carried")
+            emitLog("INFO", if (slipstreamSocksMode) "Rust TUN engine started; Slipstream QUIC -> remote SOCKS5 -> local SOCKS5 127.0.0.1:$proxyPort -> TUN" else if (useSlipstream) "Rust TUN engine started; Slipstream QUIC -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN" else "Rust TUN engine started; DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
+            emitLog("INFO", "DNS UDP queries are converted to DNS-over-TCP through the local SOCKS5 bridge; other UDP is not carried")
             reportUsage("connected", 0L, 0L)
             emitState("tunnel_started")
             beginAccessPolicyMonitoring()
