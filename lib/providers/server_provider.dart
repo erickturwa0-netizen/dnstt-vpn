@@ -155,7 +155,7 @@ class ServerProvider extends ChangeNotifier {
           'nameserver': resolver,
           'transport': 'udp',
           'dnsQuerySize': 100,
-          'authoritativeMode': item['authoritative_mode'] as bool? ?? true,
+          'authoritativeMode': item['authoritative_mode'] as bool? ?? !isSlipstream,
           'autoTune': item['auto_tune'] as bool? ?? true,
           'isActive': true,
           'access_code_required': item['access_code_required'] as bool? ?? false,

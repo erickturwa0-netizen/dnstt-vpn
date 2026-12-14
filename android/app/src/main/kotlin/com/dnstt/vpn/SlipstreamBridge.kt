@@ -35,7 +35,46 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
         }
     }
 
-    fun startClient(domain: String, dnsServer: String, preferredPort: Int, authoritative: Boolean): Boolean {
+    private val knownRecursiveResolverHosts = setOf(
+        "8.8.8.8", "8.8.4.4",
+        "1.1.1.1", "1.0.0.1",
+        "9.9.9.9", "149.112.112.112",
+        "208.67.222.222", "208.67.220.220"
+    )
+
+    private fun normalizeResolverEndpoint(value: String): String? {
+        val raw = value.trim().replaceFirst(Regex("^udp://", RegexOption.IGNORE_CASE), "")
+        if (raw.isEmpty()) return null
+        if (raw.startsWith("[")) {
+            val close = raw.indexOf(']')
+            if (close <= 1) return null
+            val suffix = raw.substring(close + 1)
+            if (suffix.isEmpty()) return "$raw:53"
+            val port = suffix.removePrefix(":").toIntOrNull()
+            return if (suffix.startsWith(":") && port != null && port in 1..65535) raw else null
+        }
+        val colonCount = raw.count { it == ':' }
+        return when (colonCount) {
+            0 -> "$raw:53"
+            1 -> {
+                val port = raw.substringAfterLast(':').toIntOrNull()
+                if (port != null && port in 1..65535) raw else null
+            }
+            else -> "[$raw]:53"
+        }
+    }
+
+    private fun resolverHost(endpoint: String): String =
+        if (endpoint.startsWith("[")) endpoint.substringAfter('[').substringBefore(']').lowercase()
+        else endpoint.substringBeforeLast(':').lowercase()
+
+    fun startClient(
+        domain: String,
+        dnsServer: String,
+        preferredPort: Int,
+        authoritative: Boolean,
+        resolverCandidates: List<String> = emptyList()
+    ): Boolean {
         if (!binary.isFile) {
             lastError = "Bundled libslipstream_client.so was not found"
             return false
@@ -67,26 +106,39 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
                 "--tcp-listen-port", port.toString(),
                 "--domain", domain.trim().trimEnd('.')
             )
-            val configuredResolver = if (dnsServer.contains(":")) dnsServer else "$dnsServer:53"
-            if (authoritative) {
-                // Keep the profile's authoritative DNS endpoint as the primary path.
+            val configuredResolver = normalizeResolverEndpoint(dnsServer)
+                ?: throw IllegalArgumentException("Invalid Slipstream DNS resolver: $dnsServer")
+            // Use the profile resolver first, then the DNS servers supplied by Android's
+            // active physical network. Do not inject public DNS addresses that may be
+            // blocked by mobile carriers (for example 1.1.1.1/9.9.9.9 on Halotel).
+            val resolvers = linkedSetOf(configuredResolver)
+            resolverCandidates.forEach { candidate ->
+                normalizeResolverEndpoint(candidate)?.let { resolvers.add(it) }
+            }
+
+            // Public recursive DNS services must use --resolver. --authoritative is
+            // only for a DNS endpoint controlled by the tunnel operator/server owner.
+            val configuredHost = resolverHost(configuredResolver)
+            val useAuthoritative = authoritative && configuredHost !in knownRecursiveResolverHosts
+            if (authoritative && !useAuthoritative) {
+                onOutput(
+                    "Public recursive DNS $configuredResolver cannot be used as an authoritative path; switching to recursive resolver mode"
+                )
+            }
+            val resolverMode = if (useAuthoritative) "authoritative" else "recursive"
+            onOutput("Slipstream DNS mode: $resolverMode; resolver paths: ${resolvers.joinToString()}")
+
+            if (useAuthoritative) {
                 args.add("--authoritative")
                 args.add(configuredResolver)
-                // Also offer recursive DNS fallbacks in case the carrier cannot reach
-                // the configured authoritative endpoint. Slipstream accepts repeatable
-                // --resolver/--authoritative flags and selects an available path.
-                listOf("1.1.1.1:53", "9.9.9.9:53").forEach { fallback ->
-                    args.add("--resolver")
-                    args.add(fallback)
-                }
             } else {
-                // Keep the website/profile resolver first, then fall back when a mobile
-                // carrier blocks or drops UDP/53 to that resolver (seen on Halotel).
-                val resolvers = linkedSetOf(configuredResolver, "1.1.1.1:53", "9.9.9.9:53")
-                resolvers.forEach { resolver ->
-                    args.add("--resolver")
-                    args.add(resolver)
-                }
+                args.add("--resolver")
+                args.add(configuredResolver)
+            }
+            // Secondary addresses discovered from Android are always recursive paths.
+            resolvers.drop(1).forEach { resolver ->
+                args.add("--resolver")
+                args.add(resolver)
             }
             args.add("--congestion-control")
             args.add("bbr")

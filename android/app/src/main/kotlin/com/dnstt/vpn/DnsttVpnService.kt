@@ -1000,7 +1000,13 @@ class DnsttVpnService : VpnService() {
                 try { slipstreamBridge?.stopClient() } catch (_: Exception) {}
                 slipstreamBridge = null
                 val bridge = SlipstreamBridge(this) { line -> emitLog(if (line.contains("error", true) || line.contains("fatal", true)) "WARN" else "INFO", "Slipstream: $line") }
-                if (!bridge.startClient(tunnelDomain, dnsServer, slipstreamLocalPort, slipstreamAuthoritativeMode)) throw IllegalStateException("Slipstream client failed to start: ${bridge.lastError ?: "unknown error"}")
+                if (!bridge.startClient(
+                        tunnelDomain,
+                        dnsServer,
+                        slipstreamLocalPort,
+                        slipstreamAuthoritativeMode,
+                        resolvers
+                    )) throw IllegalStateException("Slipstream client failed to start: ${bridge.lastError ?: "unknown error"}")
                 slipstreamLocalPort = bridge.boundPort ?: throw IllegalStateException("Slipstream local port was not assigned")
                 slipstreamBridge = bridge
                 emitLog("INFO", "Slipstream raw TCP tunnel ready on 127.0.0.1:$slipstreamLocalPort; SSH profile target=$sshHost:$sshPort")
