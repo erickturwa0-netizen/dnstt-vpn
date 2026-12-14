@@ -36,6 +36,7 @@ pub extern "system" fn Java_com_dnstt_vpn_RustTunEngine_nativeStart(
     mtu: jint,
     proxy_host: JString,
     proxy_port: jint,
+    dns_over_https: jint,
 ) -> jint {
     android_logger::init_once(
         android_logger::Config::default().with_tag("ETUZA-RUST-TUN"),
@@ -54,8 +55,11 @@ pub extern "system" fn Java_com_dnstt_vpn_RustTunEngine_nativeStart(
         if !(576..=1500).contains(&mtu) {
             return Err("Invalid TUN MTU".to_string());
         }
+        if dns_over_https != 0 && dns_over_https != 1 {
+            return Err("Invalid DNS forwarding mode".to_string());
+        }
         let rt = runtime()?;
-        tun2socks::start(rt, owned_fd, mtu as usize, host, proxy_port as u16)
+        tun2socks::start(rt, owned_fd, mtu as usize, host, proxy_port as u16, dns_over_https == 1)
     }));
 
     match result {
