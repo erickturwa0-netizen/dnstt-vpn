@@ -487,6 +487,15 @@ class DnsttVpnService : VpnService() {
         return key.lowercase()
     }
 
+    // Keep Slipstream resolver order deterministic on Halotel:
+    // Google DNS is the bootstrap/primary resolver; the carrier DNS is the
+    // only secondary QUIC path. Do not mix in .58 or public 1.1.1.1 here.
+    private fun getSlipstreamResolverCandidates(): List<String> {
+        val candidates = listOf("8.8.8.8", "169.255.187.57")
+        emitLog("INFO", "Slipstream DNS priority: 8.8.8.8:53 primary; 169.255.187.57:53 secondary fallback")
+        return candidates
+    }
+
     private fun getDnsttResolverCandidates(): List<String> {
         val resolvers = linkedSetOf<String>()
 
@@ -967,6 +976,9 @@ class DnsttVpnService : VpnService() {
             downloadBytes.set(0)
             emitLog("INFO", "Server: $serverName")
             val useSlipstream = tunnelType.contains("slipstream")
+            // Slipstream on Halotel must bootstrap through Google DNS first.
+            // Keep the carrier resolver as its only alternate QUIC path.
+            if (useSlipstream) dnsServer = "8.8.8.8"
             val protocolLabel = if (useSlipstream) "Slipstream" else "DNSTT"
             emitLog("INFO", "$protocolLabel domain: $tunnelDomain")
             emitLog("INFO", "DNS resolver: $dnsServer:53")
@@ -988,7 +1000,7 @@ class DnsttVpnService : VpnService() {
             // data path for the following SSH stream. Retry the complete DNSTT+SSH
             // sequence with the next permitted resolver only for transport timeouts/
             // resets; authentication failures should be surfaced immediately.
-            val resolvers = getDnsttResolverCandidates()
+            val resolvers = if (useSlipstream) getSlipstreamResolverCandidates() else getDnsttResolverCandidates()
             var connectedSession: com.jcraft.jsch.Session? = null
             var connectedResolver: String? = null
             var lastAttemptError: Exception? = null
@@ -1005,7 +1017,7 @@ class DnsttVpnService : VpnService() {
                         dnsServer,
                         slipstreamLocalPort,
                         slipstreamAuthoritativeMode,
-                        resolvers
+                        resolvers.drop(1)
                     )) throw IllegalStateException("Slipstream client failed to start: ${bridge.lastError ?: "unknown error"}")
                 slipstreamLocalPort = bridge.boundPort ?: throw IllegalStateException("Slipstream local port was not assigned")
                 slipstreamBridge = bridge
