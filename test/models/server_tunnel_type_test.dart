@@ -23,6 +23,27 @@ void main() {
       expect(server.slipstreamKeepAliveInterval, 5000);
       expect(server.slipstreamCongestionControl, 'bbr');
       expect(server.slipstreamGso, false);
+      expect(server.slipstreamConnectionMethod, 'ssh');
+    });
+
+    test('maps Slipstream SOCKS profile options and optional credentials', () {
+      final server = Server.fromJson({
+        'name': 'Slipstream SOCKS',
+        'tunnel_type': 'slipstream_ssh',
+        'domain': 'tunnel.example.com',
+        'dns_resolver': '8.8.8.8:53',
+        'slipstream_connection_method': 'socks',
+        'slipstream_socks_username': 'proxy-user',
+        'slipstream_socks_password': 'proxy-secret',
+      });
+
+      expect(server.type, 'slipstream');
+      expect(server.slipstreamConnectionMethod, 'socks');
+      expect(server.slipstreamSocksUsername, 'proxy-user');
+      expect(server.slipstreamSocksPassword, 'proxy-secret');
+      expect(server.toJson()['slipstream_connection_method'], 'socks');
+      expect(server.toJson()['slipstream_socks_username'], 'proxy-user');
+      expect(server.toJson()['slipstream_socks_password'], 'proxy-secret');
     });
 
     test('maps DNSTT website enum to the native DNSTT type', () {
@@ -55,6 +76,7 @@ void main() {
       expect(server.toJson()['slipstream_keep_alive_interval'], 5000);
       expect(server.toJson()['slipstream_congestion_control'], 'bbr');
       expect(server.toJson()['slipstream_gso'], false);
+      expect(server.toJson()['slipstream_connection_method'], 'ssh');
     });
   });
 }
