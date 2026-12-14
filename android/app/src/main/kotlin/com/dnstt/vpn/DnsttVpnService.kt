@@ -682,7 +682,7 @@ class DnsttVpnService : VpnService() {
                     else -> throw java.io.IOException("SOCKS5 returned an unknown bound-address type")
                 }
 
-                val tls = javax.net.ssl.SSLSocketFactory.getDefault()
+                val tls = javax.net.ssl.SSLContext.getDefault().socketFactory
                     .createSocket(proxySocket, host, port, true) as javax.net.ssl.SSLSocket
                 tlsSocket = tls
                 tls.soTimeout = 9000
@@ -705,7 +705,7 @@ class DnsttVpnService : VpnService() {
                     java.io.InputStreamReader(tls.inputStream, Charsets.US_ASCII)
                 ).use { it.readLine() }
                 val statusMatch = Regex("^HTTP/1\\.[01]\\s+(\\d{3})").find(statusLine.orEmpty())
-                    ?: throw java.io.IOException("HTTPS endpoint returned an invalid status line: \${statusLine ?: "EOF"}")
+                    ?: throw java.io.IOException("HTTPS endpoint returned an invalid status line: ${statusLine ?: "EOF"}")
                 val status = statusMatch.groupValues[1].toInt()
                 if (status in 200..599) {
                     emitLog("INFO", "Slipstream HTTPS reachability passed through SSH SOCKS5: https://$host$path (HTTP $status)")
@@ -713,7 +713,7 @@ class DnsttVpnService : VpnService() {
                 }
                 lastError = "https://$host$path returned HTTP $status"
             } catch (error: Exception) {
-                lastError = "https://$host$path: \${error.javaClass.simpleName}: \${error.message}"
+                lastError = "https://$host$path: ${error.javaClass.simpleName}: ${error.message}"
                 emitLog("WARN", "Slipstream SSH SOCKS5 internet probe failed: $lastError")
             } finally {
                 try { tlsSocket?.close() } catch (_: Exception) {}
