@@ -34,6 +34,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   late final _keepAlive = TextEditingController(
     text: (widget.edit?.slipstreamKeepAliveInterval ?? 5000).toString(),
   );
+  late final _socksUser = TextEditingController(text: widget.edit?.slipstreamSocksUsername ?? '');
+  late final _socksPass = TextEditingController(text: widget.edit?.slipstreamSocksPassword ?? '');
 
   bool _obscure = true;
   bool _slipstreamAuthoritativeMode = false;
@@ -41,6 +43,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   bool _scanningResolvers = false;
   String _congestionControl = 'bbr';
   String _tunnelType = 'dnstt';
+  String _slipstreamConnectionMethod = 'ssh';
   String _sshAuthMode = 'password';
   String? _dnsError;
 
@@ -57,6 +60,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     _slipstreamAuthoritativeMode = widget.edit?.authoritativeMode ?? false;
     _congestionControl = widget.edit?.slipstreamCongestionControl ?? 'bbr';
     _slipstreamGso = widget.edit?.slipstreamGso ?? false;
+    _slipstreamConnectionMethod = widget.edit?.slipstreamConnectionMethod ?? 'ssh';
   }
 
   @override
@@ -70,6 +74,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     _sshPort.dispose();
     _dns.dispose();
     _keepAlive.dispose();
+    _socksUser.dispose();
+    _socksPass.dispose();
     super.dispose();
   }
 
@@ -80,10 +86,14 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       _name.text.trim().isNotEmpty &&
       _domain.text.trim().isNotEmpty &&
       (_tunnelType == 'slipstream' || _pubkey.text.trim().isNotEmpty) &&
-      _user.text.trim().isNotEmpty &&
-      _pass.text.trim().isNotEmpty &&
-      (int.tryParse(_sshPort.text) ?? 0) > 0 &&
-      (int.tryParse(_sshPort.text) ?? 65536) <= 65535 &&
+      (_tunnelType != 'slipstream' || _slipstreamConnectionMethod == 'socks' ||
+          (_user.text.trim().isNotEmpty && _pass.text.trim().isNotEmpty)) &&
+      (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ||
+          ((int.tryParse(_sshPort.text) ?? 0) > 0 && (int.tryParse(_sshPort.text) ?? 65536) <= 65535)) &&
+      (_tunnelType != 'dnstt' || _pubkey.text.trim().isNotEmpty) &&
+      (_tunnelType != 'slipstream' || _slipstreamConnectionMethod != 'socks' ||
+          ((_socksUser.text.trim().isEmpty && _socksPass.text.isEmpty) ||
+           (_socksUser.text.trim().isNotEmpty && _socksPass.text.isNotEmpty && _socksUser.text.length <= 255 && _socksPass.text.length <= 255))) &&
       DnsValidator.isValid(_dns.text) &&
       (_tunnelType != 'slipstream' || ((int.tryParse(_keepAlive.text) ?? 0) >= 1 && (int.tryParse(_keepAlive.text) ?? 65536) <= 65535));
 
@@ -259,11 +269,14 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       slipstreamKeepAliveInterval: _tunnelType == 'slipstream' ? int.parse(_keepAlive.text) : 5000,
       slipstreamCongestionControl: _tunnelType == 'slipstream' ? _congestionControl : 'bbr',
       slipstreamGso: _tunnelType == 'slipstream' && _slipstreamGso,
-      sshUser: _user.text.trim(),
-      sshPass: _pass.text,
+      sshUser: _tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ? '' : _user.text.trim(),
+      sshPass: _tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ? '' : _pass.text,
       sshAuthMode: _sshAuthMode,
       sshHost: sshHost,
-      sshPort: int.parse(_sshPort.text),
+      sshPort: int.tryParse(_sshPort.text) ?? 22,
+      slipstreamConnectionMethod: _tunnelType == 'slipstream' ? _slipstreamConnectionMethod : 'ssh',
+      slipstreamSocksUsername: _tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' && _socksUser.text.trim().isNotEmpty ? _socksUser.text.trim() : null,
+      slipstreamSocksPassword: _tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' && _socksPass.text.isNotEmpty ? _socksPass.text : null,
       isCustom: true,
       id: widget.edit?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
       configLocked: widget.edit?.configLocked ?? false,
@@ -460,105 +473,146 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               onChanged: _readOnly ? null : (value) => setState(() => _slipstreamGso = value),
             ),
             _sectionTitle('Connection Method'),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(color: _panel, borderRadius: BorderRadius.circular(8), border: Border.all(color: const Color(0xFF777B88))),
-              child: Row(children: [
-                Expanded(child: Center(child: Chip(label: const Text('SOCKS (not available)', style: TextStyle(color: _muted)), backgroundColor: _background))),
-                const SizedBox(width: 8),
-                Expanded(child: Center(child: Chip(label: const Text('SSH', style: TextStyle(color: Color(0xFF101522), fontWeight: FontWeight.w700)), backgroundColor: _accent))),
-              ]),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                ChoiceChip(
+                  label: const Text('SOCKS'),
+                  selected: _slipstreamConnectionMethod == 'socks',
+                  onSelected: _readOnly ? null : (_) => setState(() => _slipstreamConnectionMethod = 'socks'),
+                  showCheckmark: false,
+                  selectedColor: _accent,
+                  backgroundColor: _panel,
+                  labelStyle: TextStyle(color: _slipstreamConnectionMethod == 'socks' ? const Color(0xFF111827) : Colors.white, fontWeight: FontWeight.w600),
+                ),
+                ChoiceChip(
+                  label: const Text('SSH'),
+                  selected: _slipstreamConnectionMethod == 'ssh',
+                  onSelected: _readOnly ? null : (_) => setState(() => _slipstreamConnectionMethod = 'ssh'),
+                  showCheckmark: false,
+                  selectedColor: _accent,
+                  backgroundColor: _panel,
+                  labelStyle: TextStyle(color: _slipstreamConnectionMethod == 'ssh' ? const Color(0xFF111827) : Colors.white, fontWeight: FontWeight.w600),
+                ),
+              ],
             ),
-            const Padding(
-              padding: EdgeInsets.only(top: 6),
-              child: Text('Slipstream + SSH connects directly to the local QUIC tunnel endpoint. SOCKS mode is not enabled in ETUZA.', style: TextStyle(color: _muted, fontSize: 12)),
+            if (_slipstreamConnectionMethod == 'socks') ...[
+              const SizedBox(height: 14),
+              _sectionTitle('SOCKS5 Credentials (Optional)'),
+              _field(_socksUser, 'Username', helper: 'Remote SOCKS5 username; leave blank if authentication is disabled.', suggestions: false),
+              const SizedBox(height: 18),
+              _field(
+                _socksPass,
+                'Password',
+                obscure: _obscure,
+                suggestions: false,
+                keyboardType: TextInputType.visiblePassword,
+                action: TextInputAction.done,
+                suffixIcon: TextButton(
+                  onPressed: () => setState(() => _obscure = !_obscure),
+                  child: Text(_obscure ? 'Show' : 'Hide', style: const TextStyle(color: _accent)),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('The Slipstream server must route its tunnel target to a SOCKS5 proxy. ETUZA sends these optional credentials inside the QUIC tunnel.', style: TextStyle(color: _muted, fontSize: 12)),
+              ),
+            ] else ...[
+              _sectionTitle('SSH Credentials'),
+              _field(
+                _sshPort,
+                'SSH Port',
+                keyboardType: TextInputType.number,
+                suggestions: false,
+                formatters: [FilteringTextInputFormatter.digitsOnly],
+              ),
+              const SizedBox(height: 18),
+              _field(_user, 'SSH Username', suggestions: false),
+              const SizedBox(height: 18),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  ChoiceChip(
+                    label: const Text('Password'),
+                    selected: _sshAuthMode == 'password',
+                    onSelected: _readOnly ? null : (_) => setState(() => _sshAuthMode = 'password'),
+                    showCheckmark: false,
+                    selectedColor: _accent,
+                    labelStyle: TextStyle(color: _sshAuthMode == 'password' ? const Color(0xFF111827) : Colors.white, fontWeight: FontWeight.w600),
+                  ),
+                  ChoiceChip(
+                    label: const Text('Keyboard Interactive'),
+                    selected: _sshAuthMode == 'keyboard-interactive',
+                    onSelected: _readOnly ? null : (_) => setState(() => _sshAuthMode = 'keyboard-interactive'),
+                    showCheckmark: false,
+                    selectedColor: _accent,
+                    backgroundColor: _panel,
+                    labelStyle: TextStyle(color: _sshAuthMode == 'keyboard-interactive' ? const Color(0xFF111827) : Colors.white, fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ),
+              if (_sshAuthMode == 'keyboard-interactive')
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text('Uses the saved password for a single SSH keyboard-interactive prompt. One-time-code or multi-prompt challenges are not supported yet.', style: TextStyle(color: _muted, fontSize: 12)),
+                ),
+              const SizedBox(height: 18),
+              _field(
+                _pass,
+                _sshAuthMode == 'keyboard-interactive' ? 'Keyboard Interactive Response' : 'SSH Password',
+                obscure: _obscure,
+                suggestions: false,
+                keyboardType: TextInputType.visiblePassword,
+                action: TextInputAction.done,
+                suffixIcon: TextButton(
+                  onPressed: () => setState(() => _obscure = !_obscure),
+                  child: Text(_obscure ? 'Show' : 'Hide', style: const TextStyle(color: _accent)),
+                ),
+              ),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                collapsedIconColor: _muted,
+                iconColor: _accent,
+                title: const Text('SSH Host (optional)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                subtitle: const Text('Defaults to the tunnel domain when left blank.', style: TextStyle(color: _muted, fontSize: 12)),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: _field(_sshHost, 'SSH Host', suggestions: false, action: TextInputAction.done),
+                  ),
+                ],
+              ),
+            ],
+          ],
+          if (_tunnelType == 'dnstt') ...[
+            _sectionTitle('SSH Credentials'),
+            _field(_sshPort, 'SSH Port', keyboardType: TextInputType.number, suggestions: false, formatters: [FilteringTextInputFormatter.digitsOnly]),
+            const SizedBox(height: 18),
+            _field(_user, 'SSH Username', suggestions: false),
+            const SizedBox(height: 18),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                ChoiceChip(label: const Text('Password'), selected: _sshAuthMode == 'password', onSelected: _readOnly ? null : (_) => setState(() => _sshAuthMode = 'password'), showCheckmark: false, selectedColor: _accent, labelStyle: TextStyle(color: _sshAuthMode == 'password' ? const Color(0xFF111827) : Colors.white, fontWeight: FontWeight.w600)),
+                ChoiceChip(label: const Text('Keyboard Interactive'), selected: _sshAuthMode == 'keyboard-interactive', onSelected: _readOnly ? null : (_) => setState(() => _sshAuthMode = 'keyboard-interactive'), showCheckmark: false, selectedColor: _accent, backgroundColor: _panel, labelStyle: TextStyle(color: _sshAuthMode == 'keyboard-interactive' ? const Color(0xFF111827) : Colors.white, fontWeight: FontWeight.w600)),
+              ],
+            ),
+            if (_sshAuthMode == 'keyboard-interactive')
+              const Padding(padding: EdgeInsets.only(top: 8), child: Text('Uses the saved password for a single SSH keyboard-interactive prompt. One-time-code or multi-prompt challenges are not supported yet.', style: TextStyle(color: _muted, fontSize: 12))),
+            const SizedBox(height: 18),
+            _field(_pass, _sshAuthMode == 'keyboard-interactive' ? 'Keyboard Interactive Response' : 'SSH Password', obscure: _obscure, suggestions: false, keyboardType: TextInputType.visiblePassword, action: TextInputAction.done, suffixIcon: TextButton(onPressed: () => setState(() => _obscure = !_obscure), child: Text(_obscure ? 'Show' : 'Hide', style: const TextStyle(color: _accent)))),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              collapsedIconColor: _muted,
+              iconColor: _accent,
+              title: const Text('SSH Host (optional)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+              subtitle: const Text('Defaults to the tunnel domain when left blank.', style: TextStyle(color: _muted, fontSize: 12)),
+              children: [Padding(padding: const EdgeInsets.only(bottom: 12), child: _field(_sshHost, 'SSH Host', suggestions: false, action: TextInputAction.done))],
             ),
           ],
-          _sectionTitle('SSH Credentials'),
-          _field(
-            _sshPort,
-            'SSH Port',
-            keyboardType: TextInputType.number,
-            suggestions: false,
-            formatters: [FilteringTextInputFormatter.digitsOnly],
-          ),
-          const SizedBox(height: 18),
-          _field(_user, 'SSH Username', suggestions: false),
-          const SizedBox(height: 18),
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            children: [
-              ChoiceChip(
-                label: const Text('Password'),
-                selected: _sshAuthMode == 'password',
-                onSelected: _readOnly ? null : (_) => setState(() => _sshAuthMode = 'password'),
-                showCheckmark: false,
-                selectedColor: _accent,
-                labelStyle: TextStyle(
-                  color: _sshAuthMode == 'password' ? const Color(0xFF111827) : Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              ChoiceChip(
-                label: const Text('Keyboard Interactive'),
-                selected: _sshAuthMode == 'keyboard-interactive',
-                onSelected: _readOnly ? null : (_) => setState(() => _sshAuthMode = 'keyboard-interactive'),
-                showCheckmark: false,
-                selectedColor: _accent,
-                backgroundColor: _panel,
-                labelStyle: TextStyle(
-                  color: _sshAuthMode == 'keyboard-interactive' ? const Color(0xFF111827) : Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-          if (_sshAuthMode == 'keyboard-interactive')
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Text(
-                'Uses the saved password for a single SSH keyboard-interactive prompt. One-time-code or multi-prompt challenges are not supported yet.',
-                style: TextStyle(color: _muted, fontSize: 12),
-              ),
-            ),
-          const SizedBox(height: 18),
-          _field(
-            _pass,
-            _sshAuthMode == 'keyboard-interactive' ? 'Keyboard Interactive Response' : 'SSH Password',
-            obscure: _obscure,
-            suggestions: false,
-            keyboardType: TextInputType.visiblePassword,
-            action: TextInputAction.done,
-            suffixIcon: TextButton(
-              onPressed: () => setState(() => _obscure = !_obscure),
-              child: Text(_obscure ? 'Show' : 'Hide', style: const TextStyle(color: _accent)),
-            ),
-          ),
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            collapsedIconColor: _muted,
-            iconColor: _accent,
-            title: const Text(
-              'SSH Host (optional)',
-              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-            ),
-            subtitle: const Text(
-              'Defaults to the tunnel domain when left blank.',
-              style: TextStyle(color: _muted, fontSize: 12),
-            ),
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: _field(
-                  _sshHost,
-                  'SSH Host',
-                  suggestions: false,
-                  action: TextInputAction.done,
-                ),
-              ),
-            ],
-          ),
           const SizedBox(height: 14),
           const SizedBox(height: 18),
           SizedBox(
