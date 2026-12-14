@@ -5,6 +5,7 @@ import '../services/notification_service.dart';
 import '../services/vpn_service.dart';
 import '../services/device_identity.dart';
 import '../services/access_code_service.dart';
+import '../services/app_update_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 enum VpnStatus { disconnected, connecting, degraded, connected, disconnecting }
@@ -222,6 +223,16 @@ class VpnProvider extends ChangeNotifier {
 
   Future<void> connect(Server server) async {
     if (_status == VpnStatus.connecting || _status == VpnStatus.connected) return;
+
+    final updates = AppUpdateService.instance;
+    if (updates != null && !await updates.ensureLatestBeforeVpn()) {
+      _lastError = 'A mandatory ETUZA update must be installed before using VPN.';
+      _stage = 'Mandatory update required';
+      _addLog('CONNECT BLOCKED: mandatory app update is required');
+      notifyListeners();
+      return;
+    }
+
     if (_accessCodeRequired && !await _refreshAccessGateState()) return;
 
     final expiry = server.configExpiresAt;
