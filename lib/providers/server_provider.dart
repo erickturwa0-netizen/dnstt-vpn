@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../models/server.dart';
 import '../utils/dns_validator.dart';
@@ -11,6 +10,7 @@ import '../services/etuza_server_api.dart';
 
 class ServerProvider extends ChangeNotifier {
   static const String _remoteServerCacheKey = 'etuza_remote_servers_secure_v1';
+  static const String _customServerCacheKey = 'etuza_custom_servers_secure_v1';
   final FlutterSecureStorage _secureStorage = FlutterSecureStorage();
   List<Server> _remoteServers = [];
   List<Server> _customServers = [];
@@ -87,20 +87,49 @@ class ServerProvider extends ChangeNotifier {
     }
   }
 
+  // Custom profiles can contain SSH/SOCKS5 passwords. Keep them in the same
+  // Android Keystore-backed storage as website profiles, never in plain preferences.
+  // The legacy SharedPreferences copy is migrated once and removed only after the
+  // secure write succeeds, preserving existing local profiles during upgrades.
   Future<void> _loadCustom() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('custom_servers_json');
-    if (raw == null) return;
     try {
-      _customServers = (jsonDecode(raw) as List)
-          .map((e) => Server.fromJson(e as Map<String, dynamic>, custom: true))
+      final secureRaw = await _secureStorage.read(key: _customServerCacheKey);
+      final prefs = await SharedPreferences.getInstance();
+      final legacyRaw = prefs.getString('custom_servers_json');
+      final raw = (secureRaw != null && secureRaw.isNotEmpty) ? secureRaw : legacyRaw;
+      if (raw == null || raw.isEmpty) return;
+
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        debugPrint('ETUZA: custom server cache has an invalid format');
+        return;
+      }
+      final loaded = decoded
+          .whereType<Map>()
+          .map((item) => Server.fromJson(Map<String, dynamic>.from(item), custom: true))
           .toList();
-    } catch (_) {}
+
+      _customServers = loaded;
+      if (secureRaw == null || secureRaw.isEmpty) {
+        await _secureStorage.write(
+          key: _customServerCacheKey,
+          value: jsonEncode(loaded.map((server) => server.toJson()).toList()),
+        );
+      }
+      // Only remove the old plaintext cache after a secure copy is confirmed.
+      if (legacyRaw != null) {
+        await prefs.remove('custom_servers_json');
+      }
+    } catch (error) {
+      debugPrint('ETUZA: custom profiles could not be loaded or migrated to secure storage: $error');
+    }
   }
 
   Future<void> _saveCustom() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('custom_servers_json', jsonEncode(_customServers.map((s) => s.toJson()).toList()));
+    await _secureStorage.write(
+      key: _customServerCacheKey,
+      value: jsonEncode(_customServers.map((server) => server.toJson()).toList()),
+    );
   }
 
   Future<bool> updateServers({bool silent = false}) async {
