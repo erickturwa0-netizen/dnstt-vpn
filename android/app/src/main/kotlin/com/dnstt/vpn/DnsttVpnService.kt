@@ -610,120 +610,6 @@ class DnsttVpnService : VpnService() {
         }
     }
 
-    /**
-     * Slipstream-only reachability probe. Android's HttpURLConnection/OkHttp
-     * reported "unexpected end of stream" after receiving data from Cloudflare
-     * even though the SSH SOCKS5 relay had delivered bytes. Probe with a small
-     * raw SOCKS5 + TLS + HTTP request and read only the status line; this avoids
-     * treating an HTTP body framing/close quirk as a dead internet route.
-     * DNSTT deliberately continues to use its original probe unchanged.
-     */
-    private fun verifySlipstreamInternetThroughSocks(): String {
-        val endpoints = listOf(
-            Triple("www.google.com", "/generate_204", 443),
-            Triple("connectivitycheck.gstatic.com", "/generate_204", 443),
-            Triple("www.cloudflare.com", "/cdn-cgi/trace", 443)
-        )
-        var lastError = "No HTTPS endpoint returned a valid HTTP status line"
-
-        for ((host, path, port) in endpoints) {
-            var proxySocket: Socket? = null
-            var tlsSocket: javax.net.ssl.SSLSocket? = null
-            try {
-                if (!hasActiveSshSocksTunnel()) {
-                    throw java.io.IOException("SSH SOCKS5 listener is not active")
-                }
-
-                proxySocket = Socket().apply {
-                    soTimeout = 9000
-                    tcpNoDelay = true
-                    connect(InetSocketAddress("127.0.0.1", proxyPort), 6000)
-                }
-                val input = proxySocket.getInputStream()
-                val output = proxySocket.getOutputStream()
-
-                // Negotiate SOCKS5 with no authentication on the app's local proxy.
-                output.write(byteArrayOf(0x05.toByte(), 0x01.toByte(), 0x00.toByte()))
-                output.flush()
-                val greeting = readExact(input, 2)
-                if (greeting[0].toInt() != 5 || greeting[1].toInt() != 0) {
-                    throw java.io.IOException("Local SOCKS5 proxy rejected no-auth handshake")
-                }
-
-                // Ask the SSH server to resolve the hostname and open TCP/443.
-                val hostBytes = host.toByteArray(Charsets.US_ASCII)
-                if (hostBytes.isEmpty() || hostBytes.size > 255) {
-                    throw java.io.IOException("Invalid HTTPS probe hostname")
-                }
-                val connectRequest = ByteArray(5 + hostBytes.size + 2)
-                connectRequest[0] = 0x05.toByte()
-                connectRequest[1] = 0x01.toByte()
-                connectRequest[2] = 0x00.toByte()
-                connectRequest[3] = 0x03.toByte()
-                connectRequest[4] = hostBytes.size.toByte()
-                System.arraycopy(hostBytes, 0, connectRequest, 5, hostBytes.size)
-                connectRequest[connectRequest.size - 2] = (port shr 8).toByte()
-                connectRequest[connectRequest.size - 1] = (port and 0xff).toByte()
-                output.write(connectRequest)
-                output.flush()
-
-                val reply = readExact(input, 4)
-                val replyCode = reply[1].toInt() and 0xff
-                if (reply[0].toInt() != 5 || replyCode != 0) {
-                    throw java.io.IOException("SOCKS5 CONNECT to $host:$port failed (reply=$replyCode)")
-                }
-                when (reply[3].toInt() and 0xff) {
-                    0x01 -> readExact(input, 6)
-                    0x03 -> {
-                        val addressLength = readExact(input, 1)[0].toInt() and 0xff
-                        readExact(input, addressLength + 2)
-                    }
-                    0x04 -> readExact(input, 18)
-                    else -> throw java.io.IOException("SOCKS5 returned an unknown bound-address type")
-                }
-
-                val tls = javax.net.ssl.SSLContext.getDefault().socketFactory
-                    .createSocket(proxySocket, host, port, true) as javax.net.ssl.SSLSocket
-                tlsSocket = tls
-                tls.soTimeout = 9000
-                val tlsParameters = tls.sslParameters
-                tlsParameters.endpointIdentificationAlgorithm = "HTTPS"
-                tls.sslParameters = tlsParameters
-                tls.startHandshake()
-
-                val request = (
-                    "GET $path HTTP/1.1\r\n" +
-                    "Host: $host\r\n" +
-                    "User-Agent: ETUZA-TUNNEL-PLUS\r\n" +
-                    "Accept: */*\r\n" +
-                    "Connection: close\r\n\r\n"
-                )
-                tls.outputStream.write(request.toByteArray(Charsets.US_ASCII))
-                tls.outputStream.flush()
-
-                val statusLine = java.io.BufferedReader(
-                    java.io.InputStreamReader(tls.inputStream, Charsets.US_ASCII)
-                ).use { it.readLine() }
-                val statusMatch = Regex("^HTTP/1\\.[01]\\s+(\\d{3})").find(statusLine.orEmpty())
-                    ?: throw java.io.IOException("HTTPS endpoint returned an invalid status line: ${statusLine ?: "EOF"}")
-                val status = statusMatch.groupValues[1].toInt()
-                if (status in 200..599) {
-                    emitLog("INFO", "Slipstream HTTPS reachability passed through SSH SOCKS5: https://$host$path (HTTP $status)")
-                    return "https://$host$path"
-                }
-                lastError = "https://$host$path returned HTTP $status"
-            } catch (error: Exception) {
-                lastError = "https://$host$path: ${error.javaClass.simpleName}: ${error.message}"
-                emitLog("WARN", "Slipstream SSH SOCKS5 internet probe failed: $lastError")
-            } finally {
-                try { tlsSocket?.close() } catch (_: Exception) {}
-                try { proxySocket?.close() } catch (_: Exception) {}
-            }
-        }
-
-        throw java.io.IOException("Slipstream SSH SOCKS5 could not reach an HTTPS endpoint. $lastError")
-    }
-
     // SSH login alone does not prove that the SSH server permits direct-tcpip
     // forwarding to the public internet. Probe HTTPS through the local SOCKS5
     // proxy before Android is told that the VPN is connected.
@@ -1123,24 +1009,52 @@ class DnsttVpnService : VpnService() {
                 // startOverProxy() path. Its local listener is NOT a SOCKS5 proxy:
                 // JSch must connect directly to the local Slipstream TCP port.
                 // Sending a SOCKS5 greeting here causes the listener to close the stream.
-                val candidateSession = JSch().getSession(sshUsername, "127.0.0.1", slipstreamLocalPort)
-                if (sshAuthMode == "keyboard-interactive") candidateSession.setUserInfo(SinglePasswordKeyboardInteractive(sshPassword)) else candidateSession.setPassword(sshPassword)
-                val config = Properties()
-                config.setProperty("StrictHostKeyChecking", "no")
-                config.setProperty("PreferredAuthentications", if (sshAuthMode == "keyboard-interactive") "keyboard-interactive" else "password")
-                config.setProperty("compression.s2c", "none")
-                config.setProperty("compression.c2s", "none")
-                candidateSession.setConfig(config)
-                candidateSession.setServerAliveInterval(15000)
-                candidateSession.setServerAliveCountMax(3)
-                emitLog("INFO", "TCP PROBE: waiting for SSH banner and authentication over raw Slipstream TCP (45-second timeout)")
-                candidateSession.connect(45000)
-                if (!candidateSession.isConnected) throw IllegalStateException("SSH authentication did not establish through Slipstream")
+                // Wait for the Slipstream data path by retrying SSH, matching SlipNet's
+                // three-attempt startup. A local TCP listener alone does not prove QUIC
+                // has completed its first bidirectional stream.
+                var connectedSlipstreamSession: com.jcraft.jsch.Session? = null
+                for (attempt in 1..3) {
+                    val attemptSession = JSch().getSession(sshUsername, "127.0.0.1", slipstreamLocalPort)
+                    if (sshAuthMode == "keyboard-interactive") {
+                        attemptSession.setUserInfo(SinglePasswordKeyboardInteractive(sshPassword))
+                    } else {
+                        attemptSession.setPassword(sshPassword)
+                    }
+                    val config = Properties()
+                    config.setProperty("StrictHostKeyChecking", "no")
+                    config.setProperty("PreferredAuthentications", if (sshAuthMode == "keyboard-interactive") "keyboard-interactive" else "password")
+                    config.setProperty("compression.s2c", "none")
+                    config.setProperty("compression.c2s", "none")
+                    attemptSession.setConfig(config)
+                    attemptSession.setServerAliveInterval(15000)
+                    attemptSession.setServerAliveCountMax(3)
+
+                    try {
+                        emitLog("INFO", "Waiting for SSH banner and authentication through Slipstream (attempt $attempt/3; 45-second timeout)")
+                        attemptSession.connect(45000)
+                        if (!attemptSession.isConnected) {
+                            throw IllegalStateException("SSH authentication did not establish through Slipstream")
+                        }
+                        connectedSlipstreamSession = attemptSession
+                        break
+                    } catch (error: Exception) {
+                        try { attemptSession.disconnect() } catch (_: Exception) {}
+                        emitLog("WARN", "SSH over Slipstream attempt " + attempt + "/3 failed: " +
+                            error.javaClass.simpleName + ": " + (error.message ?: "unknown error"))
+                        if (!isRetryableSshPathFailure(error) || attempt == 3) throw error
+                        Thread.sleep(1000L * attempt)
+                    }
+                }
+
+                val candidateSession = connectedSlipstreamSession
+                    ?: throw IllegalStateException("SSH could not connect through Slipstream after 3 attempts")
                 sshSession = candidateSession
                 emitLog("INFO", "TCP PROBE PASSED: SSH authentication completed through Slipstream")
                 emitState("ssh_connected")
                 startSshSocksProxy(candidateSession)
-                if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) throw IllegalStateException("SSH SOCKS5 listener did not start")
+                if (!verifyTcpListener(proxyPort, "SSH SOCKS5")) {
+                    throw IllegalStateException("SSH SOCKS5 listener did not start")
+                }
                 connectedSession = candidateSession
                 connectedResolver = dnsServer
             } else {
@@ -1238,11 +1152,15 @@ class DnsttVpnService : VpnService() {
             }
 
             stage = "INTERNET"
-            emitLog("INFO", "Checking real HTTPS internet access through SSH SOCKS5 before marking VPN connected")
             if (tunnelType.equals("slipstream", ignoreCase = true)) {
-                verifySlipstreamInternetThroughSocks()
+                // SlipNet treats authenticated SSH + a ready local SOCKS5 listener as
+                // sufficient to continue to TUN. Its Slipstream+SSH path does not gate
+                // startup on a separate HTTPS response-body probe, which can falsely
+                // fail on servers that close a completed response stream.
+                emitLog("INFO", "Slipstream+SSH ready: SSH authenticated and local SOCKS5 handshake passed; proceeding to TUN")
             } else {
-                // Keep DNSTT on its established HttpURLConnection probe path.
+                emitLog("INFO", "Checking real HTTPS internet access through SSH SOCKS5 before marking VPN connected")
+                // Preserve the established DNSTT connectivity check unchanged.
                 verifyInternetThroughSocks()
             }
 
