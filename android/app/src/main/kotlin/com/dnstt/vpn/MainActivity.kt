@@ -486,6 +486,9 @@ class MainActivity : FlutterActivity() {
             // Without this extra, Slipstream silently falls back to the service's DNSTT default.
             intent.putExtra("tunnel_type", (args["tunnel_type"] as? String)?.trim()?.lowercase() ?: "dnstt")
             intent.putExtra("authoritative_mode", args["authoritative_mode"] as? Boolean ?: true)
+            intent.putExtra("slipstream_keep_alive_interval", (args["slipstream_keep_alive_interval"] as? Int) ?: 5000)
+            intent.putExtra("slipstream_congestion_control", args["slipstream_congestion_control"] as? String ?: "bbr")
+            intent.putExtra("slipstream_gso", args["slipstream_gso"] as? Boolean ?: false)
             intent.putExtra("config_expires_at", (args["config_expires_at"] as? Number)?.toLong() ?: 0L)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
