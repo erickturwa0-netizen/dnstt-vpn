@@ -86,7 +86,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       _name.text.trim().isNotEmpty &&
       _domain.text.trim().isNotEmpty &&
       (_tunnelType == 'slipstream' || _pubkey.text.trim().isNotEmpty) &&
-      (_tunnelType != 'slipstream' || _slipstreamConnectionMethod == 'socks' ||
+      (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ||
           (_user.text.trim().isNotEmpty && _pass.text.trim().isNotEmpty)) &&
       (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ||
           ((int.tryParse(_sshPort.text) ?? 0) > 0 && (int.tryParse(_sshPort.text) ?? 65536) <= 65535)) &&
