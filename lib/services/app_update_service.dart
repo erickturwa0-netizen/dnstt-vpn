@@ -30,7 +30,7 @@ class AppUpdateService with WidgetsBindingObserver {
 
   void start() {
     WidgetsBinding.instance.addObserver(this);
-    unawaited(check(silent: true));
+    unawaited(check(silent: true).then<void>((_) {}));
   }
 
   void dispose() {
@@ -40,7 +40,7 @@ class AppUpdateService with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(check(silent: true));
+    if (state == AppLifecycleState.resumed) unawaited(check(silent: true).then<void>((_) {}));
   }
 
   Future<bool> check({bool silent = false}) {
