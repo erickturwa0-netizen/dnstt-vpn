@@ -1210,7 +1210,12 @@ class DnsttVpnService : VpnService() {
         val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
         val duplicateFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
         val activeMtu = mtu.coerceIn(576, 1500)
-        val useDohForAppDns = tunnelType.equals("slipstream", ignoreCase = true)
+        // For Slipstream, carry app DNS directly as DNS-over-TCP to the selected
+        // resolver over the existing SSH SOCKS5 path. The previous DoH-first route
+        // opened an extra TLS channel to dns.google:443 and could wait up to 12 seconds
+        // before falling back to DNS-over-TCP, adding avoidable latency on DNS tunnels.
+        // This does not change Slipstream's outer QUIC-over-DNS transport.
+        val useDohForAppDns = false
         if (!rustTunEngine.start(duplicateFd, activeMtu, proxyHost, proxyPort, useDohForAppDns)) {
             throw IllegalStateException("Rust TUN-to-SOCKS5 engine failed to start")
         }
