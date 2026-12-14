@@ -290,6 +290,9 @@ class VpnProvider extends ChangeNotifier {
         slipstreamKeepAliveInterval: server.slipstreamKeepAliveInterval,
         slipstreamCongestionControl: server.slipstreamCongestionControl,
         slipstreamGso: server.slipstreamGso,
+        slipstreamConnectionMethod: server.slipstreamConnectionMethod,
+        slipstreamSocksUsername: server.slipstreamSocksUsername,
+        slipstreamSocksPassword: server.slipstreamSocksPassword,
         sshAuthMode: server.sshAuthMode,
         expiresAt: server.configExpiresAt,
         // Website access-code gates apply only to website-managed profiles.
