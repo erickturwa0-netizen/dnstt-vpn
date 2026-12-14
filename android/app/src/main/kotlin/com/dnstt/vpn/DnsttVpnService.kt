@@ -1214,6 +1214,17 @@ class DnsttVpnService : VpnService() {
                     )) throw IllegalStateException("Slipstream client failed to start: ${bridge.lastError ?: "unknown error"}")
                 slipstreamLocalPort = bridge.boundPort ?: throw IllegalStateException("Slipstream local port was not assigned")
                 slipstreamBridge = bridge
+                if (slipstreamSocksMode) {
+                    stage = "SOCKS5"
+                    emitLog("INFO", "Slipstream SOCKS mode: opening local SOCKS5 bridge to the raw QUIC stream")
+                    startSshSocksProxy(null)
+                    if (!verifyTcpListener(proxyPort, "Slipstream SOCKS5")) {
+                        throw IllegalStateException("Slipstream SOCKS5 local bridge did not start")
+                    }
+                    slipstreamSocksReady = true
+                    connectedResolver = dnsServer
+                    emitLog("INFO", "Slipstream+SOCKS5 local bridge is ready; remote SOCKS5 handshake will be verified on first app connection")
+                } else {
                 emitLog("INFO", "Slipstream raw TCP tunnel ready on 127.0.0.1:$slipstreamLocalPort; SSH profile target=$sshHost:$sshPort")
                 stage = "SSH"
                 // Slipstream + SSH uses a raw TCP tunnel, like SlipNet's
@@ -1268,6 +1279,7 @@ class DnsttVpnService : VpnService() {
                 }
                 connectedSession = candidateSession
                 connectedResolver = dnsServer
+                }
             } else {
             for ((index, resolver) in resolvers.withIndex()) {
                 stage = "DNSTT"
