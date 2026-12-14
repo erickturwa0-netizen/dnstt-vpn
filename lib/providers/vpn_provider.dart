@@ -287,6 +287,9 @@ class VpnProvider extends ChangeNotifier {
         transport: 'udp',
         tunnelType: server.type,
         authoritativeMode: server.authoritativeMode,
+        slipstreamKeepAliveInterval: server.slipstreamKeepAliveInterval,
+        slipstreamCongestionControl: server.slipstreamCongestionControl,
+        slipstreamGso: server.slipstreamGso,
         sshAuthMode: server.sshAuthMode,
         expiresAt: server.configExpiresAt,
         // Website access-code gates apply only to website-managed profiles.
