@@ -38,6 +38,7 @@ class DnsttVpnService : VpnService() {
         const val TAG = "DnsttVpnService"
         const val NOTIFICATION_CHANNEL_ID = "dnstt_vpn_channel_v2"
         const val NOTIFICATION_ID = 1
+        const val ACCESS_CODE_GRACE_MS = 30_000L
         const val SUPABASE_USAGE_ENDPOINT = "https://vfdiuratrukfsubwldaq.supabase.co/functions/v1/usage-event"
         const val SUPABASE_USAGE_PUBLISHABLE_KEY = "sb_publishable_t_cOZ0Z0Z9QlIRQF-2YaLA_xJvLHxc8"
 
@@ -436,18 +437,18 @@ class DnsttVpnService : VpnService() {
         if (!shouldRun.get()) return
         if (!accessGracePending) {
             accessGracePending = true
-            emitLog("WARN", "Access Code Gate is ON. VPN remains connected for 90 seconds while waiting for a one-time code.")
+            emitLog("WARN", "Access Code Gate is ON. VPN remains connected for 30 seconds while waiting for a one-time code.")
             emitState("access_code_required")
             val deadline = Runnable {
                 if (!shouldRun.get() || !accessGracePending || hasValidAccessGrant) return@Runnable
-                emitLog("WARN", "Access code was not accepted within 90 seconds; disconnecting VPN")
+                emitLog("WARN", "Access code was not accepted within 30 seconds; disconnecting VPN")
                 accessGracePending = false
                 accessGraceRunnable = null
                 disconnect()
                 emitState("access_code_timeout")
             }
             accessGraceRunnable = deadline
-            accessPolicyHandler.postDelayed(deadline, 90_000L)
+            accessPolicyHandler.postDelayed(deadline, ACCESS_CODE_GRACE_MS)
         }
         // Poll during grace so a redeemed code is detected without restarting VPN.
         scheduleAccessPolicyCheck(deviceId, 5_000L)
@@ -1154,7 +1155,8 @@ class DnsttVpnService : VpnService() {
         val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
         val duplicateFd = ParcelFileDescriptor.dup(activeTun.fileDescriptor).detachFd()
         val activeMtu = mtu.coerceIn(576, 1500)
-        if (!rustTunEngine.start(duplicateFd, activeMtu, proxyHost, proxyPort)) {
+        val useDohForAppDns = tunnelType.equals("slipstream", ignoreCase = true)
+        if (!rustTunEngine.start(duplicateFd, activeMtu, proxyHost, proxyPort, useDohForAppDns)) {
             throw IllegalStateException("Rust TUN-to-SOCKS5 engine failed to start")
         }
         startTrafficStats()
@@ -1162,7 +1164,14 @@ class DnsttVpnService : VpnService() {
             "INFO",
             "QUIC fallback assist active for UDP/443; compatible apps may retry HTTPS over TCP. General UDP relay still requires a server-side UDP gateway."
         )
-        emitLog("INFO", "Rust packet engine active: TCP via SSH SOCKS5 CONNECT; DNS UDP via pooled SSH DNS-over-TCP")
+        emitLog(
+            "INFO",
+            if (useDohForAppDns) {
+                "Rust packet engine active: TCP via SSH SOCKS5 CONNECT; app DNS via DNS-over-HTTPS through SSH SOCKS5/443 (TCP DNS/53 fallback)"
+            } else {
+                "Rust packet engine active: TCP via SSH SOCKS5 CONNECT; app DNS via the original DNS-over-TCP route"
+            }
+        )
     }
 
     private fun startTrafficStats() {
