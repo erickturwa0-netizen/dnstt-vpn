@@ -12,6 +12,9 @@ class Server {
   final int slipstreamKeepAliveInterval;
   final String slipstreamCongestionControl;
   final bool slipstreamGso;
+  final String slipstreamConnectionMethod;
+  final String? slipstreamSocksUsername;
+  final String? slipstreamSocksPassword;
   final String country;
   final bool isActive;
   // Website per-server Access Code Gate (separate from profile enabled state).
@@ -45,6 +48,9 @@ class Server {
     this.slipstreamKeepAliveInterval = 5000,
     this.slipstreamCongestionControl = 'bbr',
     this.slipstreamGso = false,
+    this.slipstreamConnectionMethod = 'ssh',
+    this.slipstreamSocksUsername,
+    this.slipstreamSocksPassword,
     this.country = 'XX',
     this.isActive = true,
     this.accessCodeRequired = false,
@@ -96,6 +102,9 @@ class Server {
       slipstreamKeepAliveInterval: (json['slipstream_keep_alive_interval'] as num?)?.toInt() ?? (json['slipstreamKeepAliveInterval'] as num?)?.toInt() ?? 5000,
       slipstreamCongestionControl: (json['slipstream_congestion_control'] as String? ?? json['slipstreamCongestionControl'] as String? ?? 'bbr').toLowerCase(),
       slipstreamGso: json['slipstream_gso'] as bool? ?? json['slipstreamGso'] as bool? ?? false,
+      slipstreamConnectionMethod: (json['slipstream_connection_method'] as String? ?? json['slipstreamConnectionMethod'] as String? ?? 'ssh').toLowerCase() == 'socks' ? 'socks' : 'ssh',
+      slipstreamSocksUsername: json['slipstream_socks_username'] as String? ?? json['slipstreamSocksUsername'] as String?,
+      slipstreamSocksPassword: json['slipstream_socks_password'] as String? ?? json['slipstreamSocksPassword'] as String?,
       country: json['countryCode'] as String? ?? json['country'] as String? ?? 'XX',
       isActive: json['isActive'] as bool? ?? true,
       accessCodeRequired: json['access_code_required'] as bool? ??
@@ -138,6 +147,9 @@ class Server {
         'slipstream_keep_alive_interval': slipstreamKeepAliveInterval,
         'slipstream_congestion_control': slipstreamCongestionControl,
         'slipstream_gso': slipstreamGso,
+        'slipstream_connection_method': slipstreamConnectionMethod,
+        'slipstream_socks_username': slipstreamSocksUsername,
+        'slipstream_socks_password': slipstreamSocksPassword,
         'country': country,
         'isActive': isActive,
         'access_code_required': accessCodeRequired,
@@ -173,6 +185,9 @@ class Server {
     int? slipstreamKeepAliveInterval,
     String? slipstreamCongestionControl,
     bool? slipstreamGso,
+    String? slipstreamConnectionMethod,
+    String? slipstreamSocksUsername,
+    String? slipstreamSocksPassword,
     bool? isCustom,
     String? id,
     String? logoUrl,
@@ -200,6 +215,9 @@ class Server {
       slipstreamKeepAliveInterval: slipstreamKeepAliveInterval ?? this.slipstreamKeepAliveInterval,
       slipstreamCongestionControl: slipstreamCongestionControl ?? this.slipstreamCongestionControl,
       slipstreamGso: slipstreamGso ?? this.slipstreamGso,
+      slipstreamConnectionMethod: slipstreamConnectionMethod ?? this.slipstreamConnectionMethod,
+      slipstreamSocksUsername: slipstreamSocksUsername ?? this.slipstreamSocksUsername,
+      slipstreamSocksPassword: slipstreamSocksPassword ?? this.slipstreamSocksPassword,
       isCustom: isCustom ?? this.isCustom,
       id: id ?? this.id,
       logoUrl: logoUrl ?? this.logoUrl,
