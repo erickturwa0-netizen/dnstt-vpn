@@ -86,7 +86,10 @@ class DnsttVpnService : VpnService() {
     private var mtu: Int = 1280
     private var transportType: String = "udp"
     private var tunnelType: String = "dnstt"
-    private var slipstreamAuthoritativeMode: Boolean = true
+    private var slipstreamAuthoritativeMode: Boolean = false
+    private var slipstreamKeepAliveInterval: Int = 5000
+    private var slipstreamCongestionControl: String = "bbr"
+    private var slipstreamGso: Boolean = false
     private var slipstreamLocalPort: Int = 2223
     private var slipstreamBridge: SlipstreamBridge? = null
     private var sshSession: com.jcraft.jsch.Session? = null
@@ -171,7 +174,10 @@ class DnsttVpnService : VpnService() {
                 proxyPort = intent.getIntExtra("socks_listen_port", 10880).coerceIn(1024, 65535)
                 transportType = intent.getStringExtra("transport") ?: "udp"
                 tunnelType = (intent.getStringExtra("tunnel_type") ?: "dnstt").trim().lowercase()
-                slipstreamAuthoritativeMode = intent.getBooleanExtra("authoritative_mode", true)
+                slipstreamAuthoritativeMode = intent.getBooleanExtra("authoritative_mode", false)
+                slipstreamKeepAliveInterval = intent.getIntExtra("slipstream_keep_alive_interval", 5000).coerceIn(1, 65535)
+                slipstreamCongestionControl = (intent.getStringExtra("slipstream_congestion_control") ?: "bbr").lowercase().let { if (it == "bbr" || it == "dcubic") it else "bbr" }
+                slipstreamGso = intent.getBooleanExtra("slipstream_gso", false)
                 if (!scheduleConfigExpiry(intent.getLongExtra("config_expires_at", 0L))) {
                     return START_NOT_STICKY
                 }
@@ -1017,7 +1023,10 @@ class DnsttVpnService : VpnService() {
                         dnsServer,
                         slipstreamLocalPort,
                         slipstreamAuthoritativeMode,
-                        resolvers.drop(1)
+                        resolvers.drop(1),
+                        slipstreamKeepAliveInterval,
+                        slipstreamCongestionControl,
+                        slipstreamGso
                     )) throw IllegalStateException("Slipstream client failed to start: ${bridge.lastError ?: "unknown error"}")
                 slipstreamLocalPort = bridge.boundPort ?: throw IllegalStateException("Slipstream local port was not assigned")
                 slipstreamBridge = bridge
