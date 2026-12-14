@@ -131,6 +131,10 @@ class ServerProvider extends ChangeNotifier {
         final sshHost = (item['host'] as String? ?? '').trim();
         final sshUser = (item['ssh_username'] as String? ?? '').trim();
         final sshPass = (item['ssh_password'] as String? ?? '').trim();
+        final connectionMethod = (item['slipstream_connection_method'] as String? ?? 'ssh').trim().toLowerCase() == 'socks' && isSlipstream ? 'socks' : 'ssh';
+        final isSlipstreamSocks = isSlipstream && connectionMethod == 'socks';
+        final socksUser = (item['slipstream_socks_username'] as String? ?? '').trim();
+        final socksPass = item['slipstream_socks_password'] as String? ?? '';
         final sshPort = (item['ssh_port'] as num?)?.toInt() ?? 22;
         var resolver = (item['dns_resolver'] as String? ?? '169.255.187.58:53').trim();
         if (resolver.toLowerCase().startsWith('udp://')) resolver = resolver.substring(6);
@@ -139,10 +143,15 @@ class ServerProvider extends ChangeNotifier {
         final enabled = item['enabled'] as bool? ?? true;
 
         if (!enabled || dnsTransport != 'udp') continue;
+        final validSocksCredentials = (socksUser.isEmpty && socksPass.isEmpty) ||
+            (socksUser.isNotEmpty && socksPass.isNotEmpty &&
+             socksUser.length <= 255 && utf8.encode(socksPass).length <= 255 && utf8.encode(socksUser).length <= 255);
+        final invalidTransportCredentials = isSlipstreamSocks
+            ? !validSocksCredentials
+            : (sshUser.isEmpty || sshPass.isEmpty || sshPort < 1 || sshPort > 65535);
         if (name.isEmpty || domain.isEmpty || (!isSlipstream && pubkey.isEmpty) || sshHost.isEmpty ||
-            sshUser.isEmpty || sshPass.isEmpty || sshPort < 1 || sshPort > 65535 ||
-            !resolver.endsWith(':53')) {
-          debugPrint('ETUZA: skipped incomplete DNSTT profile "$name"');
+            invalidTransportCredentials || !resolver.endsWith(':53')) {
+          debugPrint('ETUZA: skipped incomplete or invalid server profile "$name"');
           continue;
         }
 
@@ -164,6 +173,9 @@ class ServerProvider extends ChangeNotifier {
           'ssh_pass': sshPass,
           'ssh_host': sshHost,
           'ssh_port': sshPort,
+          'slipstream_connection_method': connectionMethod,
+          'slipstream_socks_username': socksUser,
+          'slipstream_socks_password': socksPass,
         }));
       }
 
@@ -189,7 +201,7 @@ class ServerProvider extends ChangeNotifier {
         _error = 'No enabled server profiles were found on the ETUZA website. Save and enable a DNSTT + SSH profile in the admin website, then try again.';
       } else if (serverRows.any((item) =>
           (item['tunnel_type'] as String? ?? '').toLowerCase().contains('slipstream'))) {
-        _error = 'Slipstream profile was received but is incomplete or disabled. Check its domain, UDP resolver and SSH target credentials.';
+        _error = 'Slipstream profile was received but is incomplete or disabled. Check the tunnel domain, UDP resolver, and selected SSH or SOCKS5 credentials.';
       } else {
         _error = 'Server profiles were received, but none are compatible. Check that DNSTT profiles have a domain, public key, SSH host, username, password and UDP DNS resolver.';
       }
