@@ -707,7 +707,7 @@ class DnsttVpnService : VpnService() {
         }
     }
 
-    private fun startSshSocksProxy(session: com.jcraft.jsch.Session) {
+    private fun startSshSocksProxy(session: com.jcraft.jsch.Session?) {
         socksServer?.close()
         val server = ServerSocket()
         server.reuseAddress = true
@@ -792,7 +792,7 @@ class DnsttVpnService : VpnService() {
         }
     }
 
-    private fun handleSocksClient(client: Socket, session: com.jcraft.jsch.Session) {
+    private fun handleSocksClient(client: Socket, session: com.jcraft.jsch.Session?) {
         var channel: ChannelDirectTCPIP? = null
         var relayStage = "SOCKS greeting"
         var requestedTarget = "not parsed"
@@ -887,14 +887,20 @@ class DnsttVpnService : VpnService() {
             if (port == 0) throw java.io.IOException("SOCKS5 destination port is zero")
             requestedTarget = "$host:$port"
 
-            if (!session.isConnected) throw java.io.IOException("SSH session is disconnected")
+            if (tunnelType.equals("slipstream", ignoreCase = true) && slipstreamConnectionMethod == "socks") {
+                relayThroughSlipstreamSocks(client, input, output, host, port, atyp, addressBytes, portBytes)
+                return
+            }
+
+            val activeSession = session ?: throw java.io.IOException("SSH session is unavailable for the selected connection method")
+            if (!activeSession.isConnected) throw java.io.IOException("SSH session is disconnected")
             relayStage = "opening SSH direct-tcpip channel"
             val activeChannel = if (isSlipstreamSsh) {
                 // Match SlipNet's proven channel-open request and retry behavior.
-                openSlipstreamDirectChannel(session, host, port)
+                openSlipstreamDirectChannel(activeSession, host, port)
             } else {
                 // Keep the existing DNSTT channel request unchanged.
-                (session.openChannel("direct-tcpip") as ChannelDirectTCPIP).apply {
+                (activeSession.openChannel("direct-tcpip") as ChannelDirectTCPIP).apply {
                     setHost(host)
                     setPort(port)
                     setOrgIPAddress(client.inetAddress.hostAddress ?: "127.0.0.1")
@@ -971,6 +977,164 @@ class DnsttVpnService : VpnService() {
         } finally {
             try { channel?.disconnect() } catch (_: Exception) {}
             try { client.close() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Slipstream SOCKS mode: the local raw TCP listener is a QUIC stream, not a SOCKS proxy.
+     * Open one stream for each app CONNECT and negotiate the remote SOCKS5 backend inside it.
+     * This mirrors SlipNet's SlipstreamSocksBridge and keeps SSH out of this connection path.
+     */
+    private fun relayThroughSlipstreamSocks(
+        client: Socket,
+        clientInput: java.io.InputStream,
+        clientOutput: java.io.OutputStream,
+        host: String,
+        port: Int,
+        addressType: Int,
+        addressBytes: ByteArray,
+        portBytes: ByteArray
+    ) {
+        var remote: Socket? = null
+        var slotAcquired = false
+        var localConnectReplied = false
+        var uplink: Thread? = null
+        try {
+            slotAcquired = try {
+                slipstreamSocksOpenSemaphore.tryAcquire(15, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw java.io.IOException("Interrupted while waiting for a Slipstream SOCKS slot", interrupted)
+            }
+            if (!slotAcquired) throw java.net.SocketTimeoutException("Slipstream SOCKS is busy; no connection slot became available")
+
+            val upstream = Socket()
+            remote = upstream
+            upstream.tcpNoDelay = true
+            upstream.receiveBufferSize = 65536
+            upstream.sendBufferSize = 65536
+            upstream.connect(java.net.InetSocketAddress("127.0.0.1", slipstreamLocalPort), 10000)
+            upstream.soTimeout = 15000
+            val remoteInput = upstream.getInputStream()
+            val remoteOutput = upstream.getOutputStream()
+
+            val username = slipstreamSocksUsername.toByteArray(Charsets.UTF_8)
+            val password = slipstreamSocksPassword.toByteArray(Charsets.UTF_8)
+            val credentialsConfigured = username.isNotEmpty() || password.isNotEmpty()
+            if (credentialsConfigured && (username.isEmpty() || password.isEmpty() || username.size > 255 || password.size > 255)) {
+                throw java.io.IOException("SOCKS5 username and password must both be set and each fit within 255 UTF-8 bytes")
+            }
+
+            // Negotiate auth with the SOCKS5 service configured behind Slipstream.
+            remoteOutput.write(if (credentialsConfigured) byteArrayOf(0x05, 0x01, 0x02) else byteArrayOf(0x05, 0x01, 0x00))
+            remoteOutput.flush()
+            val greeting = readExact(remoteInput, 2)
+            val selectedMethod = greeting[1].toInt() and 0xff
+            if (greeting[0] != 0x05.toByte() || selectedMethod == 0xff) {
+                throw java.io.IOException("Remote SOCKS5 server rejected authentication methods")
+            }
+            when (selectedMethod) {
+                0x00 -> emitLog("INFO", "Remote SOCKS5 selected no-authentication")
+                0x02 -> {
+                    if (!credentialsConfigured) throw java.io.IOException("Remote SOCKS5 requires a username and password")
+                    val authRequest = byteArrayOf(0x01, username.size.toByte()) + username +
+                        byteArrayOf(password.size.toByte()) + password
+                    remoteOutput.write(authRequest)
+                    remoteOutput.flush()
+                    val authResponse = readExact(remoteInput, 2)
+                    if (authResponse[0] != 0x01.toByte() || authResponse[1] != 0x00.toByte()) {
+                        throw java.io.IOException("Remote SOCKS5 username/password authentication failed")
+                    }
+                    emitLog("INFO", "Remote SOCKS5 username/password authentication passed through QUIC")
+                }
+                else -> throw java.io.IOException("Remote SOCKS5 selected unsupported auth method $selectedMethod")
+            }
+
+            val connectRequest = byteArrayOf(0x05, 0x01, 0x00, addressType.toByte()) + addressBytes + portBytes
+            remoteOutput.write(connectRequest)
+            remoteOutput.flush()
+            val response = readExact(remoteInput, 4)
+            if (response[0] != 0x05.toByte()) throw java.io.IOException("Invalid SOCKS5 CONNECT response from remote proxy")
+            val replyCode = response[1].toInt() and 0xff
+            if (replyCode != 0) {
+                clientOutput.write(byteArrayOf(0x05, replyCode.toByte(), 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+                clientOutput.flush()
+                localConnectReplied = true
+                throw java.io.IOException("Remote SOCKS5 CONNECT to $host:$port was rejected (code=$replyCode)")
+            }
+
+            // Consume the SOCKS5 BND.ADDR/BND.PORT portion before relaying payload bytes.
+            when (response[3].toInt() and 0xff) {
+                0x01 -> readExact(remoteInput, 6)
+                0x03 -> {
+                    val length = readExact(remoteInput, 1)[0].toInt() and 0xff
+                    readExact(remoteInput, length + 2)
+                }
+                0x04 -> readExact(remoteInput, 18)
+                else -> throw java.io.IOException("Remote SOCKS5 returned an unknown bound address type")
+            }
+
+            clientOutput.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+            clientOutput.flush()
+            localConnectReplied = true
+            client.soTimeout = 0
+            upstream.soTimeout = 0
+            emitLog("INFO", "Slipstream SOCKS5 CONNECT established to $host:$port")
+
+            // The slot only protects the QUIC stream + SOCKS handshake; established streams
+            // are independently carried by the QUIC client.
+            slipstreamSocksOpenSemaphore.release()
+            slotAcquired = false
+
+            var uploaded = 0L
+            uplink = Thread({
+                try {
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = clientInput.read(buffer)
+                        if (count < 0) break
+                        if (count == 0) continue
+                        remoteOutput.write(buffer, 0, count)
+                        remoteOutput.flush()
+                        uploaded += count
+                    }
+                } catch (error: Exception) {
+                    if (!client.isClosed) emitLog("WARN", "Slipstream SOCKS uplink to $host:$port failed: \${error.message}")
+                } finally {
+                    try { upstream.shutdownOutput() } catch (_: Exception) {}
+                }
+            }, "EtuzaSlipSocksUp")
+            uplink.isDaemon = true
+            uplink.start()
+
+            var downloaded = 0L
+            try {
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = remoteInput.read(buffer)
+                    if (count < 0) break
+                    if (count == 0) continue
+                    clientOutput.write(buffer, 0, count)
+                    clientOutput.flush()
+                    downloaded += count
+                }
+                emitLog("INFO", "Slipstream SOCKS relay closed for $host:$port; uploaded=$uploaded downloaded=$downloaded")
+            } catch (error: Exception) {
+                if (!client.isClosed) emitLog("WARN", "Slipstream SOCKS downlink to $host:$port failed: \${error.message}")
+            }
+        } catch (error: Exception) {
+            if (!localConnectReplied && !client.isClosed) {
+                try {
+                    clientOutput.write(byteArrayOf(0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+                    clientOutput.flush()
+                    localConnectReplied = true
+                } catch (_: Exception) {}
+            }
+            if (!client.isClosed) emitLog("WARN", "Slipstream SOCKS setup for $host:$port failed: \${error.message}")
+        } finally {
+            if (slotAcquired) slipstreamSocksOpenSemaphore.release()
+            try { remote?.close() } catch (_: Exception) {}
+            try { uplink?.join(1000) } catch (_: InterruptedException) {}
         }
     }
 
