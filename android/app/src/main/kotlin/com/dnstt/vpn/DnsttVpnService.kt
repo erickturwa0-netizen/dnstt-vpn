@@ -90,6 +90,9 @@ class DnsttVpnService : VpnService() {
     private var slipstreamKeepAliveInterval: Int = 5000
     private var slipstreamCongestionControl: String = "bbr"
     private var slipstreamGso: Boolean = false
+    private var slipstreamConnectionMethod: String = "ssh"
+    private var slipstreamSocksUsername: String = ""
+    private var slipstreamSocksPassword: String = ""
     private var slipstreamLocalPort: Int = 2223
     private var slipstreamBridge: SlipstreamBridge? = null
     private var sshSession: com.jcraft.jsch.Session? = null
@@ -98,6 +101,8 @@ class DnsttVpnService : VpnService() {
     // Limit concurrent Slipstream channel-open handshakes; DNS and app traffic can burst together.
     // DNSTT keeps its original channel path and is not governed by this limiter.
     private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(8, true)
+    // Bound raw QUIC->SOCKS connection handshakes just like SlipNet to avoid flooding one QUIC session.
+    private val slipstreamSocksOpenSemaphore = java.util.concurrent.Semaphore(8, true)
 
     private val shouldRun = AtomicBoolean(false)
     private val expiryHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -178,6 +183,9 @@ class DnsttVpnService : VpnService() {
                 slipstreamKeepAliveInterval = intent.getIntExtra("slipstream_keep_alive_interval", 5000).coerceIn(1, 65535)
                 slipstreamCongestionControl = (intent.getStringExtra("slipstream_congestion_control") ?: "bbr").lowercase().let { if (it == "bbr" || it == "dcubic") it else "bbr" }
                 slipstreamGso = intent.getBooleanExtra("slipstream_gso", false)
+                slipstreamConnectionMethod = (intent.getStringExtra("slipstream_connection_method") ?: "ssh").lowercase().let { if (it == "socks") "socks" else "ssh" }
+                slipstreamSocksUsername = intent.getStringExtra("slipstream_socks_username") ?: ""
+                slipstreamSocksPassword = intent.getStringExtra("slipstream_socks_password") ?: ""
                 if (!scheduleConfigExpiry(intent.getLongExtra("config_expires_at", 0L))) {
                     return START_NOT_STICKY
                 }
