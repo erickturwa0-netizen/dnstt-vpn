@@ -67,6 +67,35 @@ pub fn start(
         return Err("Invalid TUN or SOCKS5 settings".into());
     }
 
+    // Build the DoH client before taking ownership of the duplicated TUN descriptor.
+    // If proxy/client setup fails, OwnedFd is still dropped normally and RUNNING is reset.
+    let doh_client = if dns_over_https {
+        let proxy_url = format!("socks5h://{}:{}", proxy_host, proxy_port);
+        let socks_proxy = match reqwest::Proxy::all(proxy_url) {
+            Ok(proxy) => proxy,
+            Err(error) => {
+                RUNNING.store(false, Ordering::SeqCst);
+                return Err(format!("Could not configure DNS-over-HTTPS SOCKS5 proxy: {error}"));
+            }
+        };
+        match reqwest::Client::builder()
+            .proxy(socks_proxy)
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(12))
+            .pool_max_idle_per_host(4)
+            .build()
+        {
+            Ok(client) => Some(client),
+            Err(error) => {
+                RUNNING.store(false, Ordering::SeqCst);
+                return Err(format!("Could not create DNS-over-HTTPS client: {error}"));
+            }
+        }
+    } else {
+        None
+    };
+    let proxy = ProxyConfig { host: proxy_host, port: proxy_port, dns_over_https, doh_client };
+
     let raw_fd = fd.into_raw_fd();
     unsafe {
         let flags = libc::fcntl(raw_fd, libc::F_GETFL);
@@ -74,24 +103,6 @@ pub fn start(
             let _ = libc::fcntl(raw_fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
         }
     }
-
-    let doh_client = if dns_over_https {
-        let proxy_url = format!("socks5h://{}:{}", proxy_host, proxy_port);
-        let socks_proxy = reqwest::Proxy::all(proxy_url)
-            .map_err(|error| format!("Could not configure DNS-over-HTTPS SOCKS5 proxy: {error}"))?;
-        Some(
-            reqwest::Client::builder()
-                .proxy(socks_proxy)
-                .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs(12))
-                .pool_max_idle_per_host(4)
-                .build()
-                .map_err(|error| format!("Could not create DNS-over-HTTPS client: {error}"))?,
-        )
-    } else {
-        None
-    };
-    let proxy = ProxyConfig { host: proxy_host, port: proxy_port, dns_over_https, doh_client };
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let (started_tx, started_rx) = std_mpsc::sync_channel::<Result<(), String>>(1);
     let task_started_tx = started_tx.clone();
