@@ -743,6 +743,76 @@ class DnsttVpnService : VpnService() {
      * SlipNet. Retry transient channel-open failures while the parent SSH session
      * is still alive. DNSTT continues to use its original channel path below.
      */
+    /** Verify the remote SOCKS5 backend through an actual QUIC stream before exposing VPN as connected. */
+    private fun verifySlipstreamSocksBackend() {
+        val username = slipstreamSocksUsername.toByteArray(Charsets.UTF_8)
+        val password = slipstreamSocksPassword.toByteArray(Charsets.UTF_8)
+        val credentialsConfigured = username.isNotEmpty() || password.isNotEmpty()
+        if (credentialsConfigured && (username.isEmpty() || password.isEmpty() || username.size > 255 || password.size > 255)) {
+            throw java.io.IOException("SOCKS5 username and password must both be set and each fit within 255 UTF-8 bytes")
+        }
+
+        var lastError: Exception? = null
+        for (attempt in 1..3) {
+            try {
+                Socket().use { upstream ->
+                    upstream.tcpNoDelay = true
+                    upstream.connect(java.net.InetSocketAddress("127.0.0.1", slipstreamLocalPort), 10000)
+                    upstream.soTimeout = 15000
+                    val input = upstream.getInputStream()
+                    val output = upstream.getOutputStream()
+
+                    output.write(if (credentialsConfigured) byteArrayOf(0x05, 0x01, 0x02) else byteArrayOf(0x05, 0x01, 0x00))
+                    output.flush()
+                    val greeting = readExact(input, 2)
+                    if (greeting[0] != 0x05.toByte()) throw java.io.IOException("Remote SOCKS5 returned an invalid greeting")
+                    val selectedMethod = greeting[1].toInt() and 0xff
+                    when (selectedMethod) {
+                        0x00 -> emitLog("INFO", "Remote SOCKS5 probe selected no-authentication")
+                        0x02 -> {
+                            if (!credentialsConfigured) throw java.io.IOException("Remote SOCKS5 requires username/password credentials")
+                            output.write(byteArrayOf(0x01, username.size.toByte()) + username + byteArrayOf(password.size.toByte()) + password)
+                            output.flush()
+                            val auth = readExact(input, 2)
+                            if (auth[0] != 0x01.toByte() || auth[1] != 0x00.toByte()) {
+                                throw java.io.IOException("Remote SOCKS5 username/password authentication failed")
+                            }
+                            emitLog("INFO", "Remote SOCKS5 username/password probe passed")
+                        }
+                        0xff -> throw java.io.IOException("Remote SOCKS5 rejected all authentication methods")
+                        else -> throw java.io.IOException("Remote SOCKS5 selected unsupported authentication method $selectedMethod")
+                    }
+
+                    val dnsAddress = InetAddress.getByName(dnsServer).address
+                    val addressType = if (dnsAddress.size == 4) 0x01.toByte() else 0x04.toByte()
+                    output.write(byteArrayOf(0x05, 0x01, 0x00, addressType) + dnsAddress + byteArrayOf(0x00, 0x35))
+                    output.flush()
+
+                    val response = readExact(input, 4)
+                    if (response[0] != 0x05.toByte()) throw java.io.IOException("Remote SOCKS5 returned an invalid CONNECT response")
+                    val replyCode = response[1].toInt() and 0xff
+                    if (replyCode != 0) throw java.io.IOException("Remote SOCKS5 rejected DNS TCP CONNECT to $dnsServer:53 (code=$replyCode)")
+                    when (response[3].toInt() and 0xff) {
+                        0x01 -> readExact(input, 6)
+                        0x03 -> {
+                            val length = readExact(input, 1)[0].toInt() and 0xff
+                            readExact(input, length + 2)
+                        }
+                        0x04 -> readExact(input, 18)
+                        else -> throw java.io.IOException("Remote SOCKS5 returned an invalid bound-address type")
+                    }
+                    emitLog("INFO", "REMOTE SOCKS5 TCP PROBE PASSED: $dnsServer:53 through Slipstream QUIC")
+                }
+                return
+            } catch (error: Exception) {
+                lastError = error
+                emitLog("WARN", "Remote SOCKS5 QUIC probe attempt $attempt/3 failed: \${error.message}")
+                if (attempt < 3) Thread.sleep(1000L * attempt)
+            }
+        }
+        throw java.io.IOException("Slipstream SOCKS5 backend probe failed after 3 attempts: \${lastError?.message}", lastError)
+    }
+
     private fun openSlipstreamDirectChannel(
         session: com.jcraft.jsch.Session,
         host: String,
@@ -1216,7 +1286,8 @@ class DnsttVpnService : VpnService() {
                 slipstreamBridge = bridge
                 if (slipstreamSocksMode) {
                     stage = "SOCKS5"
-                    emitLog("INFO", "Slipstream SOCKS mode: opening local SOCKS5 bridge to the raw QUIC stream")
+                    emitLog("INFO", "Slipstream SOCKS mode: verifying remote SOCKS5 auth and DNS TCP forwarding through QUIC")
+                    verifySlipstreamSocksBackend()
                     startSshSocksProxy(null)
                     if (!verifyTcpListener(proxyPort, "Slipstream SOCKS5")) {
                         throw IllegalStateException("Slipstream SOCKS5 local bridge did not start")
