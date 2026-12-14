@@ -454,7 +454,7 @@ class AppUpdateService with WidgetsBindingObserver {
             if (nextProgress != null || nextStage.isNotEmpty) {
               updateDialogState?.call(() {
                 if (nextProgress != null) {
-                  progress = nextProgress.clamp(0, 100);
+                  progress = nextProgress.clamp(0, 100).toInt();
                 }
                 if (nextStage.isNotEmpty) stage = nextStage;
               });
