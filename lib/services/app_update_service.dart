@@ -9,7 +9,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import 'notification_service.dart';
 
-class AppUpdateService with WidgetsBindingObserver {
+class AppUpdateService {
   AppUpdateService(this.navigatorKey) { instance = this; }
 
   static AppUpdateService? instance;
@@ -22,25 +22,9 @@ class AppUpdateService with WidgetsBindingObserver {
   bool _dialogVisible = false;
   bool _progressVisible = false;
   bool _updating = false;
-  bool _updateRequired = false;
-  String? _requiredVersion;
-
-  bool get isUpdateRequired => _updateRequired;
-
-
-  void start() {
-    WidgetsBinding.instance.addObserver(this);
-    unawaited(check(silent: true).then<void>((_) {}));
-  }
 
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     if (identical(instance, this)) instance = null;
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(check(silent: true).then<void>((_) {}));
   }
 
   Future<bool> check({bool silent = false}) {
@@ -54,9 +38,6 @@ class AppUpdateService with WidgetsBindingObserver {
     });
   }
 
-  /// VPN connection must pass this check before the native VPN service starts.
-  Future<bool> ensureLatestBeforeVpn() => check(silent: false);
-
   Future<bool> _checkInternal({required bool silent}) async {
     if (_updating) return false;
     try {
@@ -65,15 +46,9 @@ class AppUpdateService with WidgetsBindingObserver {
       final currentBuild = int.tryParse(packageInfo.buildNumber) ?? 0;
       final prefs = await SharedPreferences.getInstance();
 
-      final cachedRequired = prefs.getString('required_update_version');
-      if (cachedRequired != null && _compare(current, cachedRequired) < 0) {
-        _updateRequired = true;
-        _requiredVersion = cachedRequired;
-      } else {
-        _updateRequired = false;
-        _requiredVersion = null;
-        await prefs.remove('required_update_version');
-      }
+      // Clear any mandatory-update marker written by older app versions.
+      // Updating is optional and is never a prerequisite for VPN connection.
+      await prefs.remove('required_update_version');
 
       final pendingVersion = prefs.getString('pending_update_version');
       if (pendingVersion != null && _compare(current, pendingVersion) >= 0) {
@@ -86,16 +61,9 @@ class AppUpdateService with WidgetsBindingObserver {
         }
         await prefs.remove('pending_update_version');
         await prefs.remove('pending_update_state');
-        await prefs.remove('required_update_version');
-        _updateRequired = false;
-        _requiredVersion = null;
         try {
           await _native.invokeMethod<void>('clearUpdateState');
         } catch (_) {}
-      } else if (pendingVersion != null) {
-        _updateRequired = true;
-        _requiredVersion = pendingVersion;
-        await prefs.setString('required_update_version', pendingVersion);
       }
 
       final response = await http.get(
@@ -104,15 +72,6 @@ class AppUpdateService with WidgetsBindingObserver {
       ).timeout(const Duration(seconds: 20));
 
       if (response.statusCode != 200) {
-        if (_updateRequired) {
-          if (!silent) {
-            _showMessage(
-              'MANDATORY UPDATE REQUIRED',
-              'Version v${_requiredVersion ?? pendingVersion ?? "new"} must be installed before using VPN. Connect to the internet and retry the update check.',
-            );
-          }
-          return false;
-        }
         if (!silent) {
           _showMessage('Update check failed',
               'GitHub could not be reached. Please try again later.');
@@ -123,22 +82,15 @@ class AppUpdateService with WidgetsBindingObserver {
       final release = jsonDecode(response.body) as Map<String, dynamic>;
       final tag = (release['tag_name'] ?? '').toString();
       final latest = tag.startsWith('v') ? tag.substring(1) : tag;
-      if (latest.isEmpty) return !_updateRequired;
+      if (latest.isEmpty) return true;
 
       if (_compare(latest, current) <= 0) {
-        _updateRequired = false;
-        _requiredVersion = null;
-        await prefs.remove('required_update_version');
         if (!silent) {
           _showMessage('ETUZA TUNNEL PLUS is up to date',
               'You are using the latest version v$current.');
         }
         return true;
       }
-
-      _updateRequired = true;
-      _requiredVersion = latest;
-      await prefs.setString('required_update_version', latest);
 
       final nativeState = await _readNativeUpdateState();
       final nativeVersion = nativeState?['version']?.toString();
@@ -151,19 +103,18 @@ class AppUpdateService with WidgetsBindingObserver {
         'installing',
         'awaiting_install_permission',
         'awaiting_user_action',
-        'installed',
       };
       if (nativeVersion == latest && activeStates.contains(state)) {
         if (!silent) {
           final stage = nativeState?['stage']?.toString();
           _showMessage(
-            'MANDATORY UPDATE IN PROGRESS',
+            'UPDATE ALREADY IN PROGRESS',
             stage == null || stage.isEmpty
-                ? 'Finish installing version v$latest before connecting the VPN.'
-                : '$stage. Finish installing version v$latest before connecting the VPN.',
+                ? 'The update to v$latest is already being processed. Finish the Android installation step if it appears.'
+                : '$stage. Finish the Android installation step if it appears.',
           );
         }
-        return false;
+        return true;
       }
 
       final assets = (release['assets'] as List<dynamic>? ?? const [])
@@ -173,11 +124,13 @@ class AppUpdateService with WidgetsBindingObserver {
       final apkAsset = _findAsset(assets, 'ETUZA-TUNNEL-PLUS-v$latest.apk');
       final apkUrl = apkAsset?['browser_download_url']?.toString();
       if (apkUrl == null || !apkUrl.startsWith('https://github.com/')) {
-        _showMessage(
-          'MANDATORY UPDATE BLOCKED',
-          'Version v$latest is published, but its trusted GitHub APK asset is missing. VPN remains locked until the update can be installed.',
-        );
-        return false;
+        if (!silent) {
+          _showMessage(
+            'UPDATE NOT AVAILABLE',
+            'Version v$latest is published, but its trusted GitHub APK asset is missing. Try again later.',
+          );
+        }
+        return true;
       }
       final apkSize = (apkAsset?['size'] as num?)?.toInt() ?? 0;
 
@@ -245,25 +198,15 @@ class AppUpdateService with WidgetsBindingObserver {
           apkSizeBytes: apkSize,
           delta: delta,
           patchSizeBytes: patchSize,
-          mandatory: true,
+          mandatory: false,
         );
       }
-      return false;
+      return true;
     } catch (error) {
-      if (_updateRequired) {
-        if (!silent) {
-          _showMessage(
-            'MANDATORY UPDATE REQUIRED',
-            'Version v${_requiredVersion ?? "new"} must be installed before using VPN. Update check failed: $error',
-          );
-        }
-        return false;
-      }
       if (!silent) {
         _showMessage('Update check failed',
-            'Please check your internet connection and try again.');
+            'Please check your internet connection and try again. $error');
       }
-      // Do not block a device when no update has been confirmed available.
       return true;
     }
   }
@@ -346,12 +289,12 @@ class AppUpdateService with WidgetsBindingObserver {
                 const SizedBox(height: 12),
                 Text(
                   delta != null
-                      ? 'Update is required. Press UPDATE NOW to download the changed parts, rebuild and verify the signed APK, then open Android installation. If the patch does not match this phone, ETUZA will use the full APK instead.'
-                      : 'Update is required. Press UPDATE NOW to download and install the full APK for this version.',
+                      ? 'An update is available. Press UPDATE NOW to download the changed parts, rebuild and verify the signed APK, then open Android installation. If the patch does not match this phone, ETUZA will use the full APK instead.'
+                      : 'An update is available. Press UPDATE NOW to download and install the full APK for this version.',
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'VPN will remain locked until this update is installed. Android may ask for permission or one confirmation to finish installing.',
+                  'You can continue using the VPN without installing immediately. Android may ask for one confirmation to finish installing.',
                   style: TextStyle(color: Colors.white60, fontSize: 12),
                 ),
               ],
@@ -384,13 +327,10 @@ class AppUpdateService with WidgetsBindingObserver {
   }) async {
     if (_updating) return;
     _updating = true;
-    _updateRequired = true;
-    _requiredVersion = version;
     final context = navigatorKey.currentState?.overlay?.context;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('pending_update_version', version);
     await prefs.setString('pending_update_state', 'starting');
-    await prefs.setString('required_update_version', version);
 
     var progress = 0;
     var stage = delta != null ? 'Starting patch update...' : 'Downloading full APK...';
@@ -515,7 +455,7 @@ class AppUpdateService with WidgetsBindingObserver {
     } catch (error) {
       await prefs.setString('pending_update_state', 'download_failed');
       message =
-          'The mandatory update could not be started. Please check your internet connection and retry. $error';
+          'The update could not be started. Please check your internet connection and retry. $error';
     } finally {
       progressPoller?.cancel();
       if (_progressVisible && navigatorKey.currentState?.canPop() == true) {

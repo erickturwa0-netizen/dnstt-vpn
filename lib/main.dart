@@ -53,7 +53,6 @@ class _DnsttVpnAppState extends State<DnsttVpnApp> {
     super.initState();
     _updates = AppUpdateService(_navigatorKey);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _updates.start();
       Future<void>.delayed(const Duration(milliseconds: 900), () {
         if (mounted) _showCommunityDialog();
       });
