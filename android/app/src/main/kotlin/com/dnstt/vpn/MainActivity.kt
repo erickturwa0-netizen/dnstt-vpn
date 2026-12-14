@@ -130,7 +130,9 @@ class MainActivity : FlutterActivity() {
                         result.success(mapOf(
                             "version" to prefs.getString("version", ""),
                             "state" to prefs.getString("state", ""),
-                            "downloadId" to prefs.getLong("download_id", -1L)
+                            "downloadId" to prefs.getLong("download_id", -1L),
+                            "progress" to prefs.getInt("progress", 0),
+                            "stage" to prefs.getString("stage", "")
                         ))
                     }
                     "clearUpdateState" -> {
@@ -257,6 +259,14 @@ class MainActivity : FlutterActivity() {
     }
 
 
+    private fun publishDeltaProgress(version: String, stage: String, progress: Int) {
+        getSharedPreferences("etuza_updates", MODE_PRIVATE).edit()
+            .putString("version", version)
+            .putString("stage", stage)
+            .putInt("progress", progress.coerceIn(0, 100))
+            .apply()
+    }
+
     /**
      * Downloads a verified BSDIFF40 patch, reconstructs the complete signed APK,
      * validates its package/version/signing certificate, then hands it to Android.
@@ -278,7 +288,13 @@ class MainActivity : FlutterActivity() {
         }
 
         val prefs = getSharedPreferences("etuza_updates", MODE_PRIVATE)
-        prefs.edit().putString("version", version).putString("state", "downloading_patch").apply()
+        prefs.edit()
+            .putString("version", version)
+            .putString("state", "downloading_patch")
+            .putString("stage", "Downloading patch")
+            .putInt("progress", 0)
+            .apply()
+        publishDeltaProgress(version, "Downloading patch", 0)
 
         val installedFlags = android.content.pm.PackageManager.GET_SIGNATURES or
             android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
@@ -296,13 +312,27 @@ class MainActivity : FlutterActivity() {
         val patchFile = File(cacheDir, "etuza-update-$targetVersionCode.bsdiff")
         val preparedApk = File(cacheDir, "etuza-update-$targetVersionCode.apk")
         try {
-            downloadHttpsFile(patchUrl, patchFile, 100L * 1024L * 1024L)
+            downloadHttpsFile(
+                patchUrl,
+                patchFile,
+                100L * 1024L * 1024L,
+                onProgress = { downloaded, total ->
+                    val percent = if (total > 0L) (downloaded * 30L / total).toInt() else 0
+                    publishDeltaProgress(version, "Downloading patch", percent.coerceIn(0, 30))
+                }
+            )
+            publishDeltaProgress(version, "Verifying patch checksum", 30)
             require(sha256(patchFile).equals(patchSha256, ignoreCase = true)) {
                 "The downloaded delta patch failed SHA-256 verification."
             }
 
             prefs.edit().putString("state", "applying_patch").apply()
-            EtuzaBsdiff.apply(installedApk, patchFile, preparedApk)
+            publishDeltaProgress(version, "Applying patch", 30)
+            EtuzaBsdiff.apply(installedApk, patchFile, preparedApk) { written, total ->
+                val percent = if (total > 0L) 30 + (written * 60L / total).toInt() else 30
+                publishDeltaProgress(version, "Applying patch", percent.coerceIn(30, 90))
+            }
+            publishDeltaProgress(version, "Verifying reconstructed APK", 92)
             require(sha256(preparedApk).equals(apkSha256, ignoreCase = true)) {
                 "The reconstructed APK failed SHA-256 verification."
             }
@@ -317,8 +347,11 @@ class MainActivity : FlutterActivity() {
                 "The update APK signing certificate does not match the installed app."
             }
 
+            publishDeltaProgress(version, "Opening Android installer", 98)
             prefs.edit()
                 .putString("state", "downloaded")
+                .putString("stage", "Opening Android installer")
+                .putInt("progress", 100)
                 .putString("apk_file_path", preparedApk.absolutePath)
                 .putString("version", version)
                 .apply()
@@ -336,7 +369,12 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun downloadHttpsFile(url: String, destination: File, maxBytes: Long) {
+    private fun downloadHttpsFile(
+        url: String,
+        destination: File,
+        maxBytes: Long,
+        onProgress: ((Long, Long) -> Unit)? = null
+    ) {
         val connection = java.net.URL(url).openConnection() as javax.net.ssl.HttpsURLConnection
         connection.instanceFollowRedirects = true
         connection.connectTimeout = 30_000
@@ -359,6 +397,7 @@ class MainActivity : FlutterActivity() {
                         total += count
                         require(total <= maxBytes) { "The update patch exceeded the allowed size." }
                         output.write(buffer, 0, count)
+                        onProgress?.invoke(total, contentLength)
                     }
                     output.fd.sync()
                 }
