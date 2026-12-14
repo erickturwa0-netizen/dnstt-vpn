@@ -73,7 +73,10 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
         dnsServer: String,
         preferredPort: Int,
         authoritative: Boolean,
-        resolverCandidates: List<String> = emptyList()
+        resolverCandidates: List<String> = emptyList(),
+        keepAliveInterval: Int = 5000,
+        congestionControl: String = "bbr",
+        gso: Boolean = false
     ): Boolean {
         if (!binary.isFile) {
             lastError = "Bundled libslipstream_client.so was not found"
@@ -83,8 +86,8 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
             lastError = "Slipstream client is already running"
             return false
         }
-        if (domain.isBlank() || dnsServer.isBlank() || preferredPort !in 1024..65535) {
-            lastError = "Slipstream domain, resolver and local port are required"
+        if (domain.isBlank() || dnsServer.isBlank() || preferredPort !in 1024..65535 || keepAliveInterval !in 1..65535 || congestionControl.lowercase() !in setOf("bbr", "dcubic")) {
+            lastError = "Slipstream domain, resolver, valid QUIC settings and local port are required"
             return false
         }
 
@@ -141,10 +144,17 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
                 args.add(resolver)
             }
             args.add("--congestion-control")
-            args.add("bbr")
+            args.add(congestionControl.lowercase())
             args.add("--keep-alive-interval")
-            args.add("5000")
+            args.add(keepAliveInterval.toString())
+            if (gso) {
+                // The current upstream CLI accepts --gso, but its docs say the Rust loop
+                // does not implement GSO yet. Keep the explicit profile option visible
+                // and let the bundled client report its current warning rather than hide it.
+                args.add("--gso")
+            }
 
+            onOutput("Slipstream QUIC options: congestion=$congestionControl, keep-alive=${keepAliveInterval}ms, authoritative=$useAuthoritative, gso=$gso")
             val started = ProcessBuilder(args).redirectErrorStream(true).start()
             process = started
             outputThread = Thread({
