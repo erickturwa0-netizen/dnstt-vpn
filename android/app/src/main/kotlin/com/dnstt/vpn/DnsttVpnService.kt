@@ -1162,15 +1162,26 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "DNS resolver: $dnsServer:53")
             emitLog("INFO", "Transport: ${if (useSlipstream) "QUIC over DNS" else "DNSTT over DNS/UDP"}")
             emitLog("INFO", "Local tunnel endpoint: 127.0.0.1:${if (useSlipstream) slipstreamLocalPort else dnsttPort}")
-            emitLog("INFO", "Tunnel path: ${if (useSlipstream) "DNS/QUIC -> Slipstream -> SSH -> SOCKS5 -> Rust TUN" else "DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN"}")
-            emitLog("INFO", "SSH user: $sshUsername")
-            emitLog("INFO", "SSH authentication: $sshAuthMode")
+            val slipstreamSocksMode = useSlipstream && slipstreamConnectionMethod == "socks"
+            emitLog("INFO", "Tunnel path: ${if (slipstreamSocksMode) "DNS/QUIC -> Slipstream -> remote SOCKS5 -> local SOCKS5 -> Rust TUN" else if (useSlipstream) "DNS/QUIC -> Slipstream -> SSH -> SOCKS5 -> Rust TUN" else "DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN"}")
+            if (!slipstreamSocksMode) {
+                emitLog("INFO", "SSH user: $sshUsername")
+                emitLog("INFO", "SSH authentication: $sshAuthMode")
+            } else {
+                emitLog("INFO", "Slipstream connection method: SOCKS5; remote credentials: ${if (slipstreamSocksUsername.isBlank()) "none" else "configured"}")
+            }
             emitLog("INFO", "VPN permission granted by Android")
             emitLog("INFO", "VPN connection sequence started")
             createNotificationChannel()
             acquireWakeLock()
-            if (sshUsername.isBlank() || sshPassword.isBlank()) {
+            if (!slipstreamSocksMode && (sshUsername.isBlank() || sshPassword.isBlank())) {
                 throw IllegalArgumentException("SSH username and password are required")
+            }
+            if (slipstreamSocksMode && ((slipstreamSocksUsername.isBlank()) != (slipstreamSocksPassword.isBlank()))) {
+                throw IllegalArgumentException("SOCKS5 username and password must both be provided, or both left blank")
+            }
+            if (slipstreamSocksMode && (slipstreamSocksUsername.toByteArray(Charsets.UTF_8).size > 255 || slipstreamSocksPassword.toByteArray(Charsets.UTF_8).size > 255)) {
+                throw IllegalArgumentException("SOCKS5 username and password must each be 255 UTF-8 bytes or less")
             }
             if (!useSlipstream && transportType != "udp") throw IllegalArgumentException("DNSTT currently requires DNS over UDP")
             if (useSlipstream && tunnelDomain.isBlank()) throw IllegalArgumentException("Slipstream tunnel domain is required")
@@ -1182,6 +1193,7 @@ class DnsttVpnService : VpnService() {
             var connectedSession: com.jcraft.jsch.Session? = null
             var connectedResolver: String? = null
             var lastAttemptError: Exception? = null
+            var slipstreamSocksReady = false
 
             if (useSlipstream) {
                 stage = "Slipstream"
