@@ -20,6 +20,9 @@ void main() {
       expect(server.sshHost, 'ssh.example.com');
       expect(server.sshUser, 'vpn-user');
       expect(server.sshPass, 'secret');
+      expect(server.slipstreamKeepAliveInterval, 5000);
+      expect(server.slipstreamCongestionControl, 'bbr');
+      expect(server.slipstreamGso, false);
     });
 
     test('maps DNSTT website enum to the native DNSTT type', () {
@@ -49,6 +52,9 @@ void main() {
       });
 
       expect(server.toJson()['tunnel_type'], 'slipstream');
+      expect(server.toJson()['slipstream_keep_alive_interval'], 5000);
+      expect(server.toJson()['slipstream_congestion_control'], 'bbr');
+      expect(server.toJson()['slipstream_gso'], false);
     });
   });
 }
