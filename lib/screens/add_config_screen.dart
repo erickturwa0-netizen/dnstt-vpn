@@ -1,4 +1,7 @@
 
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -28,8 +31,15 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   late final _dns = TextEditingController(
     text: widget.edit?.nameserver ?? '169.255.187.58:53',
   );
+  late final _keepAlive = TextEditingController(
+    text: (widget.edit?.slipstreamKeepAliveInterval ?? 5000).toString(),
+  );
 
   bool _obscure = true;
+  bool _slipstreamAuthoritativeMode = false;
+  bool _slipstreamGso = false;
+  bool _scanningResolvers = false;
+  String _congestionControl = 'bbr';
   String _tunnelType = 'dnstt';
   String _sshAuthMode = 'password';
   String? _dnsError;
@@ -44,6 +54,9 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     super.initState();
     _sshAuthMode = widget.edit?.sshAuthMode ?? 'password';
     _tunnelType = widget.edit?.type == 'slipstream' ? 'slipstream' : 'dnstt';
+    _slipstreamAuthoritativeMode = widget.edit?.authoritativeMode ?? false;
+    _congestionControl = widget.edit?.slipstreamCongestionControl ?? 'bbr';
+    _slipstreamGso = widget.edit?.slipstreamGso ?? false;
   }
 
   @override
@@ -56,6 +69,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     _sshHost.dispose();
     _sshPort.dispose();
     _dns.dispose();
+    _keepAlive.dispose();
     super.dispose();
   }
 
@@ -70,7 +84,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       _pass.text.trim().isNotEmpty &&
       (int.tryParse(_sshPort.text) ?? 0) > 0 &&
       (int.tryParse(_sshPort.text) ?? 65536) <= 65535 &&
-      DnsValidator.isValid(_dns.text);
+      DnsValidator.isValid(_dns.text) &&
+      (_tunnelType != 'slipstream' || ((int.tryParse(_keepAlive.text) ?? 0) >= 1 && (int.tryParse(_keepAlive.text) ?? 65536) <= 65535));
 
   InputDecoration _decoration(
     String label, {
@@ -158,6 +173,74 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
         ),
       );
 
+  Future<bool> _probeResolver(String endpoint) async {
+    RawDatagramSocket? socket;
+    StreamSubscription<RawSocketEvent>? subscription;
+    try {
+      final trimmed = endpoint.trim();
+      final separator = trimmed.lastIndexOf(':');
+      final host = separator > 0 ? trimmed.substring(0, separator) : trimmed;
+      final port = separator > 0 ? int.tryParse(trimmed.substring(separator + 1)) ?? 53 : 53;
+      if (host.isEmpty || port < 1 || port > 65535) return false;
+      final addresses = await InternetAddress.lookup(host, type: InternetAddressType.IPv4);
+      if (addresses.isEmpty) return false;
+      socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      final transactionId = DateTime.now().microsecondsSinceEpoch & 0xFFFF;
+      final query = <int>[
+        (transactionId >> 8) & 0xFF, transactionId & 0xFF,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        7, 101, 120, 97, 109, 112, 108, 101, 3, 99, 111, 109, 0,
+        0x00, 0x01, 0x00, 0x01,
+      ];
+      final reply = Completer<bool>();
+      subscription = socket.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        final datagram = socket?.receive();
+        if (datagram == null || datagram.data.length < 12) return;
+        final bytes = datagram.data;
+        final idMatches = bytes[0] == ((transactionId >> 8) & 0xFF) && bytes[1] == (transactionId & 0xFF);
+        final isResponse = (bytes[2] & 0x80) != 0;
+        if (idMatches && isResponse && !reply.isCompleted) reply.complete(true);
+      });
+      socket.send(query, addresses.first, port);
+      return await reply.future.timeout(const Duration(seconds: 2), onTimeout: () => false);
+    } catch (_) {
+      return false;
+    } finally {
+      await subscription?.cancel();
+      socket?.close();
+    }
+  }
+
+  Future<void> _scanResolvers() async {
+    if (_scanningResolvers || _readOnly) return;
+    setState(() => _scanningResolvers = true);
+    final candidates = <String>{
+      _dns.text.trim(),
+      '169.255.187.57:53',
+      '169.255.187.58:53',
+      '8.8.8.8:53',
+      '8.8.4.4:53',
+      '1.1.1.1:53',
+    }.where((value) => value.isNotEmpty).toList();
+    String? working;
+    for (final candidate in candidates) {
+      if (await _probeResolver(candidate)) {
+        working = candidate;
+        break;
+      }
+    }
+    if (mounted) {
+      if (working != null) {
+        _dns.text = working;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Working DNS resolver found: $working')));
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No tested DNS resolver responded on this network.')));
+      }
+      setState(() => _scanningResolvers = false);
+    }
+  }
+
   Future<void> _save() async {
     if (!_canSave) return;
     final normalizedDns = DnsValidator.normalize(_dns.text);
@@ -172,6 +255,10 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       type: _tunnelType,
       nameserver: normalizedDns,
       transport: 'udp',
+      authoritativeMode: _tunnelType == 'slipstream' ? _slipstreamAuthoritativeMode : true,
+      slipstreamKeepAliveInterval: _tunnelType == 'slipstream' ? int.parse(_keepAlive.text) : 5000,
+      slipstreamCongestionControl: _tunnelType == 'slipstream' ? _congestionControl : 'bbr',
+      slipstreamGso: _tunnelType == 'slipstream' && _slipstreamGso,
       sshUser: _user.text.trim(),
       sshPass: _pass.text,
       sshAuthMode: _sshAuthMode,
@@ -251,7 +338,10 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               DropdownMenuItem(value: 'dnstt', child: Text('DNSTT + SSH')),
               DropdownMenuItem(value: 'slipstream', child: Text('Slipstream + SSH')),
             ],
-            onChanged: _readOnly ? null : (value) => setState(() => _tunnelType = value ?? 'dnstt'),
+            onChanged: _readOnly ? null : (value) => setState(() {
+              _tunnelType = value ?? 'dnstt';
+              if (_tunnelType == 'slipstream') _slipstreamAuthoritativeMode = false;
+            }),
           ),
           const SizedBox(height: 18),
           _field(
@@ -319,6 +409,71 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               child: const Text('Default', style: TextStyle(color: _accent)),
             ),
           ),
+          if (_tunnelType == 'slipstream') ...[
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _readOnly || _scanningResolvers ? null : _scanResolvers,
+                icon: _scanningResolvers
+                    ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.search),
+                label: Text(_scanningResolvers ? 'Scanning DNS resolvers…' : 'Scan for Working Resolvers'),
+              ),
+            ),
+            _sectionTitle('Slipstream QUIC Settings'),
+            _field(
+              _keepAlive,
+              'Keep-Alive Interval (ms)',
+              helper: 'QUIC keep-alive interval in milliseconds',
+              keyboardType: TextInputType.number,
+              suggestions: false,
+              formatters: [FilteringTextInputFormatter.digitsOnly],
+            ),
+            const SizedBox(height: 18),
+            DropdownButtonFormField<String>(
+              value: _congestionControl,
+              dropdownColor: _panel,
+              decoration: _decoration('Congestion Control'),
+              style: const TextStyle(color: Colors.white, fontSize: 16),
+              items: const [
+                DropdownMenuItem(value: 'bbr', child: Text('BBR')),
+                DropdownMenuItem(value: 'dcubic', child: Text('DCUBIC')),
+              ],
+              onChanged: _readOnly ? null : (value) => setState(() => _congestionControl = value ?? 'bbr'),
+            ),
+            const SizedBox(height: 10),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              activeColor: _accent,
+              title: const Text('Authoritative Mode', style: TextStyle(color: Colors.white)),
+              subtitle: const Text('Use authoritative DNS resolution (--authoritative)', style: TextStyle(color: _muted, fontSize: 12)),
+              value: _slipstreamAuthoritativeMode,
+              onChanged: _readOnly ? null : (value) => setState(() => _slipstreamAuthoritativeMode = value),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              activeColor: _accent,
+              title: const Text('GSO (Generic Segmentation Offload)', style: TextStyle(color: Colors.white)),
+              subtitle: const Text('Experimental: the bundled Slipstream engine currently reports GSO as not implemented.', style: TextStyle(color: _muted, fontSize: 12)),
+              value: _slipstreamGso,
+              onChanged: _readOnly ? null : (value) => setState(() => _slipstreamGso = value),
+            ),
+            _sectionTitle('Connection Method'),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(color: _panel, borderRadius: BorderRadius.circular(8), border: Border.all(color: const Color(0xFF777B88))),
+              child: Row(children: [
+                Expanded(child: Center(child: Chip(label: const Text('SOCKS (not available)', style: TextStyle(color: _muted)), backgroundColor: _background))),
+                const SizedBox(width: 8),
+                Expanded(child: Center(child: Chip(label: const Text('SSH', style: TextStyle(color: Color(0xFF101522), fontWeight: FontWeight.w700)), backgroundColor: _accent))),
+              ]),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text('Slipstream + SSH connects directly to the local QUIC tunnel endpoint. SOCKS mode is not enabled in ETUZA.', style: TextStyle(color: _muted, fontSize: 12)),
+            ),
+          ],
           _sectionTitle('SSH Credentials'),
           _field(
             _sshPort,
