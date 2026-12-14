@@ -76,6 +76,8 @@ class UpdateDownloadReceiver : BroadcastReceiver() {
 
                 prefs.edit()
                     .putString("state", "installing")
+                    .putString("stage", "Waiting for Android installer")
+                    .putInt("progress", 100)
                     .putString("apk_file_path", apkFile.absolutePath)
                     .putString("version", version)
                     .apply()
@@ -246,6 +248,8 @@ class UpdateDownloadReceiver : BroadcastReceiver() {
                     }
                     prefs.edit()
                         .putString("state", "installed")
+                        .putString("stage", "Update installed")
+                        .putInt("progress", 100)
                         .putString("installed_version", version)
                         .remove("last_error")
                         .remove("apk_file_path")
@@ -260,7 +264,11 @@ class UpdateDownloadReceiver : BroadcastReceiver() {
                 }
 
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                    prefs.edit().putString("state", "awaiting_user_action").apply()
+                    prefs.edit()
+                        .putString("state", "awaiting_user_action")
+                        .putString("stage", "Waiting for Android confirmation")
+                        .putInt("progress", 100)
+                        .apply()
                     val confirmation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                     } else {
