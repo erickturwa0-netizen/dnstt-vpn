@@ -40,7 +40,8 @@ struct ProxyConfig {
     port: u16,
     dns_over_https: bool,
     doh_client: Option<Client>,
-    // Reuse persistent SSH direct-tcpip streams for DNS-over-TCP instead of
+    persistent_dns_pool: bool,
+    // Reuse persistent SSH direct-tcpip streams for DNS-over-TCP instead
     // opening a brand-new SOCKS/SSH channel for every DNS query.
     dns_pools: Arc<tokio::sync::Mutex<HashMap<Ipv4Addr, Arc<DnsWorkerPool>>>>,
 }
@@ -123,7 +124,7 @@ pub fn start(
     } else {
         None
     };
-    let proxy = ProxyConfig { host: proxy_host, port: proxy_port, dns_over_https, doh_client, dns_pools: Arc::new(tokio::sync::Mutex::new(HashMap::new())) };
+    let proxy = ProxyConfig { host: proxy_host, port: proxy_port, dns_over_https, doh_client, persistent_dns_pool: slipstream_ssh, dns_pools: Arc::new(tokio::sync::Mutex::new(HashMap::new())) };
 
     let raw_fd = fd.into_raw_fd();
     unsafe {
@@ -507,6 +508,30 @@ async fn maintain_dns_workers(proxy: ProxyConfig) {
 }
 
 async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>> {
+    if !proxy.persistent_dns_pool {
+        // Preserve the original one-shot DNS TCP connection for DNSTT and every
+        // non-Slipstream mode. Persistent workers are Slipstream+SSH-only.
+        let target = SocketAddr::new(IpAddr::V4(dns.destination_ip), 53);
+        let mut stream = socks5_connect(proxy, target).await?;
+        let length = u16::try_from(dns.payload.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "DNS packet too large"))?;
+        stream.write_all(&length.to_be_bytes()).await?;
+        stream.write_all(&dns.payload).await?;
+        stream.flush().await?;
+
+        let mut size = [0u8; 2];
+        stream.read_exact(&mut size).await?;
+        let response_length = u16::from_be_bytes(size) as usize;
+        if response_length == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Empty DNS response"));
+        }
+        let mut response = vec![0u8; response_length];
+        stream.read_exact(&mut response).await?;
+        UPLOAD_BYTES.fetch_add(dns.payload.len() as u64, Ordering::Relaxed);
+        DOWNLOAD_BYTES.fetch_add(response.len() as u64, Ordering::Relaxed);
+        return Ok(response);
+    }
+
     let target_ip = dns.destination_ip;
     let pool = {
         let mut pools = proxy.dns_pools.lock().await;
@@ -580,8 +605,11 @@ async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Resul
 
 async fn socks5_connect(proxy: &ProxyConfig, target: SocketAddr) -> io::Result<TcpStream> {
     let stream = TcpStream::connect((proxy.host.as_str(), proxy.port)).await?;
-    // Avoid Nagle delays on the local loopback hop into the Kotlin SOCKS relay.
-    stream.set_nodelay(true)?;
+    // Avoid Nagle delays only on Slipstream+SSH's local loopback relay.
+    // DNSTT retains the original Tokio TCP socket defaults.
+    if proxy.persistent_dns_pool {
+        stream.set_nodelay(true)?;
+    }
     stream.write_all(&[0x05, 0x01, 0x00]).await?;
     let mut greeting = [0u8; 2];
     stream.read_exact(&mut greeting).await?;
