@@ -806,7 +806,7 @@ class DnsttVpnService : VpnService() {
                 return
             } catch (error: Exception) {
                 lastError = error
-                emitLog("WARN", "Remote SOCKS5 QUIC probe attempt $attempt/3 failed: \${error.message}")
+                emitLog("WARN", "Remote SOCKS5 QUIC probe attempt $attempt/3 failed: ${error.message}")
                 if (attempt < 3) Thread.sleep(1000L * attempt)
             }
         }
@@ -1096,7 +1096,7 @@ class DnsttVpnService : VpnService() {
             }
 
             // Negotiate auth with the SOCKS5 service configured behind Slipstream.
-            remoteOutput.write(if (credentialsConfigured) byteArrayOf(0x05, 0x02, 0x00, 0x02) else byteArrayOf(0x05, 0x01, 0x00))
+            remoteOutput.write(if (credentialsConfigured) byteArrayOf(0x05, 0x01, 0x02) else byteArrayOf(0x05, 0x01, 0x00))
             remoteOutput.flush()
             val greeting = readExact(remoteInput, 2)
             val selectedMethod = greeting[1].toInt() and 0xff
@@ -1169,7 +1169,7 @@ class DnsttVpnService : VpnService() {
                         uploaded += count
                     }
                 } catch (error: Exception) {
-                    if (!client.isClosed) emitLog("WARN", "Slipstream SOCKS uplink to $host:$port failed: \${error.message}")
+                    if (!client.isClosed) emitLog("WARN", "Slipstream SOCKS uplink to $host:$port failed: ${error.message}")
                 } finally {
                     try { upstream.shutdownOutput() } catch (_: Exception) {}
                 }
@@ -1190,7 +1190,7 @@ class DnsttVpnService : VpnService() {
                 }
                 emitLog("INFO", "Slipstream SOCKS relay closed for $host:$port; uploaded=$uploaded downloaded=$downloaded")
             } catch (error: Exception) {
-                if (!client.isClosed) emitLog("WARN", "Slipstream SOCKS downlink to $host:$port failed: \${error.message}")
+                if (!client.isClosed) emitLog("WARN", "Slipstream SOCKS downlink to $host:$port failed: ${error.message}")
             }
         } catch (error: Exception) {
             if (!localConnectReplied && !client.isClosed) {
@@ -1200,7 +1200,7 @@ class DnsttVpnService : VpnService() {
                     localConnectReplied = true
                 } catch (_: Exception) {}
             }
-            if (!client.isClosed) emitLog("WARN", "Slipstream SOCKS setup for $host:$port failed: \${error.message}")
+            if (!client.isClosed) emitLog("WARN", "Slipstream SOCKS setup for $host:$port failed: ${error.message}")
         } finally {
             if (slotAcquired) slipstreamSocksOpenSemaphore.release()
             try { remote?.close() } catch (_: Exception) {}
