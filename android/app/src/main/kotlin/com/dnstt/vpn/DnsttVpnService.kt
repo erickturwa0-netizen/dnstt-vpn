@@ -98,8 +98,8 @@ class DnsttVpnService : VpnService() {
     private var sshSession: com.jcraft.jsch.Session? = null
     private var socksServer: ServerSocket? = null
     private var socksAcceptThread: Thread? = null
-    // Limit concurrent Slipstream channel-open handshakes; DNS and app traffic can burst together.
-    // DNSTT keeps its original channel path and is not governed by this limiter.
+    // Bound Slipstream+SSH channel-open handshakes to SlipNet's 24-slot capacity.
+    // Five persistent DNS workers reduce per-query opens; this cap absorbs app-flow bursts.
     private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(24, true)
     // JSch streams must be created before CHANNEL_OPEN so the receive pipe is ready
     // when the first SSH data packet arrives.
@@ -894,7 +894,8 @@ class DnsttVpnService : VpnService() {
             // Slipstream + SSH uses the same proven channel lifecycle as SlipNet:
             // keep the local relay socket low-latency and only attach JSch streams
             // after the remote direct-tcpip channel has been accepted.
-            val isSlipstreamSsh = tunnelType.equals("slipstream", ignoreCase = true)
+            val isSlipstreamSsh = tunnelType.equals("slipstream", ignoreCase = true) &&
+                slipstreamConnectionMethod == "ssh"
             if (isSlipstreamSsh) {
                 client.tcpNoDelay = true
                 // Keep a larger local relay buffer so the QUIC/SSH path can absorb
