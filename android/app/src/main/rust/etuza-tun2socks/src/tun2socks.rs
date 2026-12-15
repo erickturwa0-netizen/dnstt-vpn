@@ -23,6 +23,16 @@ static DOWNLOAD_BYTES: AtomicU64 = AtomicU64::new(0);
 
 const DNS_WORKERS: usize = 20;
 const DNS_WORK_CHANNEL_CAPACITY: usize = 50;
+const DNS_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(40);
+const DNS_KEEPALIVE_QUERY: [u8; 17] = [
+    0x00, 0x00, // ID
+    0x01, 0x00, // standard recursive query
+    0x00, 0x01, // one question
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // no answers/authority/additional
+    0x00,       // root name
+    0x00, 0x01, // A
+    0x00, 0x01, // IN
+];
 
 #[derive(Clone)]
 struct ProxyConfig {
@@ -201,6 +211,7 @@ async fn run_tun2socks(
     let (dns_tx, mut dns_rx) = mpsc::channel::<DnsPacket>(DNS_WORK_CHANNEL_CAPACITY);
 
     // Keep at most 20 DNS exchanges active and buffer no more than 50 queued queries.
+    let dns_keepalive_task = tokio::spawn(maintain_dns_workers(proxy.clone()));
     let dns_proxy = proxy.clone();
     let dns_egress = egress_tx.clone();
     let dns_workers_task = tokio::spawn(async move {
@@ -352,6 +363,7 @@ async fn run_tun2socks(
     RUNNING.store(false, Ordering::SeqCst);
     runner_task.abort();
     dns_workers_task.abort();
+    dns_keepalive_task.abort();
     stack_task.abort();
     tcp_task.abort();
     writer_task.abort();
@@ -451,6 +463,47 @@ async fn forward_dns_over_https(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Res
     DOWNLOAD_BYTES.fetch_add(response.len() as u64, Ordering::Relaxed);
     info!("DNS-over-HTTPS succeeded through SSH SOCKS5 (HTTP {status}, {} bytes)", response.len());
     Ok(response.to_vec())
+}
+
+async fn maintain_dns_workers(proxy: ProxyConfig) {
+    loop {
+        tokio::time::sleep(DNS_KEEPALIVE_INTERVAL).await;
+        let pools = {
+            let pools = proxy.dns_pools.lock().await;
+            pools.values().cloned().collect::<Vec<_>>()
+        };
+
+        for pool in pools {
+            for (index, connection) in pool.connections.iter().enumerate() {
+                let mut slot = connection.lock().await;
+                let Some(stream) = slot.as_mut() else {
+                    continue;
+                };
+
+                let probe = async {
+                    stream.write_all(&(DNS_KEEPALIVE_QUERY.len() as u16).to_be_bytes()).await?;
+                    stream.write_all(&DNS_KEEPALIVE_QUERY).await?;
+                    stream.flush().await?;
+
+                    let mut size = [0u8; 2];
+                    stream.read_exact(&mut size).await?;
+                    let response_length = u16::from_be_bytes(size) as usize;
+                    if response_length == 0 {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "Empty DNS keepalive response"));
+                    }
+                    let mut response = vec![0u8; response_length];
+                    stream.read_exact(&mut response).await?;
+                    Ok::<(), io::Error>(())
+                }
+                .await;
+
+                if let Err(error) = probe {
+                    warn!("DNS worker keepalive failed on slot {}: {}; worker will reconnect on demand", index + 1, error);
+                    *slot = None;
+                }
+            }
+        }
+    }
 }
 
 async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>> {
