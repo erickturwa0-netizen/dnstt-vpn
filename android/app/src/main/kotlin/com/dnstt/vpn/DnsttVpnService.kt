@@ -847,7 +847,11 @@ class DnsttVpnService : VpnService() {
                     candidate = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
                     candidate.setHost(host)
                     candidate.setPort(port)
-                    // Match SlipNet: do not add loopback origin-address metadata.
+                    // A larger receive window helps downloads fill the QUIC/SSH path
+                    // when round-trip latency is high. This applies only to
+                    // Slipstream+SSH; DNSTT channel settings remain unchanged.
+                    candidate.setLocalWindowSizeMax(4 * 1024 * 1024)
+                    candidate.setLocalPacketSize(32 * 1024)
                     candidate.connect(15000)
                     return candidate
                 } catch (error: Exception) {
@@ -879,8 +883,10 @@ class DnsttVpnService : VpnService() {
             val isSlipstreamSsh = tunnelType.equals("slipstream", ignoreCase = true)
             if (isSlipstreamSsh) {
                 client.tcpNoDelay = true
-                client.receiveBufferSize = 65536
-                client.sendBufferSize = 65536
+                // Keep a larger local relay buffer so the QUIC/SSH path can absorb
+                // short bursts without forcing the app-side TCP sender to stall.
+                client.receiveBufferSize = 256 * 1024
+                client.sendBufferSize = 256 * 1024
             }
             val input = client.getInputStream()
             val output = client.getOutputStream()
@@ -1006,7 +1012,7 @@ class DnsttVpnService : VpnService() {
             val uplink = Thread({
                 var uploaded = 0L
                 try {
-                    val buffer = ByteArray(16 * 1024)
+                    val buffer = ByteArray(64 * 1024)
                     while (true) {
                         val count = input.read(buffer)
                         if (count < 0) break
@@ -1034,7 +1040,7 @@ class DnsttVpnService : VpnService() {
             uplink.start()
 
             try {
-                val downloaded = remoteInput.copyTo(output)
+                val downloaded = remoteInput.copyTo(output, 64 * 1024)
                 output.flush()
                 emitLog("INFO", "SOCKS downlink received $downloaded bytes from $requestedTarget")
             } catch (e: Exception) {
