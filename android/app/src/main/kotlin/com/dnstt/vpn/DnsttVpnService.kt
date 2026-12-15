@@ -100,7 +100,7 @@ class DnsttVpnService : VpnService() {
     private var socksAcceptThread: Thread? = null
     // Limit concurrent Slipstream channel-open handshakes; DNS and app traffic can burst together.
     // DNSTT keeps its original channel path and is not governed by this limiter.
-    private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(8, true)
+    private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(24, true)
     // JSch streams must be created before CHANNEL_OPEN so the receive pipe is ready
     // when the first SSH data packet arrives.
     private data class OpenedSlipstreamChannel(
