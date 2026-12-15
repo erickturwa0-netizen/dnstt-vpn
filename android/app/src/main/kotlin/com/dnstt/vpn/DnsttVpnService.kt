@@ -987,9 +987,9 @@ class DnsttVpnService : VpnService() {
         }
     }
 
-    private fun recordSlipstreamChannelOpenSuccess() {
-        slipstreamChannelOpensSucceeded.incrementAndGet()
-        if (slipstreamChannelOpenSuccessStreak.incrementAndGet() >= 8) {
+    private fun recordSlipstreamChannelOpenSuccess(countAsChannelOpen: Boolean = true) {
+        if (countAsChannelOpen) slipstreamChannelOpensSucceeded.incrementAndGet()
+        if (countAsChannelOpen && slipstreamChannelOpenSuccessStreak.incrementAndGet() >= 8) {
             slipstreamChannelOpenSuccessStreak.set(0)
             val previousLimit = slipstreamAdaptiveChannelLimit.get()
             val increasedLimit = slipstreamAdaptiveChannelLimit.updateAndGet { current -> (current + 1).coerceAtMost(32) }
@@ -1020,7 +1020,9 @@ class DnsttVpnService : VpnService() {
     }
 
     private fun acquireSlipstreamHostGate(host: String, port: Int): SlipstreamHostGate {
-        val key = "${host.lowercase()}:$port"
+        // One destination hostname has one shared budget across ports so a host
+        // cannot multiply its share by opening connections to :80, :443, etc.
+        val key = host.lowercase()
         val gate = synchronized(slipstreamHostGateLock) {
             val item = slipstreamHostGates.getOrPut(key) { SlipstreamHostGate() }
             item.users.incrementAndGet()
@@ -1613,7 +1615,7 @@ class DnsttVpnService : VpnService() {
                                 val previous = sshSession
                                 sshSession = candidate
                                 slipstreamSshReconnectRequested.set(false)
-                                recordSlipstreamChannelOpenSuccess()
+                                recordSlipstreamChannelOpenSuccess(countAsChannelOpen = false)
                                 try { previous?.disconnect() } catch (_: Exception) {}
                                 emitLog("INFO", "Slipstream SSH session restored successfully (attempt $attempt/5); existing SOCKS listener and TUN retained")
                                 restored = true
@@ -1764,7 +1766,7 @@ class DnsttVpnService : VpnService() {
                     ?: throw IllegalStateException("SSH could not connect through Slipstream after 3 attempts")
                 sshSession = candidateSession
                 slipstreamSshReconnectRequested.set(false)
-                recordSlipstreamChannelOpenSuccess()
+                recordSlipstreamChannelOpenSuccess(countAsChannelOpen = false)
                 emitLog("INFO", "TCP PROBE PASSED: SSH authentication completed through Slipstream")
                 emitState("ssh_connected")
                 startSshSocksProxy(candidateSession)
