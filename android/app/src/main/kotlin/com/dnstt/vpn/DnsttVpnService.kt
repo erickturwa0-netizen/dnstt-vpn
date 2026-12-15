@@ -106,9 +106,11 @@ class DnsttVpnService : VpnService() {
     @Volatile private var slipstreamBouncyCastleRegistered = false
     private var socksServer: ServerSocket? = null
     private var socksAcceptThread: Thread? = null
-    // Match SlipNet's 32 concurrent SSH channel-open slots. The permit only covers
-    // CHANNEL_OPEN handshakes and is released as soon as the remote channel is ready.
-    private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(32)
+    // Slipstream+SSH admission control: 32 active CHANNEL_OPEN handshakes and
+    // at most 64 queued waiters. A fair semaphore provides FIFO admission.
+    private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(32, true)
+    private val slipstreamChannelOpenQueueDepth = java.util.concurrent.atomic.AtomicInteger(0)
+    private val slipstreamMaxQueuedChannelOpens = 64
     // Keep the opened channel and its streams together for the bidirectional relay.
     private data class OpenedSlipstreamChannel(
         val channel: ChannelDirectTCPIP,
@@ -847,19 +849,36 @@ class DnsttVpnService : VpnService() {
             throw java.io.IOException("SSH session disconnected before opening $host:$port")
         }
 
-        // Match SlipNet: bounded 32-slot open queue, three short retries, and release
-        // the slot immediately after CHANNEL_OPEN succeeds (not for the life of TCP).
-        val acquired = try {
-            slipstreamChannelOpenSemaphore.tryAcquire(30, java.util.concurrent.TimeUnit.SECONDS)
-        } catch (interrupted: InterruptedException) {
-            Thread.currentThread().interrupt()
-            throw java.io.IOException("Interrupted while waiting to open SSH channel to $host:$port", interrupted)
-        }
-        if (!acquired) {
-            throw java.io.IOException("Timed out waiting for a Slipstream SSH channel slot for $host:$port")
+        // Bounded FIFO admission queue: 32 handshakes can run and up to 64 wait.
+        // Count before acquiring so concurrent callers cannot create an unbounded waiter pile.
+        val outstanding = slipstreamChannelOpenQueueDepth.incrementAndGet()
+        if (outstanding > 32 + slipstreamMaxQueuedChannelOpens) {
+            slipstreamChannelOpenQueueDepth.decrementAndGet()
+            throw java.io.IOException(
+                "Slipstream SSH channel queue is full (32 active + 64 waiting); applying backpressure for $host:$port"
+            )
         }
 
+        var acquired = false
+        var stillCountedInQueue = true
         try {
+            // Progressive admission pacing: as the wait queue grows, slow new
+            // channel-open attempts (4 ms per waiter, capped at 200 ms).
+            val waitingAhead = (outstanding - 32).coerceAtLeast(0)
+            val backpressureDelayMs = (waitingAhead * 4L).coerceAtMost(200L)
+            if (backpressureDelayMs > 0L) Thread.sleep(backpressureDelayMs)
+
+            acquired = try {
+                slipstreamChannelOpenSemaphore.tryAcquire(30, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw java.io.IOException("Interrupted while waiting to open SSH channel to $host:$port", interrupted)
+            }
+            if (!acquired) {
+                throw java.io.IOException("Timed out waiting for a Slipstream SSH channel slot for $host:$port")
+            }
+            slipstreamChannelOpenQueueDepth.decrementAndGet()
+            stillCountedInQueue = false
             var lastError: Exception? = null
             for (attempt in 0..2) {
                 if (attempt > 0) Thread.sleep(100L)
@@ -899,7 +918,8 @@ class DnsttVpnService : VpnService() {
             recordSlipstreamChannelOpenFailure(host, port, failure)
             throw failure
         } finally {
-            slipstreamChannelOpenSemaphore.release()
+            if (acquired) slipstreamChannelOpenSemaphore.release()
+            if (stillCountedInQueue) slipstreamChannelOpenQueueDepth.decrementAndGet()
         }
     }
 
