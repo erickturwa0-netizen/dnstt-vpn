@@ -101,6 +101,13 @@ class DnsttVpnService : VpnService() {
     // Limit concurrent Slipstream channel-open handshakes; DNS and app traffic can burst together.
     // DNSTT keeps its original channel path and is not governed by this limiter.
     private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(8, true)
+    // JSch streams must be created before CHANNEL_OPEN so the receive pipe is ready
+    // when the first SSH data packet arrives.
+    private data class OpenedSlipstreamChannel(
+        val channel: ChannelDirectTCPIP,
+        val input: java.io.InputStream,
+        val output: java.io.OutputStream
+    )
     // Bound raw QUIC->SOCKS connection handshakes just like SlipNet to avoid flooding one QUIC session.
     private val slipstreamSocksOpenSemaphore = java.util.concurrent.Semaphore(8, true)
 
@@ -822,7 +829,7 @@ class DnsttVpnService : VpnService() {
         session: com.jcraft.jsch.Session,
         host: String,
         port: Int
-    ): ChannelDirectTCPIP {
+    ): OpenedSlipstreamChannel {
         // Avoid flooding one SSH session with simultaneous CHANNEL_OPEN requests.
         // SlipNet uses the same bounded-open pattern; ETUZA's DNS worker pool can
         // otherwise create a burst of 20+ concurrent channel handshakes.
@@ -840,18 +847,29 @@ class DnsttVpnService : VpnService() {
             var lastError: Exception? = null
             for (attempt in 1..3) {
                 var candidate: ChannelDirectTCPIP? = null
+                var candidateInput: java.io.InputStream? = null
+                var candidateOutput: java.io.OutputStream? = null
                 try {
                     if (!session.isConnected) {
                         throw java.io.IOException("SSH session disconnected before opening $host:$port")
                     }
-                    candidate = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
-                    candidate.setHost(host)
-                    candidate.setPort(port)
-                    // Match SlipNet: do not add loopback origin-address metadata.
-                    candidate.connect(15000)
-                    return candidate
+                    val openedChannel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                    candidate = openedChannel
+                    openedChannel.setHost(host)
+                    openedChannel.setPort(port)
+                    // JSch's receive pipe defaults to 32 KiB. Use the larger
+                    // max_input_buffer_size configured on this Slipstream session,
+                    // and create both streams BEFORE CHANNEL_OPEN.
+                    val inputStream = openedChannel.inputStream
+                    candidateInput = inputStream
+                    val outputStream = openedChannel.outputStream
+                    candidateOutput = outputStream
+                    openedChannel.connect(15000)
+                    return OpenedSlipstreamChannel(openedChannel, inputStream, outputStream)
                 } catch (error: Exception) {
                     try { candidate?.disconnect() } catch (_: Exception) {}
+                    try { candidateInput?.close() } catch (_: Exception) {}
+                    try { candidateOutput?.close() } catch (_: Exception) {}
                     lastError = error
                     emitLog(
                         "WARN",
@@ -879,8 +897,10 @@ class DnsttVpnService : VpnService() {
             val isSlipstreamSsh = tunnelType.equals("slipstream", ignoreCase = true)
             if (isSlipstreamSsh) {
                 client.tcpNoDelay = true
-                client.receiveBufferSize = 65536
-                client.sendBufferSize = 65536
+                // Keep a larger local relay buffer so the QUIC/SSH path can absorb
+                // short bursts without forcing the app-side TCP sender to stall.
+                client.receiveBufferSize = 256 * 1024
+                client.sendBufferSize = 256 * 1024
             }
             val input = client.getInputStream()
             val output = client.getOutputStream()
@@ -970,9 +990,11 @@ class DnsttVpnService : VpnService() {
             val activeSession = session ?: throw java.io.IOException("SSH session is unavailable for the selected connection method")
             if (!activeSession.isConnected) throw java.io.IOException("SSH session is disconnected")
             relayStage = "opening SSH direct-tcpip channel"
+            var openedSlipstreamChannel: OpenedSlipstreamChannel? = null
             val activeChannel = if (isSlipstreamSsh) {
-                // Match SlipNet's proven channel-open request and retry behavior.
-                openSlipstreamDirectChannel(activeSession, host, port)
+                val opened = openSlipstreamDirectChannel(activeSession, host, port)
+                openedSlipstreamChannel = opened
+                opened.channel
             } else {
                 // Keep the existing DNSTT channel request unchanged.
                 (activeSession.openChannel("direct-tcpip") as ChannelDirectTCPIP).apply {
@@ -984,16 +1006,11 @@ class DnsttVpnService : VpnService() {
             }
             channel = activeChannel
 
-            val remoteInput: java.io.InputStream
-            val remoteOutput: java.io.OutputStream
-            if (isSlipstreamSsh) {
-                // The Slipstream helper has already received CHANNEL_OPEN_CONFIRMATION.
-                remoteInput = activeChannel.inputStream
-                remoteOutput = activeChannel.outputStream
-            } else {
-                // Preserve the existing DNSTT stream ordering and timeout exactly.
-                remoteInput = activeChannel.inputStream
-                remoteOutput = activeChannel.outputStream
+            // JSch requires these streams before CHANNEL_OPEN; the Slipstream helper
+            // creates them before connect. Preserve the existing DNSTT sequence.
+            val remoteInput = openedSlipstreamChannel?.input ?: activeChannel.inputStream
+            val remoteOutput = openedSlipstreamChannel?.output ?: activeChannel.outputStream
+            if (!isSlipstreamSsh) {
                 activeChannel.connect(45000)
             }
 
@@ -1003,10 +1020,12 @@ class DnsttVpnService : VpnService() {
 
             relayStage = "SOCKS5 bidirectional relay"
             client.soTimeout = 0
+            // Tune only Slipstream+SSH. Keep DNSTT relay buffer sizes unchanged.
+            val relayCopyBufferSize = if (isSlipstreamSsh) 64 * 1024 else 16 * 1024
             val uplink = Thread({
                 var uploaded = 0L
                 try {
-                    val buffer = ByteArray(16 * 1024)
+                    val buffer = ByteArray(relayCopyBufferSize)
                     while (true) {
                         val count = input.read(buffer)
                         if (count < 0) break
@@ -1034,7 +1053,7 @@ class DnsttVpnService : VpnService() {
             uplink.start()
 
             try {
-                val downloaded = remoteInput.copyTo(output)
+                val downloaded = remoteInput.copyTo(output, relayCopyBufferSize)
                 output.flush()
                 emitLog("INFO", "SOCKS downlink received $downloaded bytes from $requestedTarget")
             } catch (e: Exception) {
@@ -1323,6 +1342,9 @@ class DnsttVpnService : VpnService() {
                     config.setProperty("PreferredAuthentications", if (sshAuthMode == "keyboard-interactive") "keyboard-interactive" else "password")
                     config.setProperty("compression.s2c", "none")
                     config.setProperty("compression.c2s", "none")
+                    // JSch defaults to a 32 KiB receive pipe per SSH channel.
+                    // Allow up to its 1 MiB channel window on Slipstream+SSH only.
+                    config.setProperty("max_input_buffer_size", (1024 * 1024).toString())
                     attemptSession.setConfig(config)
                     attemptSession.setServerAliveInterval(15000)
                     attemptSession.setServerAliveCountMax(3)
