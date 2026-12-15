@@ -624,6 +624,11 @@ async fn forward_dns_coalesced(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Resu
         }
     };
     if response.len() < 2 {
+        let mut inflight = proxy.dns_inflight.lock().await;
+        let same_cell = inflight.get(&key).map(|entry| Arc::ptr_eq(entry, &cell)).unwrap_or(false);
+        if same_cell && Arc::strong_count(&cell) == 2 {
+            inflight.remove(&key);
+        }
         return Err(io::Error::new(io::ErrorKind::InvalidData, "DNS response is too short to contain a transaction ID"));
     }
     response[0] = dns.payload[0];
@@ -802,7 +807,11 @@ async fn maintain_dns_workers(proxy: ProxyConfig) {
                 .iter()
                 .filter_map(|(ip, pool)| {
                     let idle_ms = now.saturating_sub(pool.last_used_at_ms.load(Ordering::Relaxed));
-                    (idle_ms >= DNS_POOL_IDLE_TTL.as_millis() as u64).then_some(*ip)
+                    // One reference is owned by the map and one by the snapshot
+                    // above. Any third reference means a query still holds this pool.
+                    (idle_ms >= DNS_POOL_IDLE_TTL.as_millis() as u64
+                        && Arc::strong_count(pool) == 2)
+                        .then_some(*ip)
                 })
                 .collect::<Vec<_>>();
             stale_ips
@@ -818,10 +827,18 @@ async fn maintain_dns_workers(proxy: ProxyConfig) {
             info!("Removed idle Slipstream DNS connection pool for {ip}:53");
         }
 
+        // In-flight coalescing entries should disappear as soon as their last
+        // waiter exits. This also cleans entries left behind by cancelled requests.
+        {
+            let mut inflight = proxy.dns_inflight.lock().await;
+            inflight.retain(|_, cell| Arc::strong_count(cell) > 1);
+        }
+
         if last_metrics_report.elapsed() >= DNS_METRICS_INTERVAL {
             let pool_count = proxy.dns_pools.lock().await.len();
+            let inflight_count = proxy.dns_inflight.lock().await.len();
             info!(
-                "Slipstream DNS metrics: queries={}, ok={}, failed={}, coalesced={}, primary_failures={}, fallback={}/{}, keepalive_ok={}, keepalive_failed={}, pools_cleaned={}, pools={}, workers_active={}, adaptive_limit={}",
+                "Slipstream DNS metrics: queries={}, ok={}, failed={}, coalesced={}, primary_failures={}, fallback={}/{}, keepalive_ok={}, keepalive_failed={}, pools_cleaned={}, pools={}, inflight={}, workers_active={}, adaptive_limit={}",
                 proxy.metrics.queries.load(Ordering::Relaxed),
                 proxy.metrics.succeeded.load(Ordering::Relaxed),
                 proxy.metrics.failed.load(Ordering::Relaxed),
@@ -833,6 +850,7 @@ async fn maintain_dns_workers(proxy: ProxyConfig) {
                 proxy.metrics.keepalive_failed.load(Ordering::Relaxed),
                 proxy.metrics.pools_cleaned.load(Ordering::Relaxed),
                 pool_count,
+                inflight_count,
                 proxy.adaptive_concurrency.active(),
                 proxy.adaptive_concurrency.limit()
             );
