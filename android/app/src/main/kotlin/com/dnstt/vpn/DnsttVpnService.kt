@@ -121,7 +121,9 @@ class DnsttVpnService : VpnService() {
     private val slipstreamHostLimitRejections = AtomicLong(0)
     private val slipstreamHostGateLock = Any()
     private class SlipstreamHostGate {
-        val semaphore = java.util.concurrent.Semaphore(8, true)
+        // Allow more parallel streams per destination; the global SSH channel-open
+        // semaphore still caps concurrent handshakes at 32.
+        val semaphore = java.util.concurrent.Semaphore(24, true)
         val users = java.util.concurrent.atomic.AtomicInteger(0)
         @Volatile var lastTouchedAtMs: Long = System.currentTimeMillis()
     }
@@ -1043,7 +1045,7 @@ class DnsttVpnService : VpnService() {
             }
             slipstreamHostLimitRejections.incrementAndGet()
             maybeEmitSlipstreamMetrics()
-            throw java.net.SocketTimeoutException("Per-host Slipstream limit reached for $key (8 active connections)")
+            throw java.net.SocketTimeoutException("Per-host Slipstream limit reached for $key (24 active connections)")
         }
         gate.lastTouchedAtMs = System.currentTimeMillis()
         return gate
