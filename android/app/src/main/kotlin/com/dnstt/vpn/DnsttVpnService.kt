@@ -1101,7 +1101,7 @@ class DnsttVpnService : VpnService() {
             }
 
             // Negotiate auth with the SOCKS5 service configured behind Slipstream.
-            remoteOutput.write(if (credentialsConfigured) byteArrayOf(0x05, 0x01, 0x02) else byteArrayOf(0x05, 0x01, 0x00))
+            remoteOutput.write(if (credentialsConfigured) byteArrayOf(0x05, 0x02, 0x00, 0x02) else byteArrayOf(0x05, 0x01, 0x00))
             remoteOutput.flush()
             val greeting = readExact(remoteInput, 2)
             val selectedMethod = greeting[1].toInt() and 0xff
