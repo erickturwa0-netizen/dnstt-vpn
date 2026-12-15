@@ -53,6 +53,7 @@ pub fn start(
     proxy_host: String,
     proxy_port: u16,
     dns_over_https: bool,
+    slipstream_ssh: bool,
 ) -> Result<(), String> {
     // The duplicated TUN descriptor is transferred to Rust and always closed here.
     if RUNNING.swap(true, Ordering::SeqCst) {
@@ -109,7 +110,7 @@ pub fn start(
     *SHUTDOWN.lock() = Some(shutdown_tx);
 
     runtime.spawn(async move {
-        let result = run_tun2socks(raw_fd, mtu, proxy, shutdown_rx, started_tx).await;
+        let result = run_tun2socks(raw_fd, mtu, proxy, slipstream_ssh, shutdown_rx, started_tx).await;
         if let Err(error) = result {
             let _ = task_started_tx.send(Err(error.to_string()));
             error!("Rust TUN engine stopped with error: {error}");
@@ -150,13 +151,27 @@ async fn run_tun2socks(
     fd: RawFd,
     mtu: usize,
     proxy: ProxyConfig,
+    slipstream_ssh: bool,
     shutdown_rx: oneshot::Receiver<()>,
     started_tx: std_mpsc::SyncSender<Result<(), String>>,
 ) -> io::Result<()> {
     info!("Building Rust TUN stack (MTU from Android VpnService)");
+    // smoltcp's default per-flow TCP windows are about 320 KiB. That can cap
+    // throughput on a high-RTT DNS tunnel. Raise the window only for Slipstream+SSH;
+    // DNSTT keeps the exact historical default to avoid changing its behavior.
+    let tcp_window_size = if slipstream_ssh { 2 * 1024 * 1024 } else { 0x3FFF * 20 };
+    let relay_copy_buffer_size = if slipstream_ssh { 64 * 1024 } else { 16 * 1024 };
+    info!(
+        "TUN TCP tuning: mode={}, per-direction window={} KiB, relay copy buffer={} KiB",
+        if slipstream_ssh { "Slipstream+SSH" } else { "legacy/DNSTT" },
+        tcp_window_size / 1024,
+        relay_copy_buffer_size / 1024
+    );
     let (mut stack, tcp_runner, _udp_socket, tcp_listener) = StackBuilder::default()
         .enable_tcp(true)
         .enable_udp(false)
+        .tcp_recv_buffer_size(tcp_window_size as u32)
+        .tcp_send_buffer_size(tcp_window_size as u32)
         .mtu(mtu)
         .build()?;
 
@@ -235,7 +250,7 @@ async fn run_tun2socks(
         while let Some((stream, local_addr, remote_addr)) = tcp_listener.next().await {
             let proxy = tcp_proxy.clone();
             tokio::spawn(async move {
-                relay_tcp_stream(stream, local_addr, remote_addr, proxy).await;
+                relay_tcp_stream(stream, local_addr, remote_addr, proxy, relay_copy_buffer_size).await;
             });
         }
     });
@@ -329,12 +344,13 @@ async fn copy_and_count<R, W>(
     reader: &mut R,
     writer: &mut W,
     counter: &'static AtomicU64,
+    buffer_size: usize,
 ) -> io::Result<u64>
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    let mut buffer = vec![0u8; 16 * 1024];
+    let mut buffer = vec![0u8; buffer_size.max(1024)];
     let mut total = 0u64;
     loop {
         let read = reader.read(&mut buffer).await?;
@@ -355,6 +371,7 @@ async fn relay_tcp_stream(
     local_addr: SocketAddr,
     remote_addr: SocketAddr,
     proxy: ProxyConfig,
+    copy_buffer_size: usize,
 ) {
     match socks5_connect(&proxy, remote_addr).await {
         Ok(mut upstream) => {
@@ -366,8 +383,8 @@ async fn relay_tcp_stream(
             let (mut tun_reader, mut tun_writer) = tokio::io::split(tun_stream);
             let (mut upstream_reader, mut upstream_writer) = tokio::io::split(upstream);
             match tokio::try_join!(
-                copy_and_count(&mut tun_reader, &mut upstream_writer, &UPLOAD_BYTES),
-                copy_and_count(&mut upstream_reader, &mut tun_writer, &DOWNLOAD_BYTES),
+                copy_and_count(&mut tun_reader, &mut upstream_writer, &UPLOAD_BYTES, copy_buffer_size),
+                copy_and_count(&mut upstream_reader, &mut tun_writer, &DOWNLOAD_BYTES, copy_buffer_size),
             ) {
                 Ok((uploaded, downloaded)) => {
                     info!("TCP traffic {remote_addr}: uploaded={uploaded} downloaded={downloaded}");
@@ -441,7 +458,9 @@ async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Resul
 }
 
 async fn socks5_connect(proxy: &ProxyConfig, target: SocketAddr) -> io::Result<TcpStream> {
-    let mut stream = TcpStream::connect((proxy.host.as_str(), proxy.port)).await?;
+    let stream = TcpStream::connect((proxy.host.as_str(), proxy.port)).await?;
+    // Avoid Nagle delays on the local loopback hop into the Kotlin SOCKS relay.
+    stream.set_nodelay(true)?;
     stream.write_all(&[0x05, 0x01, 0x00]).await?;
     let mut greeting = [0u8; 2];
     stream.read_exact(&mut greeting).await?;
