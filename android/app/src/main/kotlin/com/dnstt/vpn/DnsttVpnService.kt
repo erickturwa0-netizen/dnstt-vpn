@@ -98,11 +98,17 @@ class DnsttVpnService : VpnService() {
     @Volatile private var sshSession: com.jcraft.jsch.Session? = null
     private val slipstreamSshReconnectLock = Any()
     @Volatile private var slipstreamSshMonitorThread: Thread? = null
+    @Volatile private var slipstreamSshReconnectRequested = AtomicBoolean(false)
+    private val slipstreamChannelFailureLock = Any()
+    private var slipstreamChannelFailureWindowStartMs = 0L
+    private val slipstreamChannelFailureTargets = HashSet<String>()
+    private val slipstreamCryptoProviderLock = Any()
+    @Volatile private var slipstreamBouncyCastleRegistered = false
     private var socksServer: ServerSocket? = null
     private var socksAcceptThread: Thread? = null
-    // Bound Slipstream+SSH channel-open handshakes to SlipNet's 24-slot capacity.
-    // Five persistent DNS workers reduce per-query opens; this cap absorbs app-flow bursts.
-    private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(24, true)
+    // Match SlipNet's 32 concurrent SSH channel-open slots. The permit only covers
+    // CHANNEL_OPEN handshakes and is released as soon as the remote channel is ready.
+    private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(32, true)
     // JSch streams must be created before CHANNEL_OPEN so the receive pipe is ready
     // when the first SSH data packet arrives.
     private data class OpenedSlipstreamChannel(
@@ -835,9 +841,15 @@ class DnsttVpnService : VpnService() {
         host: String,
         port: Int
     ): OpenedSlipstreamChannel {
-        // Avoid flooding one SSH session with simultaneous CHANNEL_OPEN requests.
-        // SlipNet uses the same bounded-open pattern; ETUZA's DNS worker pool can
-        // otherwise create a burst of 20+ concurrent channel handshakes.
+        if (slipstreamSshReconnectRequested.get()) {
+            throw java.io.IOException("Slipstream SSH is recovering after repeated channel-open failures")
+        }
+        if (!session.isConnected) {
+            throw java.io.IOException("SSH session disconnected before opening $host:$port")
+        }
+
+        // Match SlipNet: bounded 32-slot open queue, three short retries, and release
+        // the slot immediately after CHANNEL_OPEN succeeds (not for the life of TCP).
         val acquired = try {
             slipstreamChannelOpenSemaphore.tryAcquire(30, java.util.concurrent.TimeUnit.SECONDS)
         } catch (interrupted: InterruptedException) {
@@ -850,11 +862,13 @@ class DnsttVpnService : VpnService() {
 
         try {
             var lastError: Exception? = null
-            for (attempt in 1..3) {
+            for (attempt in 0..2) {
+                if (attempt > 0) Thread.sleep(100L)
                 var candidate: ChannelDirectTCPIP? = null
-                var candidateInput: java.io.InputStream? = null
-                var candidateOutput: java.io.OutputStream? = null
                 try {
+                    if (slipstreamSshReconnectRequested.get()) {
+                        throw java.io.IOException("Slipstream SSH channel circuit is open; reconnect is pending")
+                    }
                     if (!session.isConnected) {
                         throw java.io.IOException("SSH session disconnected before opening $host:$port")
                     }
@@ -862,31 +876,67 @@ class DnsttVpnService : VpnService() {
                     candidate = openedChannel
                     openedChannel.setHost(host)
                     openedChannel.setPort(port)
-                    // JSch's receive pipe defaults to 32 KiB. Use the larger
-                    // max_input_buffer_size configured on this Slipstream session,
-                    // and create both streams BEFORE CHANNEL_OPEN.
-                    val inputStream = openedChannel.inputStream
-                    candidateInput = inputStream
-                    val outputStream = openedChannel.outputStream
-                    candidateOutput = outputStream
+                    // Match SlipNet's channel lifecycle: complete CHANNEL_OPEN first,
+                    // then obtain the data streams for the established channel.
                     openedChannel.connect(15000)
+                    val inputStream = openedChannel.inputStream
+                    val outputStream = openedChannel.outputStream
+                    recordSlipstreamChannelOpenSuccess()
                     return OpenedSlipstreamChannel(openedChannel, inputStream, outputStream)
                 } catch (error: Exception) {
                     try { candidate?.disconnect() } catch (_: Exception) {}
-                    try { candidateInput?.close() } catch (_: Exception) {}
-                    try { candidateOutput?.close() } catch (_: Exception) {}
                     lastError = error
                     emitLog(
                         "WARN",
-                        "Slipstream direct-tcpip attempt $attempt/3 failed for $host:$port: ${error.message}"
+                        "Slipstream direct-tcpip attempt ${attempt + 1}/3 failed for $host:$port: ${error.message}"
                     )
-                    if (!session.isConnected || attempt == 3) throw error
-                    Thread.sleep(250L * attempt)
+                    if (!session.isConnected || attempt == 2) {
+                        recordSlipstreamChannelOpenFailure(host, port, error)
+                        throw error
+                    }
                 }
             }
-            throw lastError ?: java.io.IOException("Could not open SSH direct-tcpip channel to $host:$port")
+            val failure = lastError ?: java.io.IOException("Could not open SSH direct-tcpip channel to $host:$port")
+            recordSlipstreamChannelOpenFailure(host, port, failure)
+            throw failure
         } finally {
             slipstreamChannelOpenSemaphore.release()
+        }
+    }
+
+    /**
+     * A connected JSch session can still be unusable when repeated direct-tcpip
+     * opens are rejected. Track distinct failed destinations in a short window;
+     * broad failures request a fresh SSH session instead of leaving TUN attached
+     * to a half-dead session that only reports isConnected=true.
+     */
+    private fun recordSlipstreamChannelOpenFailure(host: String, port: Int, error: Exception) {
+        val message = (error.message ?: "").lowercase()
+        if (!message.contains("channel is not opened")) return
+        val now = System.currentTimeMillis()
+        var shouldRequestRecovery = false
+        synchronized(slipstreamChannelFailureLock) {
+            if (slipstreamChannelFailureWindowStartMs == 0L ||
+                now - slipstreamChannelFailureWindowStartMs > 10_000L
+            ) {
+                slipstreamChannelFailureWindowStartMs = now
+                slipstreamChannelFailureTargets.clear()
+            }
+            slipstreamChannelFailureTargets.add("$host:$port")
+            shouldRequestRecovery = slipstreamChannelFailureTargets.size >= 5
+        }
+        if (shouldRequestRecovery && slipstreamSshReconnectRequested.compareAndSet(false, true)) {
+            emitLog(
+                "WARN",
+                "Slipstream SSH channel circuit opened: direct-tcpip failed for at least 5 different destinations in 10 seconds; reconnecting SSH without restarting TUN"
+            )
+        }
+    }
+
+    private fun recordSlipstreamChannelOpenSuccess() {
+        synchronized(slipstreamChannelFailureLock) {
+            slipstreamChannelFailureWindowStartMs = 0L
+            slipstreamChannelFailureTargets.clear()
         }
     }
 
@@ -1251,7 +1301,31 @@ class DnsttVpnService : VpnService() {
      * raw Slipstream TCP listener. The local SOCKS listener and Rust TUN remain up.
      * DNSTT continues to use its original one-shot SSH lifecycle.
      */
+    private fun registerSlipstreamCryptoProvider() {
+        if (slipstreamBouncyCastleRegistered) return
+        synchronized(slipstreamCryptoProviderLock) {
+            if (slipstreamBouncyCastleRegistered) return
+            try {
+                val provider = org.bouncycastle.jce.provider.BouncyCastleProvider()
+                if (java.security.Security.getProvider(provider.name) == null) {
+                    java.security.Security.addProvider(provider)
+                }
+                slipstreamBouncyCastleRegistered = java.security.Security.getProvider(provider.name) != null
+                if (!slipstreamBouncyCastleRegistered) {
+                    emitLog("WARN", "BouncyCastle provider was not registered; curve25519 may be unavailable on this Android device")
+                }
+            } catch (error: Exception) {
+                emitLog("WARN", "Could not register BouncyCastle for Slipstream SSH: ${error.message}")
+            }
+        }
+    }
+
+    /**
+     * Match SlipNet's modern JSch setup for Slipstream+SSH only. DNSTT's
+     * authentication and session configuration remain on their existing path.
+     */
     private fun createSlipstreamSshSession(timeoutMs: Int): com.jcraft.jsch.Session {
+        registerSlipstreamCryptoProvider()
         val candidate = JSch().getSession(sshUsername, "127.0.0.1", slipstreamLocalPort)
         if (sshAuthMode == "keyboard-interactive") {
             candidate.setUserInfo(SinglePasswordKeyboardInteractive(sshPassword))
@@ -1267,6 +1341,21 @@ class DnsttVpnService : VpnService() {
         config.setProperty("compression.s2c", "none")
         config.setProperty("compression.c2s", "none")
         config.setProperty("max_input_buffer_size", (2 * 1024 * 1024).toString())
+        // Per-session cipher/KEX preferences mirror SlipNet without changing the
+        // global JSch settings used by the DNSTT path.
+        config.setProperty(
+            "kex",
+            "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256"
+        )
+        config.setProperty("CheckKexes", "")
+        config.setProperty(
+            "cipher.s2c",
+            "aes128-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes256-ctr"
+        )
+        config.setProperty(
+            "cipher.c2s",
+            "aes128-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes256-ctr"
+        )
         candidate.setConfig(config)
         candidate.setServerAliveInterval(15000)
         candidate.setServerAliveCountMax(3)
@@ -1287,14 +1376,24 @@ class DnsttVpnService : VpnService() {
                 try {
                     Thread.sleep(2000L)
                     if (!shouldRun.get()) break
-                    if (sshSession?.isConnected == true) {
+                    if (sshSession?.isConnected == true && !slipstreamSshReconnectRequested.get()) {
                         retryDelayMs = 1000L
                         continue
                     }
 
                     synchronized(slipstreamSshReconnectLock) {
-                        if (!shouldRun.get() || sshSession?.isConnected == true) return@synchronized
-                        emitLog("WARN", "Slipstream SSH session disconnected; attempting to restore SSH without restarting TUN")
+                        if (!shouldRun.get() ||
+                            (sshSession?.isConnected == true && !slipstreamSshReconnectRequested.get())
+                        ) return@synchronized
+                        val disconnected = sshSession?.isConnected != true
+                        emitLog(
+                            "WARN",
+                            if (disconnected) {
+                                "Slipstream SSH session disconnected; attempting to restore SSH without restarting TUN"
+                            } else {
+                                "Slipstream SSH channel circuit is open; replacing the connected-but-unhealthy SSH session without restarting TUN"
+                            }
+                        )
                         var restored = false
                         for (attempt in 1..5) {
                             if (!shouldRun.get()) break
@@ -1307,6 +1406,8 @@ class DnsttVpnService : VpnService() {
                                 }
                                 val previous = sshSession
                                 sshSession = candidate
+                                slipstreamSshReconnectRequested.set(false)
+                                recordSlipstreamChannelOpenSuccess()
                                 try { previous?.disconnect() } catch (_: Exception) {}
                                 emitLog("INFO", "Slipstream SSH session restored successfully (attempt $attempt/5); existing SOCKS listener and TUN retained")
                                 restored = true
@@ -1434,34 +1535,17 @@ class DnsttVpnService : VpnService() {
                 // has completed its first bidirectional stream.
                 var connectedSlipstreamSession: com.jcraft.jsch.Session? = null
                 for (attempt in 1..3) {
-                    val attemptSession = JSch().getSession(sshUsername, "127.0.0.1", slipstreamLocalPort)
-                    if (sshAuthMode == "keyboard-interactive") {
-                        attemptSession.setUserInfo(SinglePasswordKeyboardInteractive(sshPassword))
-                    } else {
-                        attemptSession.setPassword(sshPassword)
-                    }
-                    val config = Properties()
-                    config.setProperty("StrictHostKeyChecking", "no")
-                    config.setProperty("PreferredAuthentications", if (sshAuthMode == "keyboard-interactive") "keyboard-interactive" else "password")
-                    config.setProperty("compression.s2c", "none")
-                    config.setProperty("compression.c2s", "none")
-                    // Give each Slipstream+SSH channel enough receive-pipe space to
-                    // avoid fighting the larger TCP window. DNSTT keeps its original JSch defaults.
-                    config.setProperty("max_input_buffer_size", (2 * 1024 * 1024).toString())
-                    attemptSession.setConfig(config)
-                    attemptSession.setServerAliveInterval(15000)
-                    attemptSession.setServerAliveCountMax(3)
-
+                    var attemptSession: com.jcraft.jsch.Session? = null
                     try {
                         emitLog("INFO", "Waiting for SSH banner and authentication through Slipstream (attempt $attempt/3; 45-second timeout)")
-                        attemptSession.connect(45000)
+                        attemptSession = createSlipstreamSshSession(45000)
                         if (!attemptSession.isConnected) {
                             throw IllegalStateException("SSH authentication did not establish through Slipstream")
                         }
                         connectedSlipstreamSession = attemptSession
                         break
                     } catch (error: Exception) {
-                        try { attemptSession.disconnect() } catch (_: Exception) {}
+                        try { attemptSession?.disconnect() } catch (_: Exception) {}
                         emitLog("WARN", "SSH over Slipstream attempt " + attempt + "/3 failed: " +
                             error.javaClass.simpleName + ": " + (error.message ?: "unknown error"))
                         if (!isRetryableSshPathFailure(error) || attempt == 3) throw error
