@@ -1020,10 +1020,12 @@ class DnsttVpnService : VpnService() {
 
             relayStage = "SOCKS5 bidirectional relay"
             client.soTimeout = 0
+            // Tune only Slipstream+SSH. Keep DNSTT relay buffer sizes unchanged.
+            val relayCopyBufferSize = if (isSlipstreamSsh) 64 * 1024 else 16 * 1024
             val uplink = Thread({
                 var uploaded = 0L
                 try {
-                    val buffer = ByteArray(64 * 1024)
+                    val buffer = ByteArray(relayCopyBufferSize)
                     while (true) {
                         val count = input.read(buffer)
                         if (count < 0) break
@@ -1051,7 +1053,7 @@ class DnsttVpnService : VpnService() {
             uplink.start()
 
             try {
-                val downloaded = remoteInput.copyTo(output, 64 * 1024)
+                val downloaded = remoteInput.copyTo(output, relayCopyBufferSize)
                 output.flush()
                 emitLog("INFO", "SOCKS downlink received $downloaded bytes from $requestedTarget")
             } catch (e: Exception) {
