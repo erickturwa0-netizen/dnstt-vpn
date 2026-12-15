@@ -108,7 +108,7 @@ class DnsttVpnService : VpnService() {
     private var socksAcceptThread: Thread? = null
     // Match SlipNet's 32 concurrent SSH channel-open slots. The permit only covers
     // CHANNEL_OPEN handshakes and is released as soon as the remote channel is ready.
-    private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(32, true)
+    private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(32)
     // Keep the opened channel and its streams together for the bidirectional relay.
     private data class OpenedSlipstreamChannel(
         val channel: ChannelDirectTCPIP,
