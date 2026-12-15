@@ -98,9 +98,9 @@ class DnsttVpnService : VpnService() {
     private var sshSession: com.jcraft.jsch.Session? = null
     private var socksServer: ServerSocket? = null
     private var socksAcceptThread: Thread? = null
-    // Limit concurrent Slipstream channel-open handshakes; DNS and app traffic can burst together.
-    // DNSTT keeps its original channel path and is not governed by this limiter.
-    private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(8, true)
+    // Bound Slipstream+SSH channel-open handshakes to SlipNet's 24-slot capacity.
+    // Five persistent DNS workers reduce per-query opens; this cap absorbs app-flow bursts.
+    private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(24, true)
     // JSch streams must be created before CHANNEL_OPEN so the receive pipe is ready
     // when the first SSH data packet arrives.
     private data class OpenedSlipstreamChannel(
@@ -894,7 +894,8 @@ class DnsttVpnService : VpnService() {
             // Slipstream + SSH uses the same proven channel lifecycle as SlipNet:
             // keep the local relay socket low-latency and only attach JSch streams
             // after the remote direct-tcpip channel has been accepted.
-            val isSlipstreamSsh = tunnelType.equals("slipstream", ignoreCase = true)
+            val isSlipstreamSsh = tunnelType.equals("slipstream", ignoreCase = true) &&
+                slipstreamConnectionMethod == "ssh"
             if (isSlipstreamSsh) {
                 client.tcpNoDelay = true
                 // Keep a larger local relay buffer so the QUIC/SSH path can absorb
@@ -1342,9 +1343,9 @@ class DnsttVpnService : VpnService() {
                     config.setProperty("PreferredAuthentications", if (sshAuthMode == "keyboard-interactive") "keyboard-interactive" else "password")
                     config.setProperty("compression.s2c", "none")
                     config.setProperty("compression.c2s", "none")
-                    // JSch defaults to a 32 KiB receive pipe per SSH channel.
-                    // Allow up to its 1 MiB channel window on Slipstream+SSH only.
-                    config.setProperty("max_input_buffer_size", (1024 * 1024).toString())
+                    // Give each Slipstream+SSH channel enough receive-pipe space to
+                    // avoid fighting the larger TCP window. DNSTT keeps its original JSch defaults.
+                    config.setProperty("max_input_buffer_size", (2 * 1024 * 1024).toString())
                     attemptSession.setConfig(config)
                     attemptSession.setServerAliveInterval(15000)
                     attemptSession.setServerAliveCountMax(3)
@@ -1520,7 +1521,8 @@ class DnsttVpnService : VpnService() {
         // before falling back to DNS-over-TCP, adding avoidable latency on DNS tunnels.
         // This does not change Slipstream's outer QUIC-over-DNS transport.
         val useDohForAppDns = false
-        if (!rustTunEngine.start(duplicateFd, activeMtu, proxyHost, proxyPort, useDohForAppDns)) {
+        val isSlipstreamSsh = tunnelType.equals("slipstream", ignoreCase = true) && slipstreamConnectionMethod == "ssh"
+        if (!rustTunEngine.start(duplicateFd, activeMtu, proxyHost, proxyPort, useDohForAppDns, isSlipstreamSsh)) {
             throw IllegalStateException("Rust TUN-to-SOCKS5 engine failed to start")
         }
         startTrafficStats()

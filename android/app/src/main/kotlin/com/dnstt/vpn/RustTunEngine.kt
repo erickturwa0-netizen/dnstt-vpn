@@ -19,13 +19,13 @@ class RustTunEngine {
     }
 
     @Synchronized
-    fun start(tunFd: Int, mtu: Int, socksHost: String, socksPort: Int, dnsOverHttps: Boolean): Boolean {
+    fun start(tunFd: Int, mtu: Int, socksHost: String, socksPort: Int, dnsOverHttps: Boolean, slipstreamSsh: Boolean = false): Boolean {
         if (running) {
             Log.w(TAG, "Rust TUN engine is already running")
             return false
         }
         val result = try {
-            nativeStart(tunFd, mtu, socksHost, socksPort, if (dnsOverHttps) 1 else 0)
+            nativeStart(tunFd, mtu, socksHost, socksPort, if (dnsOverHttps) 1 else 0, if (slipstreamSsh) 1 else 0)
         } catch (error: Throwable) {
             Log.e(TAG, "Native Rust engine start failed", error)
             return false
@@ -63,7 +63,8 @@ class RustTunEngine {
         mtu: Int,
         socksHost: String,
         socksPort: Int,
-        dnsOverHttps: Int
+        dnsOverHttps: Int,
+        slipstreamSsh: Int
     ): Int
 
     private external fun nativeStop()

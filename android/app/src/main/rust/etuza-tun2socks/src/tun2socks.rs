@@ -3,11 +3,12 @@ use log::{error, info, warn};
 use netstack_smoltcp::{AnyIpPktFrame, StackBuilder};
 use parking_lot::Mutex;
 use reqwest::Client;
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::fd::{IntoRawFd, OwnedFd, RawFd};
 use std::os::raw::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +23,16 @@ static DOWNLOAD_BYTES: AtomicU64 = AtomicU64::new(0);
 
 const DNS_WORKERS: usize = 20;
 const DNS_WORK_CHANNEL_CAPACITY: usize = 50;
+const DNS_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(40);
+const DNS_KEEPALIVE_QUERY: [u8; 17] = [
+    0x00, 0x00, // ID
+    0x01, 0x00, // standard recursive query
+    0x00, 0x01, // one question
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // no answers/authority/additional
+    0x00,       // root name
+    0x00, 0x01, // A
+    0x00, 0x01, // IN
+];
 
 #[derive(Clone)]
 struct ProxyConfig {
@@ -29,6 +40,24 @@ struct ProxyConfig {
     port: u16,
     dns_over_https: bool,
     doh_client: Option<Client>,
+    persistent_dns_pool: bool,
+    // Reuse persistent SSH direct-tcpip streams for DNS-over-TCP instead
+    // opening a brand-new SOCKS/SSH channel for every DNS query.
+    dns_pools: Arc<tokio::sync::Mutex<HashMap<Ipv4Addr, Arc<DnsWorkerPool>>>>,
+}
+
+struct DnsWorkerPool {
+    connections: Vec<tokio::sync::Mutex<Option<TcpStream>>>,
+    next: AtomicUsize,
+}
+
+impl DnsWorkerPool {
+    fn new() -> Self {
+        Self {
+            connections: (0..5).map(|_| tokio::sync::Mutex::new(None)).collect(),
+            next: AtomicUsize::new(0),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -53,6 +82,7 @@ pub fn start(
     proxy_host: String,
     proxy_port: u16,
     dns_over_https: bool,
+    slipstream_ssh: bool,
 ) -> Result<(), String> {
     // The duplicated TUN descriptor is transferred to Rust and always closed here.
     if RUNNING.swap(true, Ordering::SeqCst) {
@@ -94,7 +124,7 @@ pub fn start(
     } else {
         None
     };
-    let proxy = ProxyConfig { host: proxy_host, port: proxy_port, dns_over_https, doh_client };
+    let proxy = ProxyConfig { host: proxy_host, port: proxy_port, dns_over_https, doh_client, persistent_dns_pool: slipstream_ssh, dns_pools: Arc::new(tokio::sync::Mutex::new(HashMap::new())) };
 
     let raw_fd = fd.into_raw_fd();
     unsafe {
@@ -109,7 +139,7 @@ pub fn start(
     *SHUTDOWN.lock() = Some(shutdown_tx);
 
     runtime.spawn(async move {
-        let result = run_tun2socks(raw_fd, mtu, proxy, shutdown_rx, started_tx).await;
+        let result = run_tun2socks(raw_fd, mtu, proxy, slipstream_ssh, shutdown_rx, started_tx).await;
         if let Err(error) = result {
             let _ = task_started_tx.send(Err(error.to_string()));
             error!("Rust TUN engine stopped with error: {error}");
@@ -150,13 +180,27 @@ async fn run_tun2socks(
     fd: RawFd,
     mtu: usize,
     proxy: ProxyConfig,
+    slipstream_ssh: bool,
     shutdown_rx: oneshot::Receiver<()>,
     started_tx: std_mpsc::SyncSender<Result<(), String>>,
 ) -> io::Result<()> {
     info!("Building Rust TUN stack (MTU from Android VpnService)");
+    // smoltcp's default per-flow TCP windows are about 320 KiB. That can cap
+    // throughput on a high-RTT DNS tunnel. Raise the window only for Slipstream+SSH;
+    // DNSTT keeps the exact historical default to avoid changing its behavior.
+    let tcp_window_size = if slipstream_ssh { 2 * 1024 * 1024 } else { 0x3FFF * 20 };
+    let relay_copy_buffer_size = if slipstream_ssh { 64 * 1024 } else { 16 * 1024 };
+    info!(
+        "TUN TCP tuning: mode={}, per-direction window={} KiB, relay copy buffer={} KiB",
+        if slipstream_ssh { "Slipstream+SSH" } else { "legacy/DNSTT" },
+        tcp_window_size / 1024,
+        relay_copy_buffer_size / 1024
+    );
     let (mut stack, tcp_runner, _udp_socket, tcp_listener) = StackBuilder::default()
         .enable_tcp(true)
         .enable_udp(false)
+        .tcp_recv_buffer_size(tcp_window_size as u32)
+        .tcp_send_buffer_size(tcp_window_size as u32)
         .mtu(mtu)
         .build()?;
 
@@ -168,6 +212,11 @@ async fn run_tun2socks(
     let (dns_tx, mut dns_rx) = mpsc::channel::<DnsPacket>(DNS_WORK_CHANNEL_CAPACITY);
 
     // Keep at most 20 DNS exchanges active and buffer no more than 50 queued queries.
+    let dns_keepalive_task = if proxy.persistent_dns_pool {
+        Some(tokio::spawn(maintain_dns_workers(proxy.clone())))
+    } else {
+        None
+    };
     let dns_proxy = proxy.clone();
     let dns_egress = egress_tx.clone();
     let dns_workers_task = tokio::spawn(async move {
@@ -235,7 +284,7 @@ async fn run_tun2socks(
         while let Some((stream, local_addr, remote_addr)) = tcp_listener.next().await {
             let proxy = tcp_proxy.clone();
             tokio::spawn(async move {
-                relay_tcp_stream(stream, local_addr, remote_addr, proxy).await;
+                relay_tcp_stream(stream, local_addr, remote_addr, proxy, relay_copy_buffer_size).await;
             });
         }
     });
@@ -319,6 +368,9 @@ async fn run_tun2socks(
     RUNNING.store(false, Ordering::SeqCst);
     runner_task.abort();
     dns_workers_task.abort();
+    if let Some(task) = dns_keepalive_task {
+        task.abort();
+    }
     stack_task.abort();
     tcp_task.abort();
     writer_task.abort();
@@ -329,12 +381,13 @@ async fn copy_and_count<R, W>(
     reader: &mut R,
     writer: &mut W,
     counter: &'static AtomicU64,
+    buffer_size: usize,
 ) -> io::Result<u64>
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    let mut buffer = vec![0u8; 16 * 1024];
+    let mut buffer = vec![0u8; buffer_size.max(1024)];
     let mut total = 0u64;
     loop {
         let read = reader.read(&mut buffer).await?;
@@ -355,6 +408,7 @@ async fn relay_tcp_stream(
     local_addr: SocketAddr,
     remote_addr: SocketAddr,
     proxy: ProxyConfig,
+    copy_buffer_size: usize,
 ) {
     match socks5_connect(&proxy, remote_addr).await {
         Ok(mut upstream) => {
@@ -366,8 +420,8 @@ async fn relay_tcp_stream(
             let (mut tun_reader, mut tun_writer) = tokio::io::split(tun_stream);
             let (mut upstream_reader, mut upstream_writer) = tokio::io::split(upstream);
             match tokio::try_join!(
-                copy_and_count(&mut tun_reader, &mut upstream_writer, &UPLOAD_BYTES),
-                copy_and_count(&mut upstream_reader, &mut tun_writer, &DOWNLOAD_BYTES),
+                copy_and_count(&mut tun_reader, &mut upstream_writer, &UPLOAD_BYTES, copy_buffer_size),
+                copy_and_count(&mut upstream_reader, &mut tun_writer, &DOWNLOAD_BYTES, copy_buffer_size),
             ) {
                 Ok((uploaded, downloaded)) => {
                     info!("TCP traffic {remote_addr}: uploaded={uploaded} downloaded={downloaded}");
@@ -418,30 +472,150 @@ async fn forward_dns_over_https(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Res
     Ok(response.to_vec())
 }
 
-async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>> {
-    let target = SocketAddr::new(IpAddr::V4(dns.destination_ip), 53);
-    let mut stream = socks5_connect(proxy, target).await?;
-    let length = u16::try_from(dns.payload.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "DNS packet too large"))?;
-    stream.write_all(&length.to_be_bytes()).await?;
-    stream.write_all(&dns.payload).await?;
-    stream.flush().await?;
+async fn maintain_dns_workers(proxy: ProxyConfig) {
+    loop {
+        tokio::time::sleep(DNS_KEEPALIVE_INTERVAL).await;
+        let pools = {
+            let pools = proxy.dns_pools.lock().await;
+            pools.values().cloned().collect::<Vec<_>>()
+        };
 
-    let mut size = [0u8; 2];
-    stream.read_exact(&mut size).await?;
-    let response_length = u16::from_be_bytes(size) as usize;
-    if response_length == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Empty DNS response"));
+        for pool in pools {
+            for (index, connection) in pool.connections.iter().enumerate() {
+                let mut slot = connection.lock().await;
+                let Some(stream) = slot.as_mut() else {
+                    continue;
+                };
+
+                let probe = async {
+                    stream.write_all(&(DNS_KEEPALIVE_QUERY.len() as u16).to_be_bytes()).await?;
+                    stream.write_all(&DNS_KEEPALIVE_QUERY).await?;
+                    stream.flush().await?;
+
+                    let mut size = [0u8; 2];
+                    stream.read_exact(&mut size).await?;
+                    let response_length = u16::from_be_bytes(size) as usize;
+                    if response_length == 0 {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "Empty DNS keepalive response"));
+                    }
+                    let mut response = vec![0u8; response_length];
+                    stream.read_exact(&mut response).await?;
+                    Ok::<(), io::Error>(())
+                }
+                .await;
+
+                if let Err(error) = probe {
+                    warn!("DNS worker keepalive failed on slot {}: {}; worker will reconnect on demand", index + 1, error);
+                    *slot = None;
+                }
+            }
+        }
     }
-    let mut response = vec![0u8; response_length];
-    stream.read_exact(&mut response).await?;
-    UPLOAD_BYTES.fetch_add(dns.payload.len() as u64, Ordering::Relaxed);
-    DOWNLOAD_BYTES.fetch_add(response.len() as u64, Ordering::Relaxed);
-    Ok(response)
+}
+
+async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>> {
+    if !proxy.persistent_dns_pool {
+        // Preserve the original one-shot DNS TCP connection for DNSTT and every
+        // non-Slipstream mode. Persistent workers are Slipstream+SSH-only.
+        let target = SocketAddr::new(IpAddr::V4(dns.destination_ip), 53);
+        let mut stream = socks5_connect(proxy, target).await?;
+        let length = u16::try_from(dns.payload.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "DNS packet too large"))?;
+        stream.write_all(&length.to_be_bytes()).await?;
+        stream.write_all(&dns.payload).await?;
+        stream.flush().await?;
+
+        let mut size = [0u8; 2];
+        stream.read_exact(&mut size).await?;
+        let response_length = u16::from_be_bytes(size) as usize;
+        if response_length == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Empty DNS response"));
+        }
+        let mut response = vec![0u8; response_length];
+        stream.read_exact(&mut response).await?;
+        UPLOAD_BYTES.fetch_add(dns.payload.len() as u64, Ordering::Relaxed);
+        DOWNLOAD_BYTES.fetch_add(response.len() as u64, Ordering::Relaxed);
+        return Ok(response);
+    }
+
+    let target_ip = dns.destination_ip;
+    let pool = {
+        let mut pools = proxy.dns_pools.lock().await;
+        pools
+            .entry(target_ip)
+            .or_insert_with(|| Arc::new(DnsWorkerPool::new()))
+            .clone()
+    };
+    let slot_index = pool.next.fetch_add(1, Ordering::Relaxed) % pool.connections.len();
+    let target = SocketAddr::new(IpAddr::V4(target_ip), 53);
+    let query_length = u16::try_from(dns.payload.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "DNS packet too large"))?;
+
+    // Retry once with a fresh channel if an idle DNS TCP worker was closed by
+    // the resolver or SSH server. A failed/partially-used stream is discarded.
+    let mut last_error: Option<io::Error> = None;
+    for attempt in 0..2 {
+        let mut slot = pool.connections[slot_index].lock().await;
+        if slot.is_none() {
+            match socks5_connect(proxy, target).await {
+                Ok(stream) => {
+                    info!("DNS worker connected to {target} (slot {})", slot_index + 1);
+                    *slot = Some(stream);
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    continue;
+                }
+            }
+        }
+
+        let exchange = async {
+            let stream = slot.as_mut().expect("DNS worker stream was just initialized");
+            stream.write_all(&query_length.to_be_bytes()).await?;
+            stream.write_all(&dns.payload).await?;
+            stream.flush().await?;
+
+            let mut size = [0u8; 2];
+            stream.read_exact(&mut size).await?;
+            let response_length = u16::from_be_bytes(size) as usize;
+            if response_length == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Empty DNS response"));
+            }
+            let mut response = vec![0u8; response_length];
+            stream.read_exact(&mut response).await?;
+            Ok::<Vec<u8>, io::Error>(response)
+        }
+        .await;
+
+        match exchange {
+            Ok(response) => {
+                UPLOAD_BYTES.fetch_add(dns.payload.len() as u64, Ordering::Relaxed);
+                DOWNLOAD_BYTES.fetch_add(response.len() as u64, Ordering::Relaxed);
+                return Ok(response);
+            }
+            Err(error) => {
+                *slot = None;
+                last_error = Some(error);
+                if attempt == 0 {
+                    warn!("DNS worker {} to {target} failed; reconnecting once", slot_index + 1);
+                }
+            }
+        }
+    }
+
+    Err(last_error.unwrap_or_else(|| io::Error::new(
+        io::ErrorKind::NotConnected,
+        "No persistent DNS worker connection became available",
+    )))
 }
 
 async fn socks5_connect(proxy: &ProxyConfig, target: SocketAddr) -> io::Result<TcpStream> {
     let mut stream = TcpStream::connect((proxy.host.as_str(), proxy.port)).await?;
+    // Avoid Nagle delays only on Slipstream+SSH's local loopback relay.
+    // DNSTT retains the original Tokio TCP socket defaults.
+    if proxy.persistent_dns_pool {
+        stream.set_nodelay(true)?;
+    }
     stream.write_all(&[0x05, 0x01, 0x00]).await?;
     let mut greeting = [0u8; 2];
     stream.read_exact(&mut greeting).await?;
