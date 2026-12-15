@@ -111,6 +111,23 @@ class DnsttVpnService : VpnService() {
     private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(32, true)
     private val slipstreamChannelOpenQueueDepth = java.util.concurrent.atomic.AtomicInteger(0)
     private val slipstreamMaxQueuedChannelOpens = 64
+    // Adaptive cap applies only to concurrent SSH CHANNEL_OPEN handshakes. The
+    // semaphore remains the hard ceiling; the target moves between 8 and 32.
+    private val slipstreamAdaptiveChannelActive = java.util.concurrent.atomic.AtomicInteger(0)
+    private val slipstreamAdaptiveChannelLimit = java.util.concurrent.atomic.AtomicInteger(32)
+    private val slipstreamChannelOpenSuccessStreak = java.util.concurrent.atomic.AtomicInteger(0)
+    private val slipstreamChannelOpensSucceeded = AtomicLong(0)
+    private val slipstreamChannelOpensFailed = AtomicLong(0)
+    private val slipstreamHostLimitRejections = AtomicLong(0)
+    private val slipstreamHostGateLock = Any()
+    private class SlipstreamHostGate {
+        val semaphore = java.util.concurrent.Semaphore(8, true)
+        val users = java.util.concurrent.atomic.AtomicInteger(0)
+        @Volatile var lastTouchedAtMs: Long = System.currentTimeMillis()
+    }
+    private val slipstreamHostGates = HashMap<String, SlipstreamHostGate>()
+    @Volatile private var slipstreamLastMetricsAtMs = 0L
+    @Volatile private var slipstreamLastHostCleanupAtMs = 0L
     // Keep the opened channel and its streams together for the bidirectional relay.
     private data class OpenedSlipstreamChannel(
         val channel: ChannelDirectTCPIP,
@@ -861,6 +878,7 @@ class DnsttVpnService : VpnService() {
 
         var acquired = false
         var stillCountedInQueue = true
+        var adaptiveSlotAcquired = false
         try {
             // Progressive admission pacing: as the wait queue grows, slow new
             // channel-open attempts (4 ms per waiter, capped at 200 ms).
@@ -879,6 +897,12 @@ class DnsttVpnService : VpnService() {
             }
             slipstreamChannelOpenQueueDepth.decrementAndGet()
             stillCountedInQueue = false
+            adaptiveSlotAcquired = acquireAdaptiveSlipstreamChannelSlot(30_000L)
+            if (!adaptiveSlotAcquired) {
+                throw java.net.SocketTimeoutException(
+                    "Timed out waiting for adaptive Slipstream SSH channel capacity (limit=${slipstreamAdaptiveChannelLimit.get()})"
+                )
+            }
             var lastError: Exception? = null
             for (attempt in 0..2) {
                 if (attempt > 0) Thread.sleep(100L)
@@ -918,6 +942,7 @@ class DnsttVpnService : VpnService() {
             recordSlipstreamChannelOpenFailure(host, port, failure)
             throw failure
         } finally {
+            if (adaptiveSlotAcquired) slipstreamAdaptiveChannelActive.decrementAndGet()
             if (acquired) slipstreamChannelOpenSemaphore.release()
             if (stillCountedInQueue) slipstreamChannelOpenQueueDepth.decrementAndGet()
         }
@@ -930,8 +955,18 @@ class DnsttVpnService : VpnService() {
      * to a half-dead session that only reports isConnected=true.
      */
     private fun recordSlipstreamChannelOpenFailure(host: String, port: Int, error: Exception) {
+        slipstreamChannelOpensFailed.incrementAndGet()
         val message = (error.message ?: "").lowercase()
-        if (!message.contains("channel is not opened")) return
+        if (!message.contains("channel is not opened")) {
+            maybeEmitSlipstreamMetrics()
+            return
+        }
+        slipstreamChannelOpenSuccessStreak.set(0)
+        val previousLimit = slipstreamAdaptiveChannelLimit.get()
+        val reducedLimit = slipstreamAdaptiveChannelLimit.updateAndGet { current -> (current - 4).coerceAtLeast(8) }
+        if (reducedLimit < previousLimit) {
+            emitLog("WARN", "Slipstream adaptive channel concurrency reduced from $previousLimit to $reducedLimit after channel-open failures")
+        }
         val now = System.currentTimeMillis()
         var shouldRequestRecovery = false
         synchronized(slipstreamChannelFailureLock) {
@@ -952,15 +987,110 @@ class DnsttVpnService : VpnService() {
         }
     }
 
-    private fun recordSlipstreamChannelOpenSuccess() {
+    private fun recordSlipstreamChannelOpenSuccess(countAsChannelOpen: Boolean = true) {
+        if (countAsChannelOpen) slipstreamChannelOpensSucceeded.incrementAndGet()
+        if (countAsChannelOpen && slipstreamChannelOpenSuccessStreak.incrementAndGet() >= 8) {
+            slipstreamChannelOpenSuccessStreak.set(0)
+            val previousLimit = slipstreamAdaptiveChannelLimit.get()
+            val increasedLimit = slipstreamAdaptiveChannelLimit.updateAndGet { current -> (current + 1).coerceAtMost(32) }
+            if (increasedLimit > previousLimit) {
+                emitLog("INFO", "Slipstream adaptive channel concurrency recovered from $previousLimit to $increasedLimit after stable opens")
+            }
+        }
         synchronized(slipstreamChannelFailureLock) {
             slipstreamChannelFailureWindowStartMs = 0L
             slipstreamChannelFailureTargets.clear()
         }
+        maybeEmitSlipstreamMetrics()
+    }
+
+    private fun acquireAdaptiveSlipstreamChannelSlot(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val current = slipstreamAdaptiveChannelActive.get()
+            val limit = slipstreamAdaptiveChannelLimit.get().coerceIn(8, 32)
+            if (current < limit &&
+                slipstreamAdaptiveChannelActive.compareAndSet(current, current + 1)
+            ) {
+                return true
+            }
+            Thread.sleep(10L)
+        }
+        return false
+    }
+
+    private fun acquireSlipstreamHostGate(host: String, port: Int): SlipstreamHostGate {
+        // One destination hostname has one shared budget across ports so a host
+        // cannot multiply its share by opening connections to :80, :443, etc.
+        val key = host.lowercase()
+        val gate = synchronized(slipstreamHostGateLock) {
+            val item = slipstreamHostGates.getOrPut(key) { SlipstreamHostGate() }
+            item.users.incrementAndGet()
+            item.lastTouchedAtMs = System.currentTimeMillis()
+            item
+        }
+        val acquired = try {
+            gate.semaphore.tryAcquire(15, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            synchronized(slipstreamHostGateLock) { gate.users.decrementAndGet() }
+            throw java.io.IOException("Interrupted while waiting for per-host Slipstream limit on $key", interrupted)
+        }
+        if (!acquired) {
+            synchronized(slipstreamHostGateLock) {
+                gate.users.decrementAndGet()
+                gate.lastTouchedAtMs = System.currentTimeMillis()
+            }
+            slipstreamHostLimitRejections.incrementAndGet()
+            maybeEmitSlipstreamMetrics()
+            throw java.net.SocketTimeoutException("Per-host Slipstream limit reached for $key (8 active connections)")
+        }
+        gate.lastTouchedAtMs = System.currentTimeMillis()
+        return gate
+    }
+
+    private fun releaseSlipstreamHostGate(gate: SlipstreamHostGate) {
+        gate.semaphore.release()
+        synchronized(slipstreamHostGateLock) {
+            gate.users.decrementAndGet()
+            gate.lastTouchedAtMs = System.currentTimeMillis()
+        }
+    }
+
+    private fun cleanupSlipstreamHostGates() {
+        if (!tunnelType.equals("slipstream", ignoreCase = true) || slipstreamConnectionMethod != "ssh") return
+        val now = System.currentTimeMillis()
+        if (now - slipstreamLastHostCleanupAtMs < 60_000L) return
+        slipstreamLastHostCleanupAtMs = now
+        var removed = 0
+        synchronized(slipstreamHostGateLock) {
+            val iterator = slipstreamHostGates.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.value.users.get() == 0 && now - entry.value.lastTouchedAtMs >= 300_000L) {
+                    iterator.remove()
+                    removed++
+                }
+            }
+        }
+        if (removed > 0) emitLog("INFO", "Slipstream auto-cleanup removed $removed idle per-host limit entries")
+    }
+
+    private fun maybeEmitSlipstreamMetrics(force: Boolean = false) {
+        if (!tunnelType.equals("slipstream", ignoreCase = true) || slipstreamConnectionMethod != "ssh") return
+        val now = System.currentTimeMillis()
+        if (!force && now - slipstreamLastMetricsAtMs < 60_000L) return
+        slipstreamLastMetricsAtMs = now
+        val hostGateCount = synchronized(slipstreamHostGateLock) { slipstreamHostGates.size }
+        emitLog(
+            "INFO",
+            "Slipstream metrics: channel_open_ok=${slipstreamChannelOpensSucceeded.get()}, channel_open_failed=${slipstreamChannelOpensFailed.get()}, active_handshakes=${slipstreamAdaptiveChannelActive.get()}, adaptive_limit=${slipstreamAdaptiveChannelLimit.get()}, queued=${slipstreamChannelOpenQueueDepth.get()}, host_gates=$hostGateCount, host_limit_rejections=${slipstreamHostLimitRejections.get()}"
+        )
     }
 
     private fun handleSocksClient(client: Socket, session: com.jcraft.jsch.Session?) {
         var channel: ChannelDirectTCPIP? = null
+        var slipstreamHostGate: SlipstreamHostGate? = null
         var relayStage = "SOCKS greeting"
         var requestedTarget = "not parsed"
         try {
@@ -1057,6 +1187,19 @@ class DnsttVpnService : VpnService() {
             if (port == 0) throw java.io.IOException("SOCKS5 destination port is zero")
             requestedTarget = "$host:$port"
 
+            if (isSlipstreamSsh) {
+                try {
+                    slipstreamHostGate = acquireSlipstreamHostGate(host, port)
+                } catch (limitError: Exception) {
+                    try {
+                        output.write(byteArrayOf(0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+                        output.flush()
+                    } catch (_: Exception) {}
+                    emitLog("WARN", "Slipstream per-host backpressure rejected $requestedTarget: ${limitError.message}")
+                    return
+                }
+            }
+
             if (tunnelType.equals("slipstream", ignoreCase = true) && slipstreamConnectionMethod == "socks") {
                 relayThroughSlipstreamSocks(client, input, output, host, port, atyp, addressBytes, portBytes)
                 return
@@ -1146,6 +1289,7 @@ class DnsttVpnService : VpnService() {
             }
         } finally {
             try { channel?.disconnect() } catch (_: Exception) {}
+            slipstreamHostGate?.let { releaseSlipstreamHostGate(it) }
             try { client.close() } catch (_: Exception) {}
         }
     }
@@ -1395,15 +1539,60 @@ class DnsttVpnService : VpnService() {
                 try {
                     Thread.sleep(2000L)
                     if (!shouldRun.get()) break
-                    if (sshSession?.isConnected == true && !slipstreamSshReconnectRequested.get()) {
+                    cleanupSlipstreamHostGates()
+                    maybeEmitSlipstreamMetrics()
+                    val transportStopped = slipstreamBridge?.isRunning() != true
+                    if (sshSession?.isConnected == true &&
+                        !slipstreamSshReconnectRequested.get() &&
+                        !transportStopped
+                    ) {
                         retryDelayMs = 1000L
                         continue
                     }
 
                     synchronized(slipstreamSshReconnectLock) {
+                        val bridgeStoppedNow = slipstreamBridge?.isRunning() != true
                         if (!shouldRun.get() ||
-                            (sshSession?.isConnected == true && !slipstreamSshReconnectRequested.get())
+                            (sshSession?.isConnected == true &&
+                                !slipstreamSshReconnectRequested.get() &&
+                                !bridgeStoppedNow)
                         ) return@synchronized
+
+                        if (bridgeStoppedNow) {
+                            emitLog("WARN", "Slipstream QUIC process stopped; restarting the transport and rebuilding SSH while keeping TUN alive")
+                            val previousBridge = slipstreamBridge
+                            try { previousBridge?.stopClient() } catch (_: Exception) {}
+                            val replacementBridge = SlipstreamBridge(this) { line ->
+                                emitLog(
+                                    if (line.contains("error", true) || line.contains("fatal", true)) "WARN" else "INFO",
+                                    "Slipstream: $line"
+                                )
+                            }
+                            if (!replacementBridge.startClient(
+                                    tunnelDomain,
+                                    dnsServer,
+                                    slipstreamLocalPort,
+                                    slipstreamAuthoritativeMode,
+                                    getSlipstreamResolverCandidates().drop(1),
+                                    slipstreamKeepAliveInterval,
+                                    slipstreamCongestionControl,
+                                    slipstreamGso
+                                )
+                            ) {
+                                throw java.io.IOException(
+                                    "Slipstream QUIC transport restart failed: ${replacementBridge.lastError ?: "unknown error"}"
+                                )
+                            }
+                            slipstreamLocalPort = replacementBridge.boundPort
+                                ?: throw java.io.IOException("Restarted Slipstream transport did not expose a local TCP port")
+                            slipstreamBridge = replacementBridge
+                            val previousSession = sshSession
+                            sshSession = null
+                            slipstreamSshReconnectRequested.set(true)
+                            try { previousSession?.disconnect() } catch (_: Exception) {}
+                            emitLog("INFO", "Slipstream QUIC transport restarted on 127.0.0.1:$slipstreamLocalPort; restoring SSH next")
+                        }
+
                         val disconnected = sshSession?.isConnected != true
                         emitLog(
                             "WARN",
@@ -1426,7 +1615,7 @@ class DnsttVpnService : VpnService() {
                                 val previous = sshSession
                                 sshSession = candidate
                                 slipstreamSshReconnectRequested.set(false)
-                                recordSlipstreamChannelOpenSuccess()
+                                recordSlipstreamChannelOpenSuccess(countAsChannelOpen = false)
                                 try { previous?.disconnect() } catch (_: Exception) {}
                                 emitLog("INFO", "Slipstream SSH session restored successfully (attempt $attempt/5); existing SOCKS listener and TUN retained")
                                 restored = true
@@ -1531,6 +1720,7 @@ class DnsttVpnService : VpnService() {
                     )) throw IllegalStateException("Slipstream client failed to start: ${bridge.lastError ?: "unknown error"}")
                 slipstreamLocalPort = bridge.boundPort ?: throw IllegalStateException("Slipstream local port was not assigned")
                 slipstreamBridge = bridge
+                emitLog("INFO", "Slipstream QUIC heartbeat configured every ${slipstreamKeepAliveInterval}ms; SSH keepalive is 15000ms")
                 if (slipstreamSocksMode) {
                     stage = "SOCKS5"
                     emitLog("INFO", "Slipstream SOCKS mode: verifying remote SOCKS5 auth and DNS TCP forwarding through QUIC")
@@ -1576,7 +1766,7 @@ class DnsttVpnService : VpnService() {
                     ?: throw IllegalStateException("SSH could not connect through Slipstream after 3 attempts")
                 sshSession = candidateSession
                 slipstreamSshReconnectRequested.set(false)
-                recordSlipstreamChannelOpenSuccess()
+                recordSlipstreamChannelOpenSuccess(countAsChannelOpen = false)
                 emitLog("INFO", "TCP PROBE PASSED: SSH authentication completed through Slipstream")
                 emitState("ssh_connected")
                 startSshSocksProxy(candidateSession)
