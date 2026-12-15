@@ -282,14 +282,19 @@ class DnsttVpnService : VpnService() {
     // would use the carrier route, not the VPN. Send control-plane traffic through
     // the already-established local SSH SOCKS5 proxy instead.
     private fun hasActiveSshSocksTunnel(): Boolean {
-        val server = socksServer
-        val session = sshSession
-        return server != null && !server.isClosed && server.isBound && session?.isConnected == true
+        val server = socksServer ?: return false
+        if (server.isClosed || !server.isBound) return false
+        val sshReady = sshSession?.isConnected == true
+        val slipstreamSocksReady =
+            tunnelType.equals("slipstream", ignoreCase = true) &&
+            slipstreamConnectionMethod == "socks" &&
+            slipstreamBridge?.isRunning() == true
+        return sshReady || slipstreamSocksReady
     }
 
     private fun openConnectionThroughVpnTunnel(url: URL): HttpURLConnection {
         if (!hasActiveSshSocksTunnel()) {
-            throw java.io.IOException("SSH SOCKS5 VPN tunnel is not ready")
+            throw java.io.IOException("Local SOCKS5 VPN tunnel is not ready")
         }
         val proxy = java.net.Proxy(
             java.net.Proxy.Type.SOCKS,
@@ -305,11 +310,11 @@ class DnsttVpnService : VpnService() {
         val encodedId = java.net.URLEncoder.encode(deviceId, "UTF-8")
         val encodedProfileId = java.net.URLEncoder.encode(profileId, "UTF-8")
         val policyUrl = URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId&serverProfileId=$encodedProfileId")
-        // Use the active SSH SOCKS5 tunnel first. The app itself is excluded
-        // from Android VPN routing, so the process default route is not the VPN.
+        // Use the active local SOCKS5 tunnel first. This works for both SSH and
+        // direct Slipstream SOCKS modes. The app itself is excluded from TUN routing.
         // Physical mobile networks are only a fallback if the in-tunnel request fails.
         val routes = mutableListOf<Pair<String, android.net.Network?>>()
-        if (hasActiveSshSocksTunnel()) routes.add("SSH SOCKS5 VPN tunnel" to null)
+        if (hasActiveSshSocksTunnel()) routes.add("VPN local SOCKS5 tunnel" to null)
         underlyingInternetNetworks().take(2).forEachIndexed { index, network ->
             routes.add("physical network ${index + 1}" to network)
         }
@@ -1580,11 +1585,11 @@ class DnsttVpnService : VpnService() {
                 val unvalidatedNetworks = physicalNetworks.filterNot { it in validatedNetworks }
 
                 // Prefer a healthy direct network for lightweight telemetry. If
-                // the carrier only permits tunnel traffic, use SSH SOCKS5 next.
+                // the carrier only permits tunnel traffic, use the active local SOCKS5 bridge.
                 validatedNetworks.take(2).forEachIndexed { index, network ->
                     routes.add("validated physical network ${index + 1}" to network)
                 }
-                if (hasActiveSshSocksTunnel()) routes.add("SSH SOCKS5 VPN tunnel" to null)
+                if (hasActiveSshSocksTunnel()) routes.add("VPN local SOCKS5 tunnel" to null)
                 unvalidatedNetworks.take(2).forEachIndexed { index, network ->
                     routes.add("fallback physical network ${index + 1}" to network)
                 }
