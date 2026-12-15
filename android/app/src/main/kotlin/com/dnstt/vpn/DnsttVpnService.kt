@@ -98,7 +98,7 @@ class DnsttVpnService : VpnService() {
     @Volatile private var sshSession: com.jcraft.jsch.Session? = null
     private val slipstreamSshReconnectLock = Any()
     @Volatile private var slipstreamSshMonitorThread: Thread? = null
-    @Volatile private var slipstreamSshReconnectRequested = AtomicBoolean(false)
+    private val slipstreamSshReconnectRequested = AtomicBoolean(false)
     private val slipstreamChannelFailureLock = Any()
     private var slipstreamChannelFailureWindowStartMs = 0L
     private val slipstreamChannelFailureTargets = HashSet<String>()
@@ -109,8 +109,7 @@ class DnsttVpnService : VpnService() {
     // Match SlipNet's 32 concurrent SSH channel-open slots. The permit only covers
     // CHANNEL_OPEN handshakes and is released as soon as the remote channel is ready.
     private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(32, true)
-    // JSch streams must be created before CHANNEL_OPEN so the receive pipe is ready
-    // when the first SSH data packet arrives.
+    // Keep the opened channel and its streams together for the bidirectional relay.
     private data class OpenedSlipstreamChannel(
         val channel: ChannelDirectTCPIP,
         val input: java.io.InputStream,
@@ -1556,6 +1555,8 @@ class DnsttVpnService : VpnService() {
                 val candidateSession = connectedSlipstreamSession
                     ?: throw IllegalStateException("SSH could not connect through Slipstream after 3 attempts")
                 sshSession = candidateSession
+                slipstreamSshReconnectRequested.set(false)
+                recordSlipstreamChannelOpenSuccess()
                 emitLog("INFO", "TCP PROBE PASSED: SSH authentication completed through Slipstream")
                 emitState("ssh_connected")
                 startSshSocksProxy(candidateSession)
