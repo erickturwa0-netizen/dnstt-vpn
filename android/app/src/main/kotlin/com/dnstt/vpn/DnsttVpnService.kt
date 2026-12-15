@@ -1520,7 +1520,8 @@ class DnsttVpnService : VpnService() {
         // before falling back to DNS-over-TCP, adding avoidable latency on DNS tunnels.
         // This does not change Slipstream's outer QUIC-over-DNS transport.
         val useDohForAppDns = false
-        if (!rustTunEngine.start(duplicateFd, activeMtu, proxyHost, proxyPort, useDohForAppDns)) {
+        val isSlipstreamSsh = tunnelType.equals("slipstream", ignoreCase = true) && slipstreamConnectionMethod == "ssh"
+        if (!rustTunEngine.start(duplicateFd, activeMtu, proxyHost, proxyPort, useDohForAppDns, isSlipstreamSsh)) {
             throw IllegalStateException("Rust TUN-to-SOCKS5 engine failed to start")
         }
         startTrafficStats()
