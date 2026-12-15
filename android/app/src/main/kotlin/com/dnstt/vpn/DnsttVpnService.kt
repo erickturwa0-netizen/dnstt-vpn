@@ -853,16 +853,19 @@ class DnsttVpnService : VpnService() {
                     if (!session.isConnected) {
                         throw java.io.IOException("SSH session disconnected before opening $host:$port")
                     }
-                    candidate = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
-                    candidate.setHost(host)
-                    candidate.setPort(port)
-                    // JSch's receive pipe defaults to 32 KiB. Match its SSH channel
-                    // receive window with the larger max_input_buffer_size configured
-                    // on this Slipstream session, and create both streams BEFORE open.
-                    candidateInput = candidate.inputStream
-                    candidateOutput = candidate.outputStream
-                    candidate.connect(15000)
-                    return OpenedSlipstreamChannel(candidate, candidateInput, candidateOutput)
+                    val openedChannel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                    candidate = openedChannel
+                    openedChannel.setHost(host)
+                    openedChannel.setPort(port)
+                    // JSch's receive pipe defaults to 32 KiB. Use the larger
+                    // max_input_buffer_size configured on this Slipstream session,
+                    // and create both streams BEFORE CHANNEL_OPEN.
+                    val inputStream = openedChannel.inputStream
+                    candidateInput = inputStream
+                    val outputStream = openedChannel.outputStream
+                    candidateOutput = outputStream
+                    openedChannel.connect(15000)
+                    return OpenedSlipstreamChannel(openedChannel, inputStream, outputStream)
                 } catch (error: Exception) {
                     try { candidate?.disconnect() } catch (_: Exception) {}
                     try { candidateInput?.close() } catch (_: Exception) {}
