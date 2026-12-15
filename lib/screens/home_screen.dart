@@ -116,6 +116,124 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _showServerPicker(ServerProvider servers, VpnProvider vpn) async {
+    if (servers.servers.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Hakuna server inayopatikana kwa sasa.')),
+      );
+      return;
+    }
+
+    final searchController = TextEditingController();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) {
+          final query = searchController.text.trim().toLowerCase();
+          final filtered = servers.servers.where((item) =>
+              item.name.toLowerCase().contains(query) ||
+              item.country.toLowerCase().contains(query) ||
+              item.domain.toLowerCase().contains(query)).toList();
+          return SafeArea(
+            child: Container(
+              height: MediaQuery.of(sheetContext).size.height * 0.72,
+              decoration: const BoxDecoration(
+                color: _panel,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+                border: Border(top: BorderSide(color: _line)),
+              ),
+              child: Column(
+                children: [
+                  const SizedBox(height: 12),
+                  Container(
+                    width: 42, height: 4,
+                    decoration: BoxDecoration(color: _muted.withOpacity(.45), borderRadius: BorderRadius.circular(4)),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 18, 18, 10),
+                    child: Row(children: [
+                      const Expanded(
+                        child: Text('CHAGUA SERVER',
+                          style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w800, letterSpacing: .6)),
+                      ),
+                      Text('${filtered.length} SERVER',
+                        style: const TextStyle(color: _cyan, fontSize: 10, fontWeight: FontWeight.w700)),
+                    ]),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: TextField(
+                      controller: searchController,
+                      onChanged: (_) => setSheetState(() {}),
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      decoration: InputDecoration(
+                        hintText: 'Tafuta server kwa jina au nchi...',
+                        hintStyle: const TextStyle(color: _muted, fontSize: 12),
+                        prefixIcon: const Icon(Icons.search, color: _cyan, size: 19),
+                        filled: true,
+                        fillColor: _panelHigh,
+                        contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? const Center(child: Text('Hakuna server iliyopatikana.', style: TextStyle(color: _muted)))
+                        : ListView.separated(
+                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 18),
+                            itemCount: filtered.length,
+                            separatorBuilder: (_, __) => Divider(color: _line.withOpacity(.7), height: 1),
+                            itemBuilder: (context, index) {
+                              final item = filtered[index];
+                              final selected = identical(servers.selected, item) ||
+                                  (servers.selected?.id != null && servers.selected?.id == item.id);
+                              final inUse = vpn.status != VpnStatus.disconnected &&
+                                  (identical(vpn.connectedServer, item) ||
+                                   (vpn.connectedServer?.id != null && vpn.connectedServer?.id == item.id));
+                              return ListTile(
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                                leading: CircleAvatar(
+                                  backgroundColor: _panelHigh,
+                                  child: Icon(item.type == 'slipstream' ? Icons.bolt : Icons.dns_outlined, color: _cyan, size: 19),
+                                ),
+                                title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                                subtitle: Text('${item.country}  •  ${item.type.toUpperCase()}  •  ${item.domain}',
+                                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(color: _muted, fontSize: 10)),
+                                trailing: inUse
+                                    ? const Text('IN USE', style: TextStyle(color: _cyan, fontSize: 9, fontWeight: FontWeight.w800))
+                                    : selected
+                                        ? const Icon(Icons.check_circle, color: _cyan, size: 20)
+                                        : const Icon(Icons.chevron_right, color: _muted, size: 20),
+                                onTap: () {
+                                  servers.selectServer(item);
+                                  Navigator.of(sheetContext).pop();
+                                  final active = vpn.status != VpnStatus.disconnected;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(active
+                                        ? '${item.name} imechaguliwa; itatumika utakapounganisha VPN tena.'
+                                        : '${item.name} imechaguliwa kama Current Server.')),
+                                  );
+                                },
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    searchController.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final vpn = context.watch<VpnProvider>();
@@ -350,12 +468,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 _InfoCard(
                   icon: Icons.dns_outlined, eyebrow: 'CURRENT SERVER',
                   title: server?.name ?? 'No server selected',
-                  subtitle: server == null ? 'Open Servers to choose a server' : server.domain,
+                  subtitle: server == null ? 'Gusa hapa kuchagua server' : server.domain,
                   trailing: server?.country ?? '—',
                   logoUrl: server?.logoUrl,
-                  onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Tumia kichupo cha Servers kuchagua server.')),
-                  ),
+                  onTap: () => _showServerPicker(servers, vpn),
                 ),
                 const SizedBox(height: 10),
                 _InfoCard(
@@ -535,6 +651,10 @@ class _InfoCard extends StatelessWidget {
           ])),
           const SizedBox(width: 8),
           Text(trailing, style: const TextStyle(color: _cyan, fontSize: 10, fontFamily: 'monospace')),
+          if (onTap != null) ...[
+            const SizedBox(width: 4),
+            const Icon(Icons.expand_more, color: _cyan, size: 18),
+          ],
         ]),
       ),
     ),
