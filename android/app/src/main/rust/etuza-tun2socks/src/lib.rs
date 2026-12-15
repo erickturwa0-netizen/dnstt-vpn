@@ -37,6 +37,7 @@ pub extern "system" fn Java_com_dnstt_vpn_RustTunEngine_nativeStart(
     proxy_host: JString,
     proxy_port: jint,
     dns_over_https: jint,
+    slipstream_ssh: jint,
 ) -> jint {
     android_logger::init_once(
         android_logger::Config::default().with_tag("ETUZA-RUST-TUN"),
@@ -58,8 +59,11 @@ pub extern "system" fn Java_com_dnstt_vpn_RustTunEngine_nativeStart(
         if dns_over_https != 0 && dns_over_https != 1 {
             return Err("Invalid DNS forwarding mode".to_string());
         }
+        if slipstream_ssh != 0 && slipstream_ssh != 1 {
+            return Err("Invalid Slipstream SSH mode".to_string());
+        }
         let rt = runtime()?;
-        tun2socks::start(rt, owned_fd, mtu as usize, host, proxy_port as u16, dns_over_https == 1)
+        tun2socks::start(rt, owned_fd, mtu as usize, host, proxy_port as u16, dns_over_https == 1, slipstream_ssh == 1)
     }));
 
     match result {
