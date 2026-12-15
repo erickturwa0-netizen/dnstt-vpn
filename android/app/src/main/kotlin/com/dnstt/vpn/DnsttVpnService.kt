@@ -95,7 +95,9 @@ class DnsttVpnService : VpnService() {
     private var slipstreamSocksPassword: String = ""
     private var slipstreamLocalPort: Int = 2223
     private var slipstreamBridge: SlipstreamBridge? = null
-    private var sshSession: com.jcraft.jsch.Session? = null
+    @Volatile private var sshSession: com.jcraft.jsch.Session? = null
+    private val slipstreamSshReconnectLock = Any()
+    @Volatile private var slipstreamSshMonitorThread: Thread? = null
     private var socksServer: ServerSocket? = null
     private var socksAcceptThread: Thread? = null
     // Bound Slipstream+SSH channel-open handshakes to SlipNet's 24-slot capacity.
@@ -729,7 +731,10 @@ class DnsttVpnService : VpnService() {
             while (!server.isClosed && !Thread.currentThread().isInterrupted) {
                 try {
                     val client = server.accept()
-                    Thread({ handleSocksClient(client, session) }, "EtuzaSocksClient").start()
+                    Thread({
+                        val isSlipstreamSsh = tunnelType.equals("slipstream", ignoreCase = true) && slipstreamConnectionMethod == "ssh"
+                        handleSocksClient(client, if (isSlipstreamSsh) sshSession else session)
+                    }, "EtuzaSocksClient").apply { isDaemon = true; start() }
                 } catch (e: Exception) {
                     if (!server.isClosed) emitLog("WARN", "SOCKS accept failed: " + e.message)
                     break
@@ -988,7 +993,8 @@ class DnsttVpnService : VpnService() {
                 return
             }
 
-            val activeSession = session ?: throw java.io.IOException("SSH session is unavailable for the selected connection method")
+            val activeSession = (if (isSlipstreamSsh) sshSession else session)
+                ?: throw java.io.IOException("SSH session is unavailable for the selected connection method")
             if (!activeSession.isConnected) throw java.io.IOException("SSH session is disconnected")
             relayStage = "opening SSH direct-tcpip channel"
             var openedSlipstreamChannel: OpenedSlipstreamChannel? = null
@@ -1238,6 +1244,102 @@ class DnsttVpnService : VpnService() {
         socksServer = null
         socksAcceptThread?.interrupt()
         socksAcceptThread = null
+    }
+
+    /**
+     * Recreate only the Slipstream+SSH parent session over the already-running
+     * raw Slipstream TCP listener. The local SOCKS listener and Rust TUN remain up.
+     * DNSTT continues to use its original one-shot SSH lifecycle.
+     */
+    private fun createSlipstreamSshSession(timeoutMs: Int): com.jcraft.jsch.Session {
+        val candidate = JSch().getSession(sshUsername, "127.0.0.1", slipstreamLocalPort)
+        if (sshAuthMode == "keyboard-interactive") {
+            candidate.setUserInfo(SinglePasswordKeyboardInteractive(sshPassword))
+        } else {
+            candidate.setPassword(sshPassword)
+        }
+        val config = Properties()
+        config.setProperty("StrictHostKeyChecking", "no")
+        config.setProperty(
+            "PreferredAuthentications",
+            if (sshAuthMode == "keyboard-interactive") "keyboard-interactive" else "password"
+        )
+        config.setProperty("compression.s2c", "none")
+        config.setProperty("compression.c2s", "none")
+        config.setProperty("max_input_buffer_size", (2 * 1024 * 1024).toString())
+        candidate.setConfig(config)
+        candidate.setServerAliveInterval(15000)
+        candidate.setServerAliveCountMax(3)
+        candidate.connect(timeoutMs)
+        if (!candidate.isConnected) {
+            candidate.disconnect()
+            throw java.io.IOException("SSH reconnect did not establish a session")
+        }
+        return candidate
+    }
+
+    private fun startSlipstreamSshSessionMonitor() {
+        if (!tunnelType.equals("slipstream", ignoreCase = true) || slipstreamConnectionMethod != "ssh") return
+        slipstreamSshMonitorThread?.interrupt()
+        slipstreamSshMonitorThread = Thread({
+            var retryDelayMs = 1000L
+            while (shouldRun.get() && !Thread.currentThread().isInterrupted) {
+                try {
+                    Thread.sleep(2000L)
+                    if (!shouldRun.get()) break
+                    if (sshSession?.isConnected == true) {
+                        retryDelayMs = 1000L
+                        continue
+                    }
+
+                    synchronized(slipstreamSshReconnectLock) {
+                        if (!shouldRun.get() || sshSession?.isConnected == true) return@synchronized
+                        emitLog("WARN", "Slipstream SSH session disconnected; attempting to restore SSH without restarting TUN")
+                        var restored = false
+                        for (attempt in 1..5) {
+                            if (!shouldRun.get()) break
+                            var candidate: com.jcraft.jsch.Session? = null
+                            try {
+                                candidate = createSlipstreamSshSession(20000)
+                                if (!shouldRun.get()) {
+                                    candidate.disconnect()
+                                    break
+                                }
+                                val previous = sshSession
+                                sshSession = candidate
+                                try { previous?.disconnect() } catch (_: Exception) {}
+                                emitLog("INFO", "Slipstream SSH session restored successfully (attempt $attempt/5); existing SOCKS listener and TUN retained")
+                                restored = true
+                                retryDelayMs = 1000L
+                                break
+                            } catch (error: Exception) {
+                                try { candidate?.disconnect() } catch (_: Exception) {}
+                                emitLog("WARN", "Slipstream SSH reconnect attempt $attempt/5 failed: ${error.javaClass.simpleName}: ${error.message}")
+                                if (attempt < 5 && shouldRun.get()) {
+                                    try { Thread.sleep(retryDelayMs) } catch (_: InterruptedException) {
+                                        Thread.currentThread().interrupt()
+                                        break
+                                    }
+                                    retryDelayMs = (retryDelayMs * 2).coerceAtMost(15000L)
+                                }
+                            }
+                        }
+                        if (!restored && shouldRun.get()) {
+                            emitLog("WARN", "Slipstream SSH is still unavailable; monitor will retry while the VPN service remains active")
+                        }
+                    }
+                } catch (_: InterruptedException) {
+                    break
+                } catch (error: Exception) {
+                    if (shouldRun.get()) emitLog("WARN", "Slipstream SSH monitor error: ${error.message}")
+                }
+            }
+        }, "EtuzaSlipstreamSshMonitor").apply { isDaemon = true; start() }
+    }
+
+    private fun stopSlipstreamSshSessionMonitor() {
+        slipstreamSshMonitorThread?.interrupt()
+        slipstreamSshMonitorThread = null
     }
 
 
@@ -1496,6 +1598,7 @@ class DnsttVpnService : VpnService() {
             vpnInterface = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
             emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$activeMtu DNS=$dnsServer:53; Rust TUN engine")
             shouldRun.set(true)
+            startSlipstreamSshSessionMonitor()
             startPacketEngine()
             isRunning.set(true)
             updateNotification("connected")
@@ -1726,6 +1829,7 @@ class DnsttVpnService : VpnService() {
         hasValidAccessGrant = false
         lastKnownPolicyEnabled = null
         shouldRun.set(false)
+        stopSlipstreamSshSessionMonitor()
         val wasConnected = isRunning.getAndSet(false)
         trafficStatsThread?.interrupt()
         if (wasConnected) {
