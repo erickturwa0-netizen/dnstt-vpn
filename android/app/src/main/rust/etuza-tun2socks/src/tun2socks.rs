@@ -212,7 +212,11 @@ async fn run_tun2socks(
     let (dns_tx, mut dns_rx) = mpsc::channel::<DnsPacket>(DNS_WORK_CHANNEL_CAPACITY);
 
     // Keep at most 20 DNS exchanges active and buffer no more than 50 queued queries.
-    let dns_keepalive_task = tokio::spawn(maintain_dns_workers(proxy.clone()));
+    let dns_keepalive_task = if proxy.persistent_dns_pool {
+        Some(tokio::spawn(maintain_dns_workers(proxy.clone())))
+    } else {
+        None
+    };
     let dns_proxy = proxy.clone();
     let dns_egress = egress_tx.clone();
     let dns_workers_task = tokio::spawn(async move {
@@ -364,7 +368,9 @@ async fn run_tun2socks(
     RUNNING.store(false, Ordering::SeqCst);
     runner_task.abort();
     dns_workers_task.abort();
-    dns_keepalive_task.abort();
+    if let Some(task) = dns_keepalive_task {
+        task.abort();
+    }
     stack_task.abort();
     tcp_task.abort();
     writer_task.abort();
