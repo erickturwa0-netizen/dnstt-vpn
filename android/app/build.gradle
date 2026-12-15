@@ -6,6 +6,11 @@ plugins {
 
 android {
     packagingOptions {
+        resources {
+            // These Java 23 multi-release manifests are duplicated by JSch and BouncyCastle.
+            // Android uses the base classes, so omit this non-runtime metadata resource.
+            excludes += ["META-INF/versions/23/OSGI-INF/MANIFEST.MF"]
+        }
         jniLibs {
             pickFirsts += ["**/libgojni.so"]
             keepDebugSymbols += ["**/libslipstream_client.so"]
