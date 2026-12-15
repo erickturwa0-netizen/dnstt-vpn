@@ -11,10 +11,10 @@ use std::os::raw::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, Semaphore};
+use tokio::sync::{mpsc, oneshot, OnceCell, Semaphore};
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
@@ -24,6 +24,10 @@ static DOWNLOAD_BYTES: AtomicU64 = AtomicU64::new(0);
 const DNS_WORKERS: usize = 20;
 const DNS_WORK_CHANNEL_CAPACITY: usize = 50;
 const DNS_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(40);
+const DNS_POOL_IDLE_TTL: Duration = Duration::from_secs(300);
+const DNS_METRICS_INTERVAL: Duration = Duration::from_secs(60);
+const DNS_ADAPTIVE_MIN: usize = 4;
+const DNS_ADAPTIVE_MAX: usize = DNS_WORKERS;
 const DNS_KEEPALIVE_QUERY: [u8; 17] = [
     0x00, 0x00, // ID
     0x01, 0x00, // standard recursive query
@@ -44,11 +48,17 @@ struct ProxyConfig {
     // Reuse persistent SSH direct-tcpip streams for DNS-over-TCP instead
     // opening a brand-new SOCKS/SSH channel for every DNS query.
     dns_pools: Arc<tokio::sync::Mutex<HashMap<Ipv4Addr, Arc<DnsWorkerPool>>>>,
+    // Coalesce only identical in-flight DNS questions. Each client transaction ID
+    // is restored on the copied response; no DNS answer cache is retained.
+    dns_inflight: Arc<tokio::sync::Mutex<HashMap<Vec<u8>, Arc<OnceCell<Result<Vec<u8>, String>>>>>>,
+    metrics: Arc<DnsMetrics>,
+    adaptive_concurrency: Arc<AdaptiveDnsConcurrency>,
 }
 
 struct DnsWorkerPool {
     connections: Vec<tokio::sync::Mutex<Option<TcpStream>>>,
     next: AtomicUsize,
+    last_used_at_ms: AtomicU64,
 }
 
 impl DnsWorkerPool {
@@ -56,8 +66,103 @@ impl DnsWorkerPool {
         Self {
             connections: (0..5).map(|_| tokio::sync::Mutex::new(None)).collect(),
             next: AtomicUsize::new(0),
+            last_used_at_ms: AtomicU64::new(now_epoch_ms()),
         }
     }
+
+    fn touch(&self) {
+        self.last_used_at_ms.store(now_epoch_ms(), Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+struct DnsMetrics {
+    queries: AtomicU64,
+    succeeded: AtomicU64,
+    failed: AtomicU64,
+    coalesced: AtomicU64,
+    primary_failures: AtomicU64,
+    fallback_attempts: AtomicU64,
+    fallback_succeeded: AtomicU64,
+    keepalive_succeeded: AtomicU64,
+    keepalive_failed: AtomicU64,
+    pools_cleaned: AtomicU64,
+}
+
+struct AdaptiveDnsConcurrency {
+    enabled: bool,
+    limit: AtomicUsize,
+    active: AtomicUsize,
+    success_streak: AtomicUsize,
+    failure_streak: AtomicUsize,
+}
+
+impl AdaptiveDnsConcurrency {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            limit: AtomicUsize::new(DNS_ADAPTIVE_MAX),
+            active: AtomicUsize::new(0),
+            success_streak: AtomicUsize::new(0),
+            failure_streak: AtomicUsize::new(0),
+        }
+    }
+
+    async fn acquire_slot(&self) {
+        loop {
+            let active = self.active.load(Ordering::Acquire);
+            let limit = self.limit.load(Ordering::Acquire).clamp(DNS_ADAPTIVE_MIN, DNS_ADAPTIVE_MAX);
+            if active < limit
+                && self.active.compare_exchange(active, active + 1, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn release_slot(&self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    fn observe_result(&self, succeeded: bool) {
+        if !self.enabled {
+            return;
+        }
+        if succeeded {
+            self.failure_streak.store(0, Ordering::Relaxed);
+            if self.success_streak.fetch_add(1, Ordering::Relaxed) + 1 >= 8 {
+                self.success_streak.store(0, Ordering::Relaxed);
+                let _ = self.limit.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |value| {
+                    Some((value + 1).min(DNS_ADAPTIVE_MAX))
+                });
+            }
+        } else {
+            self.success_streak.store(0, Ordering::Relaxed);
+            if self.failure_streak.fetch_add(1, Ordering::Relaxed) + 1 >= 2 {
+                self.failure_streak.store(0, Ordering::Relaxed);
+                let _ = self.limit.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |value| {
+                    Some(value.saturating_sub(2).max(DNS_ADAPTIVE_MIN))
+                });
+            }
+        }
+    }
+
+    fn active(&self) -> usize {
+        self.active.load(Ordering::Relaxed)
+    }
+
+    fn limit(&self) -> usize {
+        self.limit.load(Ordering::Relaxed)
+    }
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
 }
 
 #[derive(Clone)]
@@ -124,7 +229,17 @@ pub fn start(
     } else {
         None
     };
-    let proxy = ProxyConfig { host: proxy_host, port: proxy_port, dns_over_https, doh_client, persistent_dns_pool: slipstream_ssh, dns_pools: Arc::new(tokio::sync::Mutex::new(HashMap::new())) };
+    let proxy = ProxyConfig {
+        host: proxy_host,
+        port: proxy_port,
+        dns_over_https,
+        doh_client,
+        persistent_dns_pool: slipstream_ssh,
+        dns_pools: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        dns_inflight: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        metrics: Arc::new(DnsMetrics::default()),
+        adaptive_concurrency: Arc::new(AdaptiveDnsConcurrency::new(slipstream_ssh)),
+    };
 
     let raw_fd = fd.into_raw_fd();
     unsafe {
@@ -231,7 +346,24 @@ async fn run_tun2socks(
             let output = dns_egress.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                match forward_dns(&proxy, &dns).await {
+                proxy.adaptive_concurrency.acquire_slot().await;
+                let result = if proxy.persistent_dns_pool {
+                    proxy.metrics.queries.fetch_add(1, Ordering::Relaxed);
+                    forward_dns_coalesced(&proxy, &dns).await
+                } else {
+                    // DNSTT retains its original one-query/one-connection DNS path.
+                    forward_dns(&proxy, &dns).await
+                };
+                proxy.adaptive_concurrency.release_slot();
+                if proxy.persistent_dns_pool {
+                    if result.is_ok() {
+                        proxy.metrics.succeeded.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        proxy.metrics.failed.fetch_add(1, Ordering::Relaxed);
+                    }
+                    proxy.adaptive_concurrency.observe_result(result.is_ok());
+                }
+                match result {
                     Ok(response) => {
                         let reply = build_dns_reply(&dns, &response);
                         let _ = output.send(reply);
@@ -433,6 +565,80 @@ async fn relay_tcp_stream(
     }
 }
 
+fn dns_coalescing_key(dns: &DnsPacket) -> Vec<u8> {
+    let mut key = Vec::with_capacity(4 + dns.payload.len());
+    key.extend_from_slice(&dns.destination_ip.octets());
+    key.extend_from_slice(&dns.payload);
+    if key.len() >= 6 {
+        // The first two DNS payload bytes are the transaction ID. Exclude them
+        // so equivalent questions from different app sockets share one exchange.
+        key[4] = 0;
+        key[5] = 0;
+    }
+    key
+}
+
+async fn forward_dns_coalesced(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>> {
+    if !proxy.persistent_dns_pool || dns.payload.len() < 12 {
+        return forward_dns(proxy, dns).await;
+    }
+
+    let key = dns_coalescing_key(dns);
+    let cell = {
+        let mut inflight = proxy.dns_inflight.lock().await;
+        match inflight.get(&key) {
+            Some(existing) => {
+                proxy.metrics.coalesced.fetch_add(1, Ordering::Relaxed);
+                existing.clone()
+            }
+            None => {
+                let cell = Arc::new(OnceCell::new());
+                inflight.insert(key.clone(), cell.clone());
+                cell
+            }
+        }
+    };
+
+    let mut upstream_query = dns.clone();
+    upstream_query.payload[0] = 0;
+    upstream_query.payload[1] = 0;
+    let shared_result = cell
+        .get_or_init(|| async {
+            forward_dns(proxy, &upstream_query)
+                .await
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .clone();
+
+    let result = shared_result.map_err(|message| io::Error::other(message));
+    let mut response = match result {
+        Ok(response) => response,
+        Err(error) => {
+            let mut inflight = proxy.dns_inflight.lock().await;
+            let same_cell = inflight.get(&key).map(|entry| Arc::ptr_eq(entry, &cell)).unwrap_or(false);
+            if same_cell && Arc::strong_count(&cell) == 2 {
+                inflight.remove(&key);
+            }
+            return Err(error);
+        }
+    };
+    if response.len() < 2 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "DNS response is too short to contain a transaction ID"));
+    }
+    response[0] = dns.payload[0];
+    response[1] = dns.payload[1];
+
+    // Retain a shared result only while concurrent callers still hold it.
+    // Later identical queries always perform a fresh upstream lookup.
+    let mut inflight = proxy.dns_inflight.lock().await;
+    let same_cell = inflight.get(&key).map(|entry| Arc::ptr_eq(entry, &cell)).unwrap_or(false);
+    if same_cell && Arc::strong_count(&cell) == 2 {
+        inflight.remove(&key);
+    }
+    Ok(response)
+}
+
 async fn forward_dns(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>> {
     if proxy.dns_over_https {
         match forward_dns_over_https(proxy, dns).await {
@@ -452,10 +658,12 @@ async fn forward_dns(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>
         Err(primary_error) => {
             // Slipstream+SSH uses Google DNS first and the requested Halotel resolver
             // only when the primary DNS-over-TCP exchange fails or times out.
+            proxy.metrics.primary_failures.fetch_add(1, Ordering::Relaxed);
             let fallback_ip = Ipv4Addr::new(169, 255, 187, 57);
             if dns.destination_ip == fallback_ip {
                 return Err(primary_error);
             }
+            proxy.metrics.fallback_attempts.fetch_add(1, Ordering::Relaxed);
 
             warn!(
                 "Primary DNS resolver {}:53 failed; trying Slipstream fallback {}:53: {}",
@@ -466,6 +674,7 @@ async fn forward_dns(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>
 
             match forward_dns_over_tcp_with_timeout(proxy, &fallback_query).await {
                 Ok(response) => {
+                    proxy.metrics.fallback_succeeded.fetch_add(1, Ordering::Relaxed);
                     info!("Slipstream DNS fallback succeeded via {fallback_ip}:53");
                     Ok(response)
                 }
@@ -541,6 +750,7 @@ async fn forward_dns_over_https(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Res
 }
 
 async fn maintain_dns_workers(proxy: ProxyConfig) {
+    let mut last_metrics_report = tokio::time::Instant::now();
     loop {
         tokio::time::sleep(DNS_KEEPALIVE_INTERVAL).await;
         let pools = {
@@ -573,10 +783,60 @@ async fn maintain_dns_workers(proxy: ProxyConfig) {
                 .await;
 
                 if let Err(error) = probe {
+                    proxy.metrics.keepalive_failed.fetch_add(1, Ordering::Relaxed);
                     warn!("DNS worker keepalive failed on slot {}: {}; worker will reconnect on demand", index + 1, error);
                     *slot = None;
+                } else {
+                    proxy.metrics.keepalive_succeeded.fetch_add(1, Ordering::Relaxed);
                 }
             }
+        }
+
+        // Expire resolver pools which have seen no DNS query for five minutes.
+        // Query streams have a five-second timeout, so an idle pool cannot be
+        // removed while a normal exchange is still active.
+        let now = now_epoch_ms();
+        let stale_pools = {
+            let mut pools = proxy.dns_pools.lock().await;
+            let stale_ips = pools
+                .iter()
+                .filter_map(|(ip, pool)| {
+                    let idle_ms = now.saturating_sub(pool.last_used_at_ms.load(Ordering::Relaxed));
+                    (idle_ms >= DNS_POOL_IDLE_TTL.as_millis() as u64).then_some(*ip)
+                })
+                .collect::<Vec<_>>();
+            stale_ips
+                .into_iter()
+                .filter_map(|ip| pools.remove(&ip).map(|pool| (ip, pool)))
+                .collect::<Vec<_>>()
+        };
+        for (ip, pool) in stale_pools {
+            for connection in &pool.connections {
+                *connection.lock().await = None;
+            }
+            proxy.metrics.pools_cleaned.fetch_add(1, Ordering::Relaxed);
+            info!("Removed idle Slipstream DNS connection pool for {ip}:53");
+        }
+
+        if last_metrics_report.elapsed() >= DNS_METRICS_INTERVAL {
+            let pool_count = proxy.dns_pools.lock().await.len();
+            info!(
+                "Slipstream DNS metrics: queries={}, ok={}, failed={}, coalesced={}, primary_failures={}, fallback={}/{}, keepalive_ok={}, keepalive_failed={}, pools_cleaned={}, pools={}, workers_active={}, adaptive_limit={}",
+                proxy.metrics.queries.load(Ordering::Relaxed),
+                proxy.metrics.succeeded.load(Ordering::Relaxed),
+                proxy.metrics.failed.load(Ordering::Relaxed),
+                proxy.metrics.coalesced.load(Ordering::Relaxed),
+                proxy.metrics.primary_failures.load(Ordering::Relaxed),
+                proxy.metrics.fallback_succeeded.load(Ordering::Relaxed),
+                proxy.metrics.fallback_attempts.load(Ordering::Relaxed),
+                proxy.metrics.keepalive_succeeded.load(Ordering::Relaxed),
+                proxy.metrics.keepalive_failed.load(Ordering::Relaxed),
+                proxy.metrics.pools_cleaned.load(Ordering::Relaxed),
+                pool_count,
+                proxy.adaptive_concurrency.active(),
+                proxy.adaptive_concurrency.limit()
+            );
+            last_metrics_report = tokio::time::Instant::now();
         }
     }
 }
@@ -614,6 +874,7 @@ async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Resul
             .or_insert_with(|| Arc::new(DnsWorkerPool::new()))
             .clone()
     };
+    pool.touch();
     let slot_index = pool.next.fetch_add(1, Ordering::Relaxed) % pool.connections.len();
     let target = SocketAddr::new(IpAddr::V4(target_ip), 53);
     let query_length = u16::try_from(dns.payload.len())
@@ -813,4 +1074,54 @@ fn ipv4_checksum(header: &[u8]) -> u16 {
         sum = (sum & 0xffff) + (sum >> 16);
     }
     !(sum as u16)
+}
+
+
+#[cfg(test)]
+mod resilience_tests {
+    use super::*;
+
+    fn query(destination_ip: Ipv4Addr, transaction_id: [u8; 2]) -> DnsPacket {
+        let mut payload = vec![
+            transaction_id[0], transaction_id[1], 0x01, 0x00, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x03, b'w', b'w', b'w', 0x06, b'g', b'o', b'o', b'g', b'l', b'e',
+            0x03, b'c', b'o', b'm', 0x00, 0x00, 0x01, 0x00, 0x01,
+        ];
+        payload.shrink_to_fit();
+        DnsPacket {
+            source_ip: Ipv4Addr::new(10, 8, 0, 2),
+            destination_ip,
+            source_port: 53000,
+            payload,
+        }
+    }
+
+    #[test]
+    fn dns_coalescing_key_ignores_transaction_id() {
+        let resolver = Ipv4Addr::new(8, 8, 8, 8);
+        let first = query(resolver, [0x12, 0x34]);
+        let second = query(resolver, [0xab, 0xcd]);
+        assert_eq!(dns_coalescing_key(&first), dns_coalescing_key(&second));
+    }
+
+    #[test]
+    fn dns_coalescing_key_keeps_resolver_and_question_distinct() {
+        let first = query(Ipv4Addr::new(8, 8, 8, 8), [0x12, 0x34]);
+        let second = query(Ipv4Addr::new(169, 255, 187, 57), [0x12, 0x34]);
+        assert_ne!(dns_coalescing_key(&first), dns_coalescing_key(&second));
+    }
+
+    #[test]
+    fn adaptive_dns_limit_decreases_on_failures_and_recovers_gradually() {
+        let controller = AdaptiveDnsConcurrency::new(true);
+        assert_eq!(controller.limit(), DNS_ADAPTIVE_MAX);
+        controller.observe_result(false);
+        controller.observe_result(false);
+        assert_eq!(controller.limit(), DNS_ADAPTIVE_MAX - 2);
+        for _ in 0..8 {
+            controller.observe_result(true);
+        }
+        assert_eq!(controller.limit(), DNS_ADAPTIVE_MAX - 1);
+    }
 }
