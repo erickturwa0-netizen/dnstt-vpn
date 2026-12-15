@@ -852,7 +852,7 @@ class DnsttVpnService : VpnService() {
         // Bounded FIFO admission queue: 32 handshakes can run and up to 64 wait.
         // Count before acquiring so concurrent callers cannot create an unbounded waiter pile.
         val outstanding = slipstreamChannelOpenQueueDepth.incrementAndGet()
-        if (outstanding > 32 + slipstreamMaxQueuedChannelOpens) {
+        if (outstanding > slipstreamMaxQueuedChannelOpens) {
             slipstreamChannelOpenQueueDepth.decrementAndGet()
             throw java.io.IOException(
                 "Slipstream SSH channel queue is full (32 active + 64 waiting); applying backpressure for $host:$port"
@@ -864,7 +864,7 @@ class DnsttVpnService : VpnService() {
         try {
             // Progressive admission pacing: as the wait queue grows, slow new
             // channel-open attempts (4 ms per waiter, capped at 200 ms).
-            val waitingAhead = (outstanding - 32).coerceAtLeast(0)
+            val waitingAhead = outstanding.coerceAtLeast(0)
             val backpressureDelayMs = (waitingAhead * 4L).coerceAtMost(200L)
             if (backpressureDelayMs > 0L) Thread.sleep(backpressureDelayMs)
 
