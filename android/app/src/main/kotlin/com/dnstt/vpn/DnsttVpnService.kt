@@ -1342,9 +1342,9 @@ class DnsttVpnService : VpnService() {
                     config.setProperty("PreferredAuthentications", if (sshAuthMode == "keyboard-interactive") "keyboard-interactive" else "password")
                     config.setProperty("compression.s2c", "none")
                     config.setProperty("compression.c2s", "none")
-                    // JSch defaults to a 32 KiB receive pipe per SSH channel.
-                    // Allow up to its 1 MiB channel window on Slipstream+SSH only.
-                    config.setProperty("max_input_buffer_size", (1024 * 1024).toString())
+                    // Give each Slipstream+SSH channel enough receive-pipe space to
+                    // avoid fighting the larger TCP window. DNSTT keeps its original JSch defaults.
+                    config.setProperty("max_input_buffer_size", (2 * 1024 * 1024).toString())
                     attemptSession.setConfig(config)
                     attemptSession.setServerAliveInterval(15000)
                     attemptSession.setServerAliveCountMax(3)
