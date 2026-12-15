@@ -3,11 +3,12 @@ use log::{error, info, warn};
 use netstack_smoltcp::{AnyIpPktFrame, StackBuilder};
 use parking_lot::Mutex;
 use reqwest::Client;
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::fd::{IntoRawFd, OwnedFd, RawFd};
 use std::os::raw::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +30,23 @@ struct ProxyConfig {
     port: u16,
     dns_over_https: bool,
     doh_client: Option<Client>,
+    // Reuse persistent SSH direct-tcpip streams for DNS-over-TCP instead of
+    // opening a brand-new SOCKS/SSH channel for every DNS query.
+    dns_pools: Arc<tokio::sync::Mutex<HashMap<Ipv4Addr, Arc<DnsWorkerPool>>>>,
+}
+
+struct DnsWorkerPool {
+    connections: Vec<tokio::sync::Mutex<Option<TcpStream>>>,
+    next: AtomicUsize,
+}
+
+impl DnsWorkerPool {
+    fn new() -> Self {
+        Self {
+            connections: (0..5).map(|_| tokio::sync::Mutex::new(None)).collect(),
+            next: AtomicUsize::new(0),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -95,7 +113,7 @@ pub fn start(
     } else {
         None
     };
-    let proxy = ProxyConfig { host: proxy_host, port: proxy_port, dns_over_https, doh_client };
+    let proxy = ProxyConfig { host: proxy_host, port: proxy_port, dns_over_https, doh_client, dns_pools: Arc::new(tokio::sync::Mutex::new(HashMap::new())) };
 
     let raw_fd = fd.into_raw_fd();
     unsafe {
@@ -436,25 +454,75 @@ async fn forward_dns_over_https(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Res
 }
 
 async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>> {
-    let target = SocketAddr::new(IpAddr::V4(dns.destination_ip), 53);
-    let mut stream = socks5_connect(proxy, target).await?;
-    let length = u16::try_from(dns.payload.len())
+    let target_ip = dns.destination_ip;
+    let pool = {
+        let mut pools = proxy.dns_pools.lock().await;
+        pools
+            .entry(target_ip)
+            .or_insert_with(|| Arc::new(DnsWorkerPool::new()))
+            .clone()
+    };
+    let slot_index = pool.next.fetch_add(1, Ordering::Relaxed) % pool.connections.len();
+    let target = SocketAddr::new(IpAddr::V4(target_ip), 53);
+    let query_length = u16::try_from(dns.payload.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "DNS packet too large"))?;
-    stream.write_all(&length.to_be_bytes()).await?;
-    stream.write_all(&dns.payload).await?;
-    stream.flush().await?;
 
-    let mut size = [0u8; 2];
-    stream.read_exact(&mut size).await?;
-    let response_length = u16::from_be_bytes(size) as usize;
-    if response_length == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Empty DNS response"));
+    // Retry once with a fresh channel if an idle DNS TCP worker was closed by
+    // the resolver or SSH server. A failed/partially-used stream is discarded.
+    let mut last_error: Option<io::Error> = None;
+    for attempt in 0..2 {
+        let mut slot = pool.connections[slot_index].lock().await;
+        if slot.is_none() {
+            match socks5_connect(proxy, target).await {
+                Ok(stream) => {
+                    info!("DNS worker connected to {target} (slot {})", slot_index + 1);
+                    *slot = Some(stream);
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    continue;
+                }
+            }
+        }
+
+        let exchange = async {
+            let stream = slot.as_mut().expect("DNS worker stream was just initialized");
+            stream.write_all(&query_length.to_be_bytes()).await?;
+            stream.write_all(&dns.payload).await?;
+            stream.flush().await?;
+
+            let mut size = [0u8; 2];
+            stream.read_exact(&mut size).await?;
+            let response_length = u16::from_be_bytes(size) as usize;
+            if response_length == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Empty DNS response"));
+            }
+            let mut response = vec![0u8; response_length];
+            stream.read_exact(&mut response).await?;
+            Ok::<Vec<u8>, io::Error>(response)
+        }
+        .await;
+
+        match exchange {
+            Ok(response) => {
+                UPLOAD_BYTES.fetch_add(dns.payload.len() as u64, Ordering::Relaxed);
+                DOWNLOAD_BYTES.fetch_add(response.len() as u64, Ordering::Relaxed);
+                return Ok(response);
+            }
+            Err(error) => {
+                *slot = None;
+                last_error = Some(error);
+                if attempt == 0 {
+                    warn!("DNS worker {} to {target} failed; reconnecting once", slot_index + 1);
+                }
+            }
+        }
     }
-    let mut response = vec![0u8; response_length];
-    stream.read_exact(&mut response).await?;
-    UPLOAD_BYTES.fetch_add(dns.payload.len() as u64, Ordering::Relaxed);
-    DOWNLOAD_BYTES.fetch_add(response.len() as u64, Ordering::Relaxed);
-    Ok(response)
+
+    Err(last_error.unwrap_or_else(|| io::Error::new(
+        io::ErrorKind::NotConnected,
+        "No persistent DNS worker connection became available",
+    )))
 }
 
 async fn socks5_connect(proxy: &ProxyConfig, target: SocketAddr) -> io::Result<TcpStream> {
