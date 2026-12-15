@@ -610,7 +610,7 @@ async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Resul
 }
 
 async fn socks5_connect(proxy: &ProxyConfig, target: SocketAddr) -> io::Result<TcpStream> {
-    let stream = TcpStream::connect((proxy.host.as_str(), proxy.port)).await?;
+    let mut stream = TcpStream::connect((proxy.host.as_str(), proxy.port)).await?;
     // Avoid Nagle delays only on Slipstream+SSH's local loopback relay.
     // DNSTT retains the original Tokio TCP socket defaults.
     if proxy.persistent_dns_pool {
