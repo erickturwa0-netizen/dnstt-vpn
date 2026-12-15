@@ -440,7 +440,75 @@ async fn forward_dns(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>
             Err(error) => warn!("DNS-over-HTTPS failed; trying DNS-over-TCP fallback: {error}"),
         }
     }
-    forward_dns_over_tcp(proxy, dns).await
+
+    let primary_result = forward_dns_over_tcp_with_timeout(proxy, dns).await;
+    if !proxy.persistent_dns_pool {
+        // Keep DNSTT and non-Slipstream DNS forwarding on the original single-resolver path.
+        return primary_result;
+    }
+
+    match primary_result {
+        Ok(response) => Ok(response),
+        Err(primary_error) => {
+            // Slipstream+SSH uses Google DNS first and the requested Halotel resolver
+            // only when the primary DNS-over-TCP exchange fails or times out.
+            let fallback_ip = Ipv4Addr::new(169, 255, 187, 57);
+            if dns.destination_ip == fallback_ip {
+                return Err(primary_error);
+            }
+
+            warn!(
+                "Primary DNS resolver {}:53 failed; trying Slipstream fallback {}:53: {}",
+                dns.destination_ip, fallback_ip, primary_error
+            );
+            let mut fallback_query = dns.clone();
+            fallback_query.destination_ip = fallback_ip;
+
+            match forward_dns_over_tcp_with_timeout(proxy, &fallback_query).await {
+                Ok(response) => {
+                    info!("Slipstream DNS fallback succeeded via {fallback_ip}:53");
+                    Ok(response)
+                }
+                Err(fallback_error) => Err(io::Error::new(
+                    io::ErrorKind::Other,
+                    format!(
+                        "Primary DNS {}:53 failed: {}; fallback {}:53 failed: {}",
+                        dns.destination_ip, primary_error, fallback_ip, fallback_error
+                    ),
+                )),
+            }
+        }
+    }
+}
+
+async fn forward_dns_over_tcp_with_timeout(
+    proxy: &ProxyConfig,
+    dns: &DnsPacket,
+) -> io::Result<Vec<u8>> {
+    if !proxy.persistent_dns_pool {
+        return forward_dns_over_tcp(proxy, dns).await;
+    }
+
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        forward_dns_over_tcp(proxy, dns),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => {
+            // A timed-out pooled stream may still have an incomplete DNS frame.
+            // Remove this resolver's pool so the next query opens fresh SSH streams.
+            proxy.dns_pools.lock().await.remove(&dns.destination_ip);
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "DNS-over-TCP query to {}:53 timed out after 5 seconds",
+                    dns.destination_ip
+                ),
+            ))
+        }
+    }
 }
 
 async fn forward_dns_over_https(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Result<Vec<u8>> {
