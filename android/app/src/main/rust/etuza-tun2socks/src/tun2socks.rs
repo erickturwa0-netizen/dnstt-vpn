@@ -770,7 +770,7 @@ async fn maintain_dns_workers(proxy: ProxyConfig) {
                     continue;
                 };
 
-                let probe = async {
+                let probe = tokio::time::timeout(Duration::from_secs(5), async {
                     stream.write_all(&(DNS_KEEPALIVE_QUERY.len() as u16).to_be_bytes()).await?;
                     stream.write_all(&DNS_KEEPALIVE_QUERY).await?;
                     stream.flush().await?;
@@ -784,15 +784,22 @@ async fn maintain_dns_workers(proxy: ProxyConfig) {
                     let mut response = vec![0u8; response_length];
                     stream.read_exact(&mut response).await?;
                     Ok::<(), io::Error>(())
-                }
-                .await;
+                }).await;
 
-                if let Err(error) = probe {
-                    proxy.metrics.keepalive_failed.fetch_add(1, Ordering::Relaxed);
-                    warn!("DNS worker keepalive failed on slot {}: {}; worker will reconnect on demand", index + 1, error);
-                    *slot = None;
-                } else {
-                    proxy.metrics.keepalive_succeeded.fetch_add(1, Ordering::Relaxed);
+                match probe {
+                    Ok(Ok(())) => {
+                        proxy.metrics.keepalive_succeeded.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(Err(error)) => {
+                        proxy.metrics.keepalive_failed.fetch_add(1, Ordering::Relaxed);
+                        warn!("DNS worker keepalive failed on slot {}: {}; worker will reconnect on demand", index + 1, error);
+                        *slot = None;
+                    }
+                    Err(_) => {
+                        proxy.metrics.keepalive_failed.fetch_add(1, Ordering::Relaxed);
+                        warn!("DNS worker keepalive timed out on slot {}; worker will reconnect on demand", index + 1);
+                        *slot = None;
+                    }
                 }
             }
         }
