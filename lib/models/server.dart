@@ -46,7 +46,7 @@ class Server {
     this.authoritativeMode = true,
     this.autoTune = true,
     this.slipstreamKeepAliveInterval = 5000,
-    this.slipstreamCongestionControl = 'bbr',
+    this.slipstreamCongestionControl = 'auto',
     this.slipstreamGso = false,
     this.slipstreamConnectionMethod = 'ssh',
     this.slipstreamSocksUsername,
@@ -89,6 +89,15 @@ class Server {
     final authoritativeMode = json['authoritativeMode'] as bool? ??
         json['authoritative_mode'] as bool? ??
         (tunnelType == 'slipstream' ? false : true);
+    final storedKeepAliveInterval =
+        (json['slipstream_keep_alive_interval'] as num?)?.toInt() ??
+        (json['slipstreamKeepAliveInterval'] as num?)?.toInt() ?? 5000;
+    final storedCongestionControl =
+        (json['slipstream_congestion_control'] as String? ??
+            json['slipstreamCongestionControl'] as String? ?? 'auto')
+            .trim()
+            .toLowerCase();
+    // Older saved profiles are normalized to the fixed baseline and Auto mode.
     return Server(
       name: json['name'] as String? ?? 'Unknown',
       type: tunnelType,
@@ -99,8 +108,12 @@ class Server {
       dnsQuerySize: (json['dnsQuerySize'] as num?)?.toInt() ?? 100,
       authoritativeMode: authoritativeMode,
       autoTune: json['autoTune'] as bool? ?? true,
-      slipstreamKeepAliveInterval: (json['slipstream_keep_alive_interval'] as num?)?.toInt() ?? (json['slipstreamKeepAliveInterval'] as num?)?.toInt() ?? 5000,
-      slipstreamCongestionControl: (json['slipstream_congestion_control'] as String? ?? json['slipstreamCongestionControl'] as String? ?? 'bbr').toLowerCase(),
+      // Profiles store a stable 5000 ms baseline; Android applies 400 ms
+      // while the screen is interactive and restores 5000 ms when it turns off.
+      slipstreamKeepAliveInterval:
+          tunnelType == 'slipstream' ? 5000 : storedKeepAliveInterval,
+      slipstreamCongestionControl:
+          tunnelType == 'slipstream' ? 'auto' : storedCongestionControl,
       slipstreamGso: json['slipstream_gso'] as bool? ?? json['slipstreamGso'] as bool? ?? false,
       slipstreamConnectionMethod: (json['slipstream_connection_method'] as String? ?? json['slipstreamConnectionMethod'] as String? ?? 'ssh').toLowerCase() == 'socks' ? 'socks' : 'ssh',
       slipstreamSocksUsername: json['slipstream_socks_username'] as String? ?? json['slipstreamSocksUsername'] as String?,

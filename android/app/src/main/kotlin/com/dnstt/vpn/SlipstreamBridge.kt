@@ -16,8 +16,10 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
     }
 
     private val binary = File(context.applicationInfo.nativeLibraryDir, "libslipstream_client.so")
-    private var process: Process? = null
-    private var outputThread: Thread? = null
+    @Volatile private var process: Process? = null
+    @Volatile private var outputThread: Thread? = null
+    @Volatile private var controlWriter: java.io.OutputStream? = null
+    @Volatile private var stopRequested: Boolean = false
     var boundPort: Int? = null
         private set
     var lastError: String? = null
@@ -75,9 +77,13 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
         authoritative: Boolean,
         resolverCandidates: List<String> = emptyList(),
         keepAliveInterval: Int = 5000,
-        congestionControl: String = "bbr",
+        congestionControl: String = "auto",
         gso: Boolean = false
     ): Boolean {
+        if (stopRequested) {
+            lastError = "Slipstream startup was cancelled"
+            return false
+        }
         if (!binary.isFile) {
             lastError = "Bundled libslipstream_client.so was not found"
             return false
@@ -86,7 +92,7 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
             lastError = "Slipstream client is already running"
             return false
         }
-        if (domain.isBlank() || dnsServer.isBlank() || preferredPort !in 1024..65535 || keepAliveInterval !in 1..65535 || congestionControl.lowercase() !in setOf("bbr", "dcubic")) {
+        if (domain.isBlank() || dnsServer.isBlank() || preferredPort !in 1024..65535 || keepAliveInterval !in 1..65535 || congestionControl.trim().lowercase() !in setOf("auto", "bbr", "dcubic")) {
             lastError = "Slipstream domain, resolver, valid QUIC settings and local port are required"
             return false
         }
@@ -143,8 +149,13 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
                 args.add("--resolver")
                 args.add(resolver)
             }
-            args.add("--congestion-control")
-            args.add(congestionControl.lowercase())
+            // "auto" leaves congestion control to Slipstream: its native
+            // per-path defaults are appropriate for recursive vs authoritative DNS.
+            val selectedCongestionControl = congestionControl.trim().lowercase()
+            if (selectedCongestionControl != "auto") {
+                args.add("--congestion-control")
+                args.add(selectedCongestionControl)
+            }
             args.add("--keep-alive-interval")
             args.add(keepAliveInterval.toString())
             if (gso) {
@@ -154,9 +165,22 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
                 args.add("--gso")
             }
 
-            onOutput("Slipstream QUIC options: congestion=$congestionControl, keep-alive=${keepAliveInterval}ms, authoritative=$useAuthoritative, gso=$gso")
+            val congestionLabel = if (selectedCongestionControl == "auto") {
+                "auto (native per-path default)"
+            } else {
+                selectedCongestionControl
+            }
+            onOutput("Slipstream QUIC options: congestion=$congestionLabel, keep-alive=${keepAliveInterval}ms, authoritative=$useAuthoritative, gso=$gso")
+            if (stopRequested || Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Slipstream startup cancelled before process launch")
+            }
             val started = ProcessBuilder(args).redirectErrorStream(true).start()
             process = started
+            controlWriter = started.outputStream
+            if (stopRequested || Thread.currentThread().isInterrupted) {
+                stopClient()
+                throw InterruptedException("Slipstream startup cancelled after process launch")
+            }
             outputThread = Thread({
                 try {
                     BufferedReader(InputStreamReader(started.inputStream)).use { reader ->
@@ -182,6 +206,9 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
             val deadline = System.currentTimeMillis() + 7000L
             var ready = false
             while (System.currentTimeMillis() < deadline) {
+                if (stopRequested || Thread.currentThread().isInterrupted) {
+                    throw InterruptedException("Slipstream startup cancelled while waiting for QUIC listener")
+                }
                 if (!isRunning()) {
                     val code = try { started.exitValue() } catch (_: Exception) { -1 }
                     throw IllegalStateException(lastError ?: "Slipstream exited during startup (code $code)")
@@ -212,6 +239,21 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
         }
     }
 
+    @Synchronized
+    fun updateKeepAliveInterval(intervalMs: Int): Boolean {
+        if (intervalMs !in 0..65535) return false
+        val writer = controlWriter ?: return false
+        return try {
+            writer.write("KEEPALIVE=$intervalMs\n".toByteArray(Charsets.US_ASCII))
+            writer.flush()
+            true
+        } catch (error: Exception) {
+            lastError = "Could not update QUIC keep-alive interval: ${error.message}"
+            onOutput(lastError!!)
+            false
+        }
+    }
+
     fun isRunning(): Boolean {
         val current = process ?: return false
         return try {
@@ -225,6 +267,7 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
     }
 
     fun stopClient() {
+        stopRequested = true
         val current = process
         process = null
         try {
@@ -240,6 +283,8 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
         } catch (e: Exception) {
             Log.w(TAG, "Error stopping Slipstream: ${e.message}")
         }
+        try { controlWriter?.close() } catch (_: Exception) {}
+        controlWriter = null
         outputThread?.interrupt()
         outputThread = null
         boundPort = null

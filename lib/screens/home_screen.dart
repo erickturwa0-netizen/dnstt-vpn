@@ -133,9 +133,7 @@ class _HomeScreenState extends State<HomeScreen> {
         builder: (sheetContext, setSheetState) {
           final query = searchController.text.trim().toLowerCase();
           final filtered = servers.servers.where((item) =>
-              item.name.toLowerCase().contains(query) ||
-              item.country.toLowerCase().contains(query) ||
-              item.domain.toLowerCase().contains(query)).toList();
+              item.name.toLowerCase().contains(query)).toList();
           return SafeArea(
             child: Container(
               height: MediaQuery.of(sheetContext).size.height * 0.72,
@@ -169,7 +167,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       onChanged: (_) => setSheetState(() {}),
                       style: const TextStyle(color: Colors.white, fontSize: 13),
                       decoration: InputDecoration(
-                        hintText: 'Tafuta server kwa jina au nchi...',
+                        hintText: 'Tafuta kwa jina la profile...',
                         hintStyle: const TextStyle(color: _muted, fontSize: 12),
                         prefixIcon: const Icon(Icons.search, color: _cyan, size: 19),
                         filled: true,
@@ -202,9 +200,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                                 title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
-                                subtitle: Text('${item.country}  •  ${item.type.toUpperCase()}  •  ${item.domain}',
-                                  maxLines: 1, overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(color: _muted, fontSize: 10)),
+                                // Keep the picker label minimal: profile name only.
                                 trailing: inUse
                                     ? const Text('IN USE', style: TextStyle(color: _cyan, fontSize: 9, fontWeight: FontWeight.w800))
                                     : selected
@@ -270,6 +266,7 @@ class _HomeScreenState extends State<HomeScreen> {
           SafeArea(
             bottom: false,
             child: CustomScrollView(
+              physics: const NeverScrollableScrollPhysics(),
               slivers: [
             SliverToBoxAdapter(
               child: Container(
@@ -319,8 +316,16 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 20, 16, 110),
-              sliver: SliverList.list(children: [
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 4),
+              sliver: SliverFillRemaining(
+                hasScrollBody: false,
+                child: LayoutBuilder(
+                  builder: (context, constraints) => FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.topCenter,
+                    child: SizedBox(
+                      width: constraints.maxWidth,
+                      child: Column(children: [
                 Center(
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 7),
@@ -499,7 +504,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   const Center(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator(strokeWidth: 2))),
                 if (!servers.loading && servers.error != null)
                   Text('Server update: ${servers.error}', style: const TextStyle(color: Colors.orangeAccent, fontSize: 11)),
-              ]),
+                      ]),
+                    ),
+                  ),
+                ),
+              ),
             ),
               ],
             ),
@@ -696,3 +705,4 @@ class _MovingBrandTextState extends State<_MovingBrandText>
     )),
   );
 }
+// CI validation after the home layout syntax fix.

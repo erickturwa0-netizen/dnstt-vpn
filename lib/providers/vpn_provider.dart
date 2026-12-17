@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import '../models/server.dart';
 import '../services/notification_service.dart';
@@ -13,6 +14,8 @@ class VpnProvider extends ChangeNotifier {
   VpnStatus _status = VpnStatus.disconnected;
   Server? _connectedServer;
   String _currentIp = '—';
+  String? _lastServerIp;
+  String? get lastServerIp => _lastServerIp;
   double _downloadSpeed = 0;
   double _uploadSpeed = 0;
   int _totalDownloadBytes = 0;
@@ -26,6 +29,8 @@ class VpnProvider extends ChangeNotifier {
   String? _lastError;
   String _stage = '';
   bool _accessCodeRequired = false;
+  int _connectAttemptId = 0;
+  bool _disconnectRequested = false;
   final List<String> _logs = <String>[];
   List<String> get logs => List.unmodifiable(_logs);
 
@@ -57,6 +62,31 @@ class VpnProvider extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     _totalDownloadBytes = prefs.getInt('vpn_total_download_bytes') ?? 0;
     _totalUploadBytes = prefs.getInt('vpn_total_upload_bytes') ?? 0;
+    _lastServerIp = prefs.getString('vpn_last_server_ip');
+    notifyListeners();
+  }
+
+  Future<void> _rememberServerIp(Server server) async {
+    var host = server.sshHost.trim();
+    if (host.startsWith('[') && host.endsWith(']')) {
+      host = host.substring(1, host.length - 1);
+    }
+    String? ip = InternetAddress.tryParse(host)?.address;
+    if (ip == null && host.isNotEmpty) {
+      try {
+        final addresses = await InternetAddress.lookup(host);
+        if (addresses.isNotEmpty) {
+          final ipv4 = addresses.where((address) => address.type == InternetAddressType.IPv4);
+          ip = ipv4.isNotEmpty ? ipv4.first.address : addresses.first.address;
+        }
+      } catch (_) {
+        // Keep the last successfully resolved IP; never show a hostname here.
+      }
+    }
+    if (ip == null || ip.isEmpty) return;
+    _lastServerIp = ip;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('vpn_last_server_ip', ip);
     notifyListeners();
   }
 
@@ -80,6 +110,8 @@ class VpnProvider extends ChangeNotifier {
     _stage = _connectedServer?.type == 'slipstream' ? 'Slipstream QUIC + SSH + SOCKS5 tunnel established' : 'DNSTT UDP + SSH + SOCKS5 tunnel established';
     _status = VpnStatus.connected;
     _connectedAt = DateTime.now();
+    final activeServer = _connectedServer;
+    if (activeServer != null) _rememberServerIp(activeServer);
     _lastError = null;
     _startStats();
     final name = _connectedServer?.name ?? 'VPN';
@@ -101,6 +133,10 @@ class VpnProvider extends ChangeNotifier {
         notifyListeners();
         return;
       }
+
+      // Ignore delayed state/traffic events from a handshake after the user
+      // has requested Disconnect. The final disconnected event is still applied.
+      if (_disconnectRequested && event != 'disconnected') return;
 
       _addLog('EVENT: $event');
       switch (event) {
@@ -221,9 +257,16 @@ class VpnProvider extends ChangeNotifier {
   }
 
   Future<void> connect(Server server) async {
-    if (_status == VpnStatus.connecting || _status == VpnStatus.connected) return;
+    if (_status == VpnStatus.connecting ||
+        _status == VpnStatus.connected ||
+        _status == VpnStatus.disconnecting) return;
+    final attemptId = ++_connectAttemptId;
+    _disconnectRequested = false;
 
-    if (_accessCodeRequired && !await _refreshAccessGateState()) return;
+    if (_accessCodeRequired) {
+      final allowed = await _refreshAccessGateState();
+      if (attemptId != _connectAttemptId || _disconnectRequested || !allowed) return;
+    }
 
     final expiry = server.configExpiresAt;
     if (expiry != null && !DateTime.now().isBefore(expiry)) {
@@ -238,6 +281,7 @@ class VpnProvider extends ChangeNotifier {
     if (server.configHwid?.isNotEmpty == true) {
       try {
         final currentHwid = await DeviceIdentity.getHardwareId();
+        if (attemptId != _connectAttemptId || _disconnectRequested) return;
         if (currentHwid != server.configHwid) {
           _lastError = 'HWID LOCK: this configuration belongs to another device.';
           _addLog('CONNECT BLOCKED: HWID does not match');
@@ -247,6 +291,7 @@ class VpnProvider extends ChangeNotifier {
           return;
         }
       } catch (e) {
+        if (attemptId != _connectAttemptId || _disconnectRequested) return;
         _lastError = 'Could not verify the device HWID: $e';
         _addLog('CONNECT BLOCKED: HWID verification failed');
         _stage = '';
@@ -260,6 +305,8 @@ class VpnProvider extends ChangeNotifier {
     _downloadSpeed = 0;
     _uploadSpeed = 0;
     _connectedServer = server;
+    _connectionTime = Duration.zero;
+    _connectedAt = null;
     _logs.clear();
     _addLog('CONNECT REQUESTED: ${server.name}');
     _lastError = null;
@@ -267,6 +314,11 @@ class VpnProvider extends ChangeNotifier {
     notifyListeners();
     try {
       final prepared = await _vpnService.prepare();
+      if (attemptId != _connectAttemptId || _disconnectRequested) {
+        // A permission dialog may finish after the user has already pressed Disconnect.
+        // This attempt has not started the Android service, so it must simply exit.
+        return;
+      }
       if (!prepared) {
         _lastError = 'VPN permission denied';
         _status = VpnStatus.disconnected;
@@ -275,6 +327,7 @@ class VpnProvider extends ChangeNotifier {
         return;
       }
       await NotificationService.showConnecting(server.name);
+      if (attemptId != _connectAttemptId || _disconnectRequested) return;
       await _vpnService.start(
         serverName: server.name,
         pubkey: server.pubkey,
@@ -300,7 +353,13 @@ class VpnProvider extends ChangeNotifier {
         serverProfileId: server.isCustom ? null : server.id,
         accessCodeRequired: server.isCustom ? false : server.accessCodeRequired,
       );
+      if (attemptId != _connectAttemptId || _disconnectRequested) {
+        // The Disconnect request was already sent to Android after this start call.
+        // Do not send a late second STOP that could terminate a newer connection.
+        return;
+      }
     } catch (e) {
+      if (attemptId != _connectAttemptId || _disconnectRequested) return;
       _lastError = 'Connection failed: $e';
       _addLog('CONNECT FAILED: $e');
       _status = VpnStatus.disconnected;
@@ -348,6 +407,9 @@ class VpnProvider extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    // Invalidate every pending async connect step before asking Android to stop.
+    _connectAttemptId++;
+    _disconnectRequested = true;
     _addLog('DISCONNECT REQUESTED');
     _status = VpnStatus.disconnecting;
     notifyListeners();

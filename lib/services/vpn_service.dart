@@ -32,7 +32,7 @@ class VpnService {
     String tunnelType = 'dnstt',
     bool authoritativeMode = true,
     int slipstreamKeepAliveInterval = 5000,
-    String slipstreamCongestionControl = 'bbr',
+    String slipstreamCongestionControl = 'auto',
     bool slipstreamGso = false,
     String slipstreamConnectionMethod = 'ssh',
     String? slipstreamSocksUsername,
