@@ -161,6 +161,7 @@ jobs:
           SLIPSTREAM_SRC="$RUNNER_TEMP/slipstream-rust"
           git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git "$SLIPSTREAM_SRC"
           cd "$SLIPSTREAM_SRC"
+          python3 "$GITHUB_WORKSPACE/scripts/apply_slipstream_keepalive_control.py" "$SLIPSTREAM_SRC"
           JNI_LIBS="$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
           mkdir -p "$JNI_LIBS/arm64-v8a" "$JNI_LIBS/armeabi-v7a" "$JNI_LIBS/x86_64"
           export PICOQUIC_AUTO_BUILD=1
