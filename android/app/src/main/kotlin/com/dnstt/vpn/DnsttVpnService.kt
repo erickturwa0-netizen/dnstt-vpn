@@ -145,6 +145,10 @@ class DnsttVpnService : VpnService() {
     private val slipstreamSocksOpenSemaphore = java.util.concurrent.Semaphore(8, true)
 
     private val shouldRun = AtomicBoolean(false)
+    private val connectionGeneration = AtomicLong(0L)
+    @Volatile private var connectThread: Thread? = null
+    @Volatile private var connectingSshSession: com.jcraft.jsch.Session? = null
+    @Volatile private var connectingSlipstreamBridge: SlipstreamBridge? = null
     private val expiryHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var expiryRunnable: Runnable? = null
     private val accessPolicyHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -234,11 +238,14 @@ class DnsttVpnService : VpnService() {
                 createNotificationChannel()
                 startForeground(NOTIFICATION_ID, createNotification("connecting"))
                 emitLog("INFO", "Android Foreground Service is ON (ongoing VPN notification; redeliver intent enabled)")
-                Thread { connect() }.apply {
+                val generation = connectionGeneration.incrementAndGet()
+                shouldRun.set(true)
+                val worker = Thread { connect(generation) }.apply {
                     name = "EtuzaVpnConnect"
                     isDaemon = true
-                    start()
                 }
+                connectThread = worker
+                worker.start()
                 emitLog("INFO", "VPN service will redeliver its start request if Android recreates it")
                 return START_REDELIVER_INTENT
             }
@@ -1533,12 +1540,18 @@ class DnsttVpnService : VpnService() {
         candidate.setConfig(config)
         candidate.setServerAliveInterval(15000)
         candidate.setServerAliveCountMax(3)
-        candidate.connect(timeoutMs)
-        if (!candidate.isConnected) {
-            candidate.disconnect()
-            throw java.io.IOException("SSH reconnect did not establish a session")
+        connectingSshSession = candidate
+        try {
+            candidate.connect(timeoutMs)
+            if (!candidate.isConnected) {
+                throw java.io.IOException("SSH reconnect did not establish a session")
+            }
+            return candidate
+        } catch (error: Exception) {
+            if (connectingSshSession === candidate) connectingSshSession = null
+            try { candidate.disconnect() } catch (_: Exception) {}
+            throw error
         }
-        return candidate
     }
 
     private fun startSlipstreamSshSessionMonitor() {
@@ -1723,8 +1736,18 @@ class DnsttVpnService : VpnService() {
     }
 
 
-    private fun connect() {
-        if (isRunning.get()) return
+    private fun isConnectionActive(generation: Long): Boolean =
+        shouldRun.get() && connectionGeneration.get() == generation &&
+            !Thread.currentThread().isInterrupted
+
+    private fun ensureConnectionActive(generation: Long) {
+        if (!isConnectionActive(generation)) {
+            throw InterruptedException("VPN connection attempt was cancelled")
+        }
+    }
+
+    private fun connect(generation: Long) {
+        if (!isConnectionActive(generation) || isRunning.get()) return
         var stage = "DNSTT"
         try {
             uploadBytes.set(0)
@@ -1751,6 +1774,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "VPN connection sequence started")
             createNotificationChannel()
             acquireWakeLock()
+            ensureConnectionActive(generation)
             if (!slipstreamSocksMode && (sshUsername.isBlank() || sshPassword.isBlank())) {
                 throw IllegalArgumentException("SSH username and password are required")
             }
@@ -1779,6 +1803,11 @@ class DnsttVpnService : VpnService() {
                 try { slipstreamBridge?.stopClient() } catch (_: Exception) {}
                 slipstreamBridge = null
                 val bridge = SlipstreamBridge(this) { line -> emitLog(if (line.contains("error", true) || line.contains("fatal", true)) "WARN" else "INFO", "Slipstream: $line") }
+                // Publish the bridge before startup so Disconnect can kill its child
+                // process even while startClient() is still waiting for the listener.
+                connectingSlipstreamBridge = bridge
+                slipstreamBridge = bridge
+                ensureConnectionActive(generation)
                 if (!bridge.startClient(
                         tunnelDomain,
                         dnsServer,
@@ -1789,8 +1818,9 @@ class DnsttVpnService : VpnService() {
                         slipstreamCongestionControl,
                         slipstreamGso
                     )) throw IllegalStateException("Slipstream client failed to start: ${bridge.lastError ?: "unknown error"}")
+                ensureConnectionActive(generation)
+                connectingSlipstreamBridge = null
                 slipstreamLocalPort = bridge.boundPort ?: throw IllegalStateException("Slipstream local port was not assigned")
-                slipstreamBridge = bridge
                 startAdaptiveSlipstreamKeepAlive()
                 emitLog("INFO", "Slipstream QUIC keep-alive baseline=5000ms; runtime adaptive=400ms screen-on / 5000ms screen-off; SSH keepalive is 15000ms")
                 if (slipstreamSocksMode) {
@@ -1816,10 +1846,13 @@ class DnsttVpnService : VpnService() {
                 // has completed its first bidirectional stream.
                 var connectedSlipstreamSession: com.jcraft.jsch.Session? = null
                 for (attempt in 1..3) {
+                    ensureConnectionActive(generation)
                     var attemptSession: com.jcraft.jsch.Session? = null
                     try {
                         emitLog("INFO", "Waiting for SSH banner and authentication through Slipstream (attempt $attempt/3; 45-second timeout)")
                         attemptSession = createSlipstreamSshSession(45000)
+                        ensureConnectionActive(generation)
+                        connectingSshSession = null
                         if (!attemptSession.isConnected) {
                             throw IllegalStateException("SSH authentication did not establish through Slipstream")
                         }
@@ -1834,8 +1867,10 @@ class DnsttVpnService : VpnService() {
                     }
                 }
 
+                ensureConnectionActive(generation)
                 val candidateSession = connectedSlipstreamSession
                     ?: throw IllegalStateException("SSH could not connect through Slipstream after 3 attempts")
+                connectingSshSession = null
                 sshSession = candidateSession
                 slipstreamSshReconnectRequested.set(false)
                 recordSlipstreamChannelOpenSuccess(countAsChannelOpen = false)
@@ -1884,12 +1919,16 @@ class DnsttVpnService : VpnService() {
                     candidateSession.setConfig(config)
                     candidateSession.setServerAliveInterval(15000)
                     candidateSession.setServerAliveCountMax(3)
+                    connectingSshSession = candidateSession
+                    ensureConnectionActive(generation)
 
                     emitLog(
                         "INFO",
                         "TCP PROBE: waiting for SSH banner and authentication over DNSTT (45-second timeout)"
                     )
                     candidateSession.connect(45000)
+                    ensureConnectionActive(generation)
+                    connectingSshSession = null
                     if (!candidateSession.isConnected) {
                         throw IllegalStateException("SSH authentication did not establish a session")
                     }
@@ -1910,8 +1949,10 @@ class DnsttVpnService : VpnService() {
                     connectedResolver = resolver
                     break
                 } catch (e: Exception) {
+                    if (!isConnectionActive(generation)) throw InterruptedException("VPN connection attempt was cancelled")
                     emitLog("WARN", "TCP PROBE FAILED via $resolver:53: ${e.javaClass.simpleName}: ${e.message}")
                     try { candidateSession?.disconnect() } catch (_: Exception) {}
+                    if (connectingSshSession === candidateSession) connectingSshSession = null
                     sshSession = null
                     stopSshSocksProxy()
                     lastAttemptError = e
@@ -1957,14 +1998,20 @@ class DnsttVpnService : VpnService() {
             }
 
             stage = "TUN"
+            ensureConnectionActive(generation)
             val activeMtu = mtu.coerceIn(576, 1500)
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dnsServer).setMtu(activeMtu).setBlocking(false)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
-            vpnInterface = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
+            val establishedTun = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
+            if (!isConnectionActive(generation)) {
+                try { establishedTun.close() } catch (_: Exception) {}
+                return
+            }
+            vpnInterface = establishedTun
+            ensureConnectionActive(generation)
             emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$activeMtu DNS=$dnsServer:53; Rust TUN engine")
-            shouldRun.set(true)
             startSlipstreamSshSessionMonitor()
             startPacketEngine()
             isRunning.set(true)
@@ -1975,11 +2022,14 @@ class DnsttVpnService : VpnService() {
             emitState("tunnel_started")
             beginAccessPolicyMonitoring()
         } catch (e: Exception) {
+            if (!isConnectionActive(generation)) {
+                emitLog("INFO", "Connection attempt cancelled; no reconnect will be started")
+                return
+            }
             emitLog("ERROR", "$stage stage failed: ${e.message}")
             emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
             disconnect()
         }
-    }
 
     private fun startPacketEngine() {
         val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
@@ -2190,6 +2240,20 @@ class DnsttVpnService : VpnService() {
     }
 
     private fun disconnect() {
+        // Invalidate the current handshake before closing any resources. This also
+        // prevents a late SSH/QUIC success from reviving a user-cancelled tunnel.
+        connectionGeneration.incrementAndGet()
+        shouldRun.set(false)
+        val worker = connectThread
+        connectThread = null
+        if (worker != null && worker !== Thread.currentThread()) worker.interrupt()
+        val pendingSession = connectingSshSession
+        connectingSshSession = null
+        try { pendingSession?.disconnect() } catch (_: Exception) {}
+        val pendingBridge = connectingSlipstreamBridge
+        connectingSlipstreamBridge = null
+        try { pendingBridge?.stopClient() } catch (_: Exception) {}
+
         expiryRunnable?.let { expiryHandler.removeCallbacks(it) }
         expiryRunnable = null
         accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
@@ -2199,7 +2263,6 @@ class DnsttVpnService : VpnService() {
         accessGracePending = false
         hasValidAccessGrant = false
         lastKnownPolicyEnabled = null
-        shouldRun.set(false)
         stopSlipstreamSshSessionMonitor()
         stopAdaptiveSlipstreamKeepAlive()
         val wasConnected = isRunning.getAndSet(false)
