@@ -110,6 +110,8 @@ class VpnProvider extends ChangeNotifier {
     _stage = _connectedServer?.type == 'slipstream' ? 'Slipstream QUIC + SSH + SOCKS5 tunnel established' : 'DNSTT UDP + SSH + SOCKS5 tunnel established';
     _status = VpnStatus.connected;
     _connectedAt = DateTime.now();
+    final activeServer = _connectedServer;
+    if (activeServer != null) _rememberServerIp(activeServer);
     _lastError = null;
     _startStats();
     final name = _connectedServer?.name ?? 'VPN';
@@ -305,7 +307,6 @@ class VpnProvider extends ChangeNotifier {
     _connectedServer = server;
     _connectionTime = Duration.zero;
     _connectedAt = null;
-    _rememberServerIp(server);
     _logs.clear();
     _addLog('CONNECT REQUESTED: ${server.name}');
     _lastError = null;
