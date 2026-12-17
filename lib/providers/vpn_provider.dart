@@ -104,6 +104,10 @@ class VpnProvider extends ChangeNotifier {
         return;
       }
 
+      // Ignore delayed state/traffic events from a handshake after the user
+      // has requested Disconnect. The final disconnected event is still applied.
+      if (_disconnectRequested && event != 'disconnected') return;
+
       _addLog('EVENT: $event');
       switch (event) {
         case 'dnstt_started':
@@ -257,6 +261,7 @@ class VpnProvider extends ChangeNotifier {
           return;
         }
       } catch (e) {
+        if (attemptId != _connectAttemptId || _disconnectRequested) return;
         _lastError = 'Could not verify the device HWID: $e';
         _addLog('CONNECT BLOCKED: HWID verification failed');
         _stage = '';
