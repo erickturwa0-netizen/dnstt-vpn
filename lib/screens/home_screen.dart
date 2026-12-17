@@ -133,9 +133,7 @@ class _HomeScreenState extends State<HomeScreen> {
         builder: (sheetContext, setSheetState) {
           final query = searchController.text.trim().toLowerCase();
           final filtered = servers.servers.where((item) =>
-              item.name.toLowerCase().contains(query) ||
-              item.country.toLowerCase().contains(query) ||
-              item.domain.toLowerCase().contains(query)).toList();
+              item.name.toLowerCase().contains(query)).toList();
           return SafeArea(
             child: Container(
               height: MediaQuery.of(sheetContext).size.height * 0.72,
@@ -169,7 +167,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       onChanged: (_) => setSheetState(() {}),
                       style: const TextStyle(color: Colors.white, fontSize: 13),
                       decoration: InputDecoration(
-                        hintText: 'Tafuta server kwa jina au nchi...',
+                        hintText: 'Tafuta kwa jina la profile...',
                         hintStyle: const TextStyle(color: _muted, fontSize: 12),
                         prefixIcon: const Icon(Icons.search, color: _cyan, size: 19),
                         filled: true,
@@ -202,9 +200,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                                 title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
-                                subtitle: Text('${item.country}  •  ${item.type.toUpperCase()}  •  ${item.domain}',
-                                  maxLines: 1, overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(color: _muted, fontSize: 10)),
+                                // Keep the picker label minimal: profile name only.
                                 trailing: inUse
                                     ? const Text('IN USE', style: TextStyle(color: _cyan, fontSize: 9, fontWeight: FontWeight.w800))
                                     : selected
