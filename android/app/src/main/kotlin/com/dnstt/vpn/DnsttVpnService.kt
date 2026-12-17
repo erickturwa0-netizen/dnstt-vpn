@@ -550,12 +550,12 @@ class DnsttVpnService : VpnService() {
         return key.lowercase()
     }
 
-    // Keep Slipstream resolver order deterministic on Halotel:
-    // Google DNS is the bootstrap/primary resolver; the carrier DNS is the
-    // only secondary QUIC path. Do not mix in .58 or public 1.1.1.1 here.
+    // Use one stable QUIC bootstrap path. The carrier resolver was repeatedly
+    // reported unavailable by Slipstream path management in device logs; keep it
+    // as the in-tunnel DNS fallback, not as a second competing QUIC path.
     private fun getSlipstreamResolverCandidates(): List<String> {
-        val candidates = listOf("8.8.8.8", "169.255.187.57")
-        emitLog("INFO", "Slipstream DNS priority: 8.8.8.8:53 primary; 169.255.187.57:53 secondary fallback")
+        val candidates = listOf("8.8.8.8")
+        emitLog("INFO", "Slipstream QUIC path: 8.8.8.8:53 only; 169.255.187.57:53 remains the in-tunnel DNS fallback")
         return candidates
     }
 
