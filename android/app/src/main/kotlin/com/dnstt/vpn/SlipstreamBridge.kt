@@ -16,9 +16,10 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
     }
 
     private val binary = File(context.applicationInfo.nativeLibraryDir, "libslipstream_client.so")
-    private var process: Process? = null
-    private var outputThread: Thread? = null
-    private var controlWriter: java.io.OutputStream? = null
+    @Volatile private var process: Process? = null
+    @Volatile private var outputThread: Thread? = null
+    @Volatile private var controlWriter: java.io.OutputStream? = null
+    @Volatile private var stopRequested: Boolean = false
     var boundPort: Int? = null
         private set
     var lastError: String? = null
@@ -79,6 +80,10 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
         congestionControl: String = "auto",
         gso: Boolean = false
     ): Boolean {
+        if (stopRequested) {
+            lastError = "Slipstream startup was cancelled"
+            return false
+        }
         if (!binary.isFile) {
             lastError = "Bundled libslipstream_client.so was not found"
             return false
@@ -166,9 +171,16 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
                 selectedCongestionControl
             }
             onOutput("Slipstream QUIC options: congestion=$congestionLabel, keep-alive=${keepAliveInterval}ms, authoritative=$useAuthoritative, gso=$gso")
+            if (stopRequested || Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Slipstream startup cancelled before process launch")
+            }
             val started = ProcessBuilder(args).redirectErrorStream(true).start()
             process = started
             controlWriter = started.outputStream
+            if (stopRequested || Thread.currentThread().isInterrupted) {
+                stopClient()
+                throw InterruptedException("Slipstream startup cancelled after process launch")
+            }
             outputThread = Thread({
                 try {
                     BufferedReader(InputStreamReader(started.inputStream)).use { reader ->
@@ -194,6 +206,9 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
             val deadline = System.currentTimeMillis() + 7000L
             var ready = false
             while (System.currentTimeMillis() < deadline) {
+                if (stopRequested || Thread.currentThread().isInterrupted) {
+                    throw InterruptedException("Slipstream startup cancelled while waiting for QUIC listener")
+                }
                 if (!isRunning()) {
                     val code = try { started.exitValue() } catch (_: Exception) { -1 }
                     throw IllegalStateException(lastError ?: "Slipstream exited during startup (code $code)")
@@ -252,6 +267,7 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
     }
 
     fun stopClient() {
+        stopRequested = true
         val current = process
         process = null
         try {
