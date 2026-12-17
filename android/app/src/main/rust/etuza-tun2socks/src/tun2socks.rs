@@ -5,7 +5,7 @@ use parking_lot::Mutex;
 use reqwest::Client;
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{IntoRawFd, OwnedFd, RawFd};
 use std::os::raw::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -20,6 +20,7 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
 static UPLOAD_BYTES: AtomicU64 = AtomicU64::new(0);
 static DOWNLOAD_BYTES: AtomicU64 = AtomicU64::new(0);
+static QUIC_UDP_REJECTIONS: AtomicU64 = AtomicU64::new(0);
 
 const DNS_WORKERS: usize = 20;
 const DNS_WORK_CHANNEL_CAPACITY: usize = 50;
@@ -196,6 +197,7 @@ pub fn start(
 
     UPLOAD_BYTES.store(0, Ordering::Relaxed);
     DOWNLOAD_BYTES.store(0, Ordering::Relaxed);
+    QUIC_UDP_REJECTIONS.store(0, Ordering::Relaxed);
 
     if proxy_host.trim().is_empty() || proxy_port == 0 || !(576..=1500).contains(&mtu) {
         RUNNING.store(false, Ordering::SeqCst);
@@ -447,6 +449,9 @@ async fn run_tun2socks(
         }
     });
 
+    // Only Slipstream+SSH enables this assist. DNSTT keeps its original packet path.
+    let quic_fallback_egress = egress_tx.clone();
+    let quic_fallback_enabled = slipstream_ssh;
     let reader_task = tokio::spawn(async move {
         let mut buffer = vec![0u8; 65535];
         while RUNNING.load(Ordering::SeqCst) {
@@ -463,8 +468,23 @@ async fn run_tun2socks(
                     continue;
                 }
 
-                // DNS is the UDP traffic ETUZA can reliably carry through its
-                // TCP-only SSH SOCKS5 bridge. Other UDP is dropped for TCP fallback.
+                // QUIC/HTTP3 uses UDP/443. This TCP-only tunnel cannot relay it,
+                // so return an explicit ICMP Port Unreachable instead of silently
+                // black-holing the packet. Compatible clients can then retry HTTPS/TCP.
+                if quic_fallback_enabled {
+                    if let Some(rejection) = build_quic_udp_rejection(packet) {
+                        let count = QUIC_UDP_REJECTIONS.fetch_add(1, Ordering::Relaxed) + 1;
+                        if count == 1 || count % 256 == 0 {
+                            info!(
+                                "Slipstream+SSH QUIC fallback returned ICMP Port Unreachable for UDP/443 (count={count})"
+                            );
+                        }
+                        let _ = quic_fallback_egress.send(rejection);
+                        continue;
+                    }
+                }
+
+                // Other UDP remains unsupported by this TCP-only SOCKS5 path.
                 if is_ipv4_udp(packet) {
                     continue;
                 }
@@ -1026,6 +1046,232 @@ async fn socks5_connect(proxy: &ProxyConfig, target: SocketAddr) -> io::Result<T
     Ok(stream)
 }
 
+
+fn build_quic_udp_rejection(packet: &[u8]) -> Option<Vec<u8>> {
+    match packet.first().copied()? >> 4 {
+        4 => build_ipv4_udp_port_unreachable(packet),
+        6 => build_ipv6_udp_port_unreachable(packet),
+        _ => None,
+    }
+}
+
+fn build_ipv4_udp_port_unreachable(packet: &[u8]) -> Option<Vec<u8>> {
+    if packet.len() < 28 || (packet[0] >> 4) != 4 || packet[9] != 17 {
+        return None;
+    }
+
+    let header_length = ((packet[0] & 0x0f) as usize) * 4;
+    if header_length < 20 || packet.len() < header_length + 8 {
+        return None;
+    }
+
+    let total_length = u16::from_be_bytes([packet[2], packet[3]]) as usize;
+    if total_length < header_length + 8 || packet.len() < total_length {
+        return None;
+    }
+
+    // Avoid responding to fragmented UDP datagrams; the app can retry the flow.
+    let fragment = u16::from_be_bytes([packet[6], packet[7]]);
+    if fragment & 0x3fff != 0 {
+        return None;
+    }
+
+    let udp_length = u16::from_be_bytes([
+        packet[header_length + 4],
+        packet[header_length + 5],
+    ]) as usize;
+    if udp_length < 8 || header_length + udp_length > total_length {
+        return None;
+    }
+
+    let destination_port = u16::from_be_bytes([
+        packet[header_length + 2],
+        packet[header_length + 3],
+    ]);
+    if destination_port != 443 {
+        return None;
+    }
+
+    let source = Ipv4Addr::new(packet[12], packet[13], packet[14], packet[15]);
+    let destination = Ipv4Addr::new(packet[16], packet[17], packet[18], packet[19]);
+    if source.is_unspecified()
+        || source.is_multicast()
+        || source == Ipv4Addr::BROADCAST
+        || destination.is_multicast()
+        || destination == Ipv4Addr::BROADCAST
+    {
+        return None;
+    }
+
+    // ICMPv4 Port Unreachable must quote the original IP header and 8 UDP bytes.
+    let quote_length = header_length + 8;
+    let icmp_length = 8 + quote_length;
+    let mut icmp = vec![0u8; icmp_length];
+    icmp[0] = 3; // Destination Unreachable
+    icmp[1] = 3; // Port Unreachable
+    icmp[8..].copy_from_slice(&packet[..quote_length]);
+    let icmp_checksum = ipv4_checksum(&icmp);
+    icmp[2..4].copy_from_slice(&icmp_checksum.to_be_bytes());
+
+    let total_reply_length = 20 + icmp_length;
+    let mut reply = vec![0u8; total_reply_length];
+    reply[0] = 0x45;
+    reply[2..4].copy_from_slice(&(total_reply_length as u16).to_be_bytes());
+    reply[6..8].copy_from_slice(&0x4000u16.to_be_bytes());
+    reply[8] = 64;
+    reply[9] = 1; // ICMPv4
+    reply[12..16].copy_from_slice(&destination.octets());
+    reply[16..20].copy_from_slice(&source.octets());
+    let header_checksum = ipv4_checksum(&reply[..20]);
+    reply[10..12].copy_from_slice(&header_checksum.to_be_bytes());
+    reply[20..].copy_from_slice(&icmp);
+    Some(reply)
+}
+
+fn ipv6_udp_header_offset(packet: &[u8], packet_end: usize) -> Option<usize> {
+    let mut next_header = packet[6];
+    let mut offset = 40usize;
+
+    // Walk common IPv6 extension headers without interpreting encrypted payloads.
+    for _ in 0..8 {
+        match next_header {
+            17 => return Some(offset), // UDP
+            0 | 43 | 60 | 135 | 139 | 140 => {
+                if offset + 2 > packet_end {
+                    return None;
+                }
+                next_header = packet[offset];
+                let extension_length = (packet[offset + 1] as usize + 1) * 8;
+                if extension_length < 8 || offset + extension_length > packet_end {
+                    return None;
+                }
+                offset += extension_length;
+            }
+            44 => {
+                if offset + 8 > packet_end {
+                    return None;
+                }
+                let fragment = u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]);
+                // Do not generate errors for fragmented IPv6 packets.
+                if fragment & 0xfff9 != 0 {
+                    return None;
+                }
+                next_header = packet[offset];
+                offset += 8;
+            }
+            51 => {
+                if offset + 2 > packet_end {
+                    return None;
+                }
+                next_header = packet[offset];
+                let extension_length = (packet[offset + 1] as usize + 2) * 4;
+                if extension_length < 8 || offset + extension_length > packet_end {
+                    return None;
+                }
+                offset += extension_length;
+            }
+            _ => return None,
+        }
+    }
+
+    None
+}
+
+fn build_ipv6_udp_port_unreachable(packet: &[u8]) -> Option<Vec<u8>> {
+    if packet.len() < 48 || (packet[0] >> 4) != 6 {
+        return None;
+    }
+
+    let payload_length = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+    if payload_length == 0 {
+        // IPv6 jumbograms are not used by normal app QUIC traffic.
+        return None;
+    }
+    let packet_end = 40usize.checked_add(payload_length)?;
+    if packet_end > packet.len() {
+        return None;
+    }
+
+    let udp_offset = ipv6_udp_header_offset(packet, packet_end)?;
+    if udp_offset + 8 > packet_end {
+        return None;
+    }
+
+    let udp_length = u16::from_be_bytes([
+        packet[udp_offset + 4],
+        packet[udp_offset + 5],
+    ]) as usize;
+    if udp_length < 8 || udp_offset + udp_length > packet_end {
+        return None;
+    }
+
+    let destination_port = u16::from_be_bytes([
+        packet[udp_offset + 2],
+        packet[udp_offset + 3],
+    ]);
+    if destination_port != 443 {
+        return None;
+    }
+
+    let source_bytes: [u8; 16] = packet[8..24].try_into().ok()?;
+    let destination_bytes: [u8; 16] = packet[24..40].try_into().ok()?;
+    let source = Ipv6Addr::from(source_bytes);
+    let destination = Ipv6Addr::from(destination_bytes);
+    if source.is_unspecified() || source.is_multicast() || destination.is_multicast() {
+        return None;
+    }
+
+    // Keep the ICMPv6 response within the IPv6 minimum MTU.
+    let quote_length = packet_end.min(packet.len()).min(1232);
+    if quote_length < udp_offset + 8 {
+        return None;
+    }
+
+    let mut icmp = vec![0u8; 8 + quote_length];
+    icmp[0] = 1; // Destination Unreachable
+    icmp[1] = 4; // Port Unreachable
+    icmp[8..].copy_from_slice(&packet[..quote_length]);
+
+    let checksum = icmpv6_checksum(&destination, &source, &icmp);
+    icmp[2..4].copy_from_slice(&checksum.to_be_bytes());
+
+    let reply_payload_length = icmp.len();
+    let mut reply = vec![0u8; 40 + reply_payload_length];
+    reply[0] = 0x60;
+    reply[4..6].copy_from_slice(&(reply_payload_length as u16).to_be_bytes());
+    reply[6] = 58; // ICMPv6
+    reply[7] = 64;
+    reply[8..24].copy_from_slice(&destination.octets());
+    reply[24..40].copy_from_slice(&source.octets());
+    reply[40..].copy_from_slice(&icmp);
+    Some(reply)
+}
+
+fn icmpv6_checksum(source: &Ipv6Addr, destination: &Ipv6Addr, payload: &[u8]) -> u16 {
+    let mut sum = 0u64;
+    checksum_add(&mut sum, &source.octets());
+    checksum_add(&mut sum, &destination.octets());
+    checksum_add(&mut sum, &(payload.len() as u32).to_be_bytes());
+    checksum_add(&mut sum, &[0, 0, 0, 58]); // ICMPv6 Next Header
+    checksum_add(&mut sum, payload);
+
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+fn checksum_add(sum: &mut u64, bytes: &[u8]) {
+    for chunk in bytes.chunks(2) {
+        let word = if chunk.len() == 2 {
+            u16::from_be_bytes([chunk[0], chunk[1]]) as u64
+        } else {
+            (chunk[0] as u64) << 8
+        };
+        *sum += word;
+    }
+}
+
 fn parse_dns_packet(packet: &[u8]) -> Option<DnsPacket> {
     if packet.len() < 28 || (packet[0] >> 4) != 4 || packet[9] != 17 {
         return None;
@@ -1135,6 +1381,74 @@ mod resilience_tests {
         let first = query(Ipv4Addr::new(8, 8, 8, 8), [0x12, 0x34]);
         let second = query(Ipv4Addr::new(169, 255, 187, 57), [0x12, 0x34]);
         assert_ne!(dns_coalescing_key(&first), dns_coalescing_key(&second));
+    }
+
+    fn udp_ipv4_packet(destination_port: u16) -> Vec<u8> {
+        let mut packet = vec![0u8; 36];
+        packet[0] = 0x45;
+        packet[2..4].copy_from_slice(&(packet.len() as u16).to_be_bytes());
+        packet[8] = 64;
+        packet[9] = 17;
+        packet[12..16].copy_from_slice(&[10, 8, 0, 2]);
+        packet[16..20].copy_from_slice(&[157, 240, 1, 1]);
+        packet[20..22].copy_from_slice(&53000u16.to_be_bytes());
+        packet[22..24].copy_from_slice(&destination_port.to_be_bytes());
+        packet[24..26].copy_from_slice(&16u16.to_be_bytes());
+        packet[28..].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let checksum = ipv4_checksum(&packet[..20]);
+        packet[10..12].copy_from_slice(&checksum.to_be_bytes());
+        packet
+    }
+
+    fn udp_ipv6_packet(destination_port: u16) -> Vec<u8> {
+        let mut packet = vec![0u8; 56];
+        packet[0] = 0x60;
+        packet[4..6].copy_from_slice(&16u16.to_be_bytes());
+        packet[6] = 17;
+        packet[7] = 64;
+        let source = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+        let destination = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2);
+        packet[8..24].copy_from_slice(&source.octets());
+        packet[24..40].copy_from_slice(&destination.octets());
+        packet[40..42].copy_from_slice(&53000u16.to_be_bytes());
+        packet[42..44].copy_from_slice(&destination_port.to_be_bytes());
+        packet[44..46].copy_from_slice(&16u16.to_be_bytes());
+        packet[48..].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        packet
+    }
+
+    #[test]
+    fn quic_fallback_returns_valid_ipv4_port_unreachable() {
+        let original = udp_ipv4_packet(443);
+        let reply = build_quic_udp_rejection(&original).expect("UDP/443 should be rejected");
+
+        assert_eq!(reply[9], 1);
+        assert_eq!(reply[20], 3);
+        assert_eq!(reply[21], 3);
+        assert_eq!(ipv4_checksum(&reply[..20]), 0);
+        assert_eq!(ipv4_checksum(&reply[20..]), 0);
+        assert_eq!(&reply[28..], &original[..28]);
+    }
+
+    #[test]
+    fn quic_fallback_returns_valid_ipv6_port_unreachable() {
+        let original = udp_ipv6_packet(443);
+        let reply = build_quic_udp_rejection(&original).expect("IPv6 UDP/443 should be rejected");
+
+        assert_eq!(reply[6], 58);
+        assert_eq!(reply[40], 1);
+        assert_eq!(reply[41], 4);
+        let reply_source = Ipv6Addr::from(<[u8; 16]>::try_from(&reply[8..24]).unwrap());
+        let reply_destination = Ipv6Addr::from(<[u8; 16]>::try_from(&reply[24..40]).unwrap());
+        assert_eq!(icmpv6_checksum(&reply_source, &reply_destination, &reply[40..]), 0);
+        assert_eq!(&reply[48..], &original[..]);
+    }
+
+    #[test]
+    fn quic_fallback_does_not_intercept_dns_or_other_udp_ports() {
+        assert!(build_quic_udp_rejection(&udp_ipv4_packet(53)).is_none());
+        assert!(build_quic_udp_rejection(&udp_ipv4_packet(123)).is_none());
+        assert!(build_quic_udp_rejection(&udp_ipv6_packet(53)).is_none());
     }
 
     #[test]
