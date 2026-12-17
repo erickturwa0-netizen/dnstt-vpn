@@ -20,7 +20,7 @@ void main() {
       expect(server.sshHost, 'ssh.example.com');
       expect(server.sshUser, 'vpn-user');
       expect(server.sshPass, 'secret');
-      expect(server.slipstreamKeepAliveInterval, 400);
+      expect(server.slipstreamKeepAliveInterval, 5000);
       expect(server.slipstreamCongestionControl, 'auto');
       expect(server.slipstreamGso, false);
       expect(server.slipstreamConnectionMethod, 'ssh');
@@ -36,11 +36,11 @@ void main() {
         'slipstream_congestion_control': 'bbr',
       });
 
-      expect(server.slipstreamKeepAliveInterval, 400);
+      expect(server.slipstreamKeepAliveInterval, 5000);
       expect(server.slipstreamCongestionControl, 'auto');
     });
 
-    test('preserves explicitly customized Slipstream tuning', () {
+    test('uses the adaptive Slipstream baseline even for older custom profiles', () {
       final server = Server.fromJson({
         'name': 'Custom Slipstream',
         'tunnel_type': 'slipstream_ssh',
@@ -50,8 +50,8 @@ void main() {
         'slipstream_congestion_control': 'dcubic',
       });
 
-      expect(server.slipstreamKeepAliveInterval, 1200);
-      expect(server.slipstreamCongestionControl, 'dcubic');
+      expect(server.slipstreamKeepAliveInterval, 5000);
+      expect(server.slipstreamCongestionControl, 'auto');
     });
 
     test('maps Slipstream SOCKS profile options and optional credentials', () {
@@ -101,7 +101,7 @@ void main() {
       });
 
       expect(server.toJson()['tunnel_type'], 'slipstream');
-      expect(server.toJson()['slipstream_keep_alive_interval'], 400);
+      expect(server.toJson()['slipstream_keep_alive_interval'], 5000);
       expect(server.toJson()['slipstream_congestion_control'], 'auto');
       expect(server.toJson()['slipstream_gso'], false);
       expect(server.toJson()['slipstream_connection_method'], 'ssh');
