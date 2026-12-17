@@ -87,8 +87,8 @@ class DnsttVpnService : VpnService() {
     private var transportType: String = "udp"
     private var tunnelType: String = "dnstt"
     private var slipstreamAuthoritativeMode: Boolean = false
-    private var slipstreamKeepAliveInterval: Int = 5000
-    private var slipstreamCongestionControl: String = "bbr"
+    private var slipstreamKeepAliveInterval: Int = 400
+    private var slipstreamCongestionControl: String = "auto"
     private var slipstreamGso: Boolean = false
     private var slipstreamConnectionMethod: String = "ssh"
     private var slipstreamSocksUsername: String = ""
@@ -108,7 +108,8 @@ class DnsttVpnService : VpnService() {
     private var socksAcceptThread: Thread? = null
     // Slipstream+SSH admission control: 32 active CHANNEL_OPEN handshakes and
     // at most 64 queued waiters. A fair semaphore provides FIFO admission.
-    private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(32, true)
+    private val slipstreamMaxConcurrentChannelOpens = 32
+    private val slipstreamChannelOpenSemaphore = java.util.concurrent.Semaphore(slipstreamMaxConcurrentChannelOpens, true)
     private val slipstreamChannelOpenQueueDepth = java.util.concurrent.atomic.AtomicInteger(0)
     private val slipstreamMaxQueuedChannelOpens = 64
     // Adaptive cap applies only to concurrent SSH CHANNEL_OPEN handshakes. The
@@ -215,8 +216,16 @@ class DnsttVpnService : VpnService() {
                 transportType = intent.getStringExtra("transport") ?: "udp"
                 tunnelType = (intent.getStringExtra("tunnel_type") ?: "dnstt").trim().lowercase()
                 slipstreamAuthoritativeMode = intent.getBooleanExtra("authoritative_mode", false)
-                slipstreamKeepAliveInterval = intent.getIntExtra("slipstream_keep_alive_interval", 5000).coerceIn(1, 65535)
-                slipstreamCongestionControl = (intent.getStringExtra("slipstream_congestion_control") ?: "bbr").lowercase().let { if (it == "bbr" || it == "dcubic") it else "bbr" }
+                val requestedSlipstreamKeepAlive = intent.getIntExtra("slipstream_keep_alive_interval", 400).coerceIn(1, 65535)
+                val requestedSlipstreamCongestion = (intent.getStringExtra("slipstream_congestion_control") ?: "auto").trim().lowercase()
+                // Migrate old auto-generated profile defaults without overriding
+                // profiles that deliberately selected a custom interval/controller.
+                val isLegacySlipstreamDefault = tunnelType == "slipstream" &&
+                    requestedSlipstreamKeepAlive == 5000 && requestedSlipstreamCongestion == "bbr"
+                slipstreamKeepAliveInterval = if (isLegacySlipstreamDefault) 400 else requestedSlipstreamKeepAlive
+                slipstreamCongestionControl = if (isLegacySlipstreamDefault) "auto" else requestedSlipstreamCongestion.let {
+                    if (it == "auto" || it == "bbr" || it == "dcubic") it else "auto"
+                }
                 slipstreamGso = intent.getBooleanExtra("slipstream_gso", false)
                 slipstreamConnectionMethod = (intent.getStringExtra("slipstream_connection_method") ?: "ssh").lowercase().let { if (it == "socks") "socks" else "ssh" }
                 slipstreamSocksUsername = intent.getStringExtra("slipstream_socks_username") ?: ""
@@ -882,10 +891,11 @@ class DnsttVpnService : VpnService() {
         var stillCountedInQueue = true
         var adaptiveSlotAcquired = false
         try {
-            // Progressive admission pacing: as the wait queue grows, slow new
-            // channel-open attempts (4 ms per waiter, capped at 200 ms).
-            val waitingAhead = outstanding.coerceAtLeast(0)
-            val backpressureDelayMs = (waitingAhead * 4L).coerceAtMost(200L)
+            // Do not add artificial latency while one of the 32 normal slots is
+            // available. Apply progressive pacing only to callers beyond the
+            // active-channel ceiling; the fair semaphore still provides FIFO admission.
+            val queuedAhead = (outstanding - slipstreamMaxConcurrentChannelOpens).coerceAtLeast(0)
+            val backpressureDelayMs = (queuedAhead * 4L).coerceAtMost(200L)
             if (backpressureDelayMs > 0L) Thread.sleep(backpressureDelayMs)
 
             acquired = try {
