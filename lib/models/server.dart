@@ -45,7 +45,7 @@ class Server {
     this.dnsQuerySize = 100,
     this.authoritativeMode = true,
     this.autoTune = true,
-    this.slipstreamKeepAliveInterval = 400,
+    this.slipstreamKeepAliveInterval = 5000,
     this.slipstreamCongestionControl = 'auto',
     this.slipstreamGso = false,
     this.slipstreamConnectionMethod = 'ssh',
@@ -99,9 +99,6 @@ class Server {
             .toLowerCase();
     // Upgrade the old app-generated defaults (5 s + forced BBR) to the
     // Slipstream client's native 400 ms / per-path congestion-control defaults.
-    final isLegacySlipstreamDefault = tunnelType == 'slipstream' &&
-        storedKeepAliveInterval == 5000 &&
-        storedCongestionControl == 'bbr';
     return Server(
       name: json['name'] as String? ?? 'Unknown',
       type: tunnelType,
@@ -112,10 +109,12 @@ class Server {
       dnsQuerySize: (json['dnsQuerySize'] as num?)?.toInt() ?? 100,
       authoritativeMode: authoritativeMode,
       autoTune: json['autoTune'] as bool? ?? true,
+      // Profiles store a stable 5000 ms baseline; Android applies 400 ms
+      // while the screen is interactive and restores 5000 ms when it turns off.
       slipstreamKeepAliveInterval:
-          isLegacySlipstreamDefault ? 400 : storedKeepAliveInterval,
+          tunnelType == 'slipstream' ? 5000 : storedKeepAliveInterval,
       slipstreamCongestionControl:
-          isLegacySlipstreamDefault ? 'auto' : storedCongestionControl,
+          tunnelType == 'slipstream' ? 'auto' : storedCongestionControl,
       slipstreamGso: json['slipstream_gso'] as bool? ?? json['slipstreamGso'] as bool? ?? false,
       slipstreamConnectionMethod: (json['slipstream_connection_method'] as String? ?? json['slipstreamConnectionMethod'] as String? ?? 'ssh').toLowerCase() == 'socks' ? 'socks' : 'ssh',
       slipstreamSocksUsername: json['slipstream_socks_username'] as String? ?? json['slipstreamSocksUsername'] as String?,
