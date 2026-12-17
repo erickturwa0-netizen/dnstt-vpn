@@ -223,7 +223,9 @@ class VpnProvider extends ChangeNotifier {
   }
 
   Future<void> connect(Server server) async {
-    if (_status == VpnStatus.connecting || _status == VpnStatus.connected) return;
+    if (_status == VpnStatus.connecting ||
+        _status == VpnStatus.connected ||
+        _status == VpnStatus.disconnecting) return;
     final attemptId = ++_connectAttemptId;
     _disconnectRequested = false;
 
@@ -277,8 +279,7 @@ class VpnProvider extends ChangeNotifier {
       final prepared = await _vpnService.prepare();
       if (attemptId != _connectAttemptId || _disconnectRequested) {
         // A permission dialog may finish after the user has already pressed Disconnect.
-        // Do not let the abandoned connect attempt start the Android VPN service.
-        await _vpnService.stop();
+        // This attempt has not started the Android service, so it must simply exit.
         return;
       }
       if (!prepared) {
@@ -289,10 +290,7 @@ class VpnProvider extends ChangeNotifier {
         return;
       }
       await NotificationService.showConnecting(server.name);
-      if (attemptId != _connectAttemptId || _disconnectRequested) {
-        await _vpnService.stop();
-        return;
-      }
+      if (attemptId != _connectAttemptId || _disconnectRequested) return;
       await _vpnService.start(
         serverName: server.name,
         pubkey: server.pubkey,
@@ -319,8 +317,8 @@ class VpnProvider extends ChangeNotifier {
         accessCodeRequired: server.isCustom ? false : server.accessCodeRequired,
       );
       if (attemptId != _connectAttemptId || _disconnectRequested) {
-        // Close a native service that may have started just as Disconnect was pressed.
-        await _vpnService.stop();
+        // The Disconnect request was already sent to Android after this start call.
+        // Do not send a late second STOP that could terminate a newer connection.
         return;
       }
     } catch (e) {
