@@ -32,7 +32,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     text: widget.edit?.nameserver ?? '169.255.187.58:53',
   );
   late final _keepAlive = TextEditingController(
-    text: (widget.edit?.slipstreamKeepAliveInterval ?? 5000).toString(),
+    text: (widget.edit?.slipstreamKeepAliveInterval ?? 400).toString(),
   );
   late final _socksUser = TextEditingController(text: widget.edit?.slipstreamSocksUsername ?? '');
   late final _socksPass = TextEditingController(text: widget.edit?.slipstreamSocksPassword ?? '');
@@ -41,7 +41,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   bool _slipstreamAuthoritativeMode = false;
   bool _slipstreamGso = false;
   bool _scanningResolvers = false;
-  String _congestionControl = 'bbr';
+  String _congestionControl = 'auto';
   String _tunnelType = 'dnstt';
   String _slipstreamConnectionMethod = 'ssh';
   String _sshAuthMode = 'password';
@@ -58,7 +58,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     _sshAuthMode = widget.edit?.sshAuthMode ?? 'password';
     _tunnelType = widget.edit?.type == 'slipstream' ? 'slipstream' : 'dnstt';
     _slipstreamAuthoritativeMode = widget.edit?.authoritativeMode ?? false;
-    _congestionControl = widget.edit?.slipstreamCongestionControl ?? 'bbr';
+    _congestionControl = widget.edit?.slipstreamCongestionControl ?? 'auto';
     _slipstreamGso = widget.edit?.slipstreamGso ?? false;
     _slipstreamConnectionMethod = widget.edit?.slipstreamConnectionMethod ?? 'ssh';
   }
@@ -438,7 +438,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             _field(
               _keepAlive,
               'Keep-Alive Interval (ms)',
-              helper: 'QUIC keep-alive interval in milliseconds',
+              helper: '400 ms is the Slipstream default; lower idle delay with modest keep-alive traffic.',
               keyboardType: TextInputType.number,
               suggestions: false,
               formatters: [FilteringTextInputFormatter.digitsOnly],
@@ -447,13 +447,14 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             DropdownButtonFormField<String>(
               value: _congestionControl,
               dropdownColor: _panel,
-              decoration: _decoration('Congestion Control'),
+              decoration: _decoration('Congestion Control', helper: 'Auto uses the Slipstream native default for the selected DNS mode.'),
               style: const TextStyle(color: Colors.white, fontSize: 16),
               items: const [
+                DropdownMenuItem(value: 'auto', child: Text('Auto (Recommended)')),
                 DropdownMenuItem(value: 'bbr', child: Text('BBR')),
                 DropdownMenuItem(value: 'dcubic', child: Text('DCUBIC')),
               ],
-              onChanged: _readOnly ? null : (value) => setState(() => _congestionControl = value ?? 'bbr'),
+              onChanged: _readOnly ? null : (value) => setState(() => _congestionControl = value ?? 'auto'),
             ),
             const SizedBox(height: 10),
             SwitchListTile(
