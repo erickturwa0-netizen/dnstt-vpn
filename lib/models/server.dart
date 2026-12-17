@@ -91,14 +91,13 @@ class Server {
         (tunnelType == 'slipstream' ? false : true);
     final storedKeepAliveInterval =
         (json['slipstream_keep_alive_interval'] as num?)?.toInt() ??
-        (json['slipstreamKeepAliveInterval'] as num?)?.toInt() ?? 400;
+        (json['slipstreamKeepAliveInterval'] as num?)?.toInt() ?? 5000;
     final storedCongestionControl =
         (json['slipstream_congestion_control'] as String? ??
             json['slipstreamCongestionControl'] as String? ?? 'auto')
             .trim()
             .toLowerCase();
-    // Upgrade the old app-generated defaults (5 s + forced BBR) to the
-    // Slipstream client's native 400 ms / per-path congestion-control defaults.
+    // Older saved profiles are normalized to the fixed baseline and Auto mode.
     return Server(
       name: json['name'] as String? ?? 'Unknown',
       type: tunnelType,
