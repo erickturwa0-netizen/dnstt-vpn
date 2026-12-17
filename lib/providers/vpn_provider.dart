@@ -67,7 +67,28 @@ class VpnProvider extends ChangeNotifier {
   }
 
   Future<void> _rememberServerIp(Server server) async {
-    final host = server.sshHost.trim().replaceAll(RegExp(r'^\\[|\\]
+    var host = server.sshHost.trim();
+    if (host.startsWith('[') && host.endsWith(']')) {
+      host = host.substring(1, host.length - 1);
+    }
+    String? ip = InternetAddress.tryParse(host)?.address;
+    if (ip == null && host.isNotEmpty) {
+      try {
+        final addresses = await InternetAddress.lookup(host);
+        if (addresses.isNotEmpty) {
+          final ipv4 = addresses.where((address) => address.type == InternetAddressType.IPv4);
+          ip = ipv4.isNotEmpty ? ipv4.first.address : addresses.first.address;
+        }
+      } catch (_) {
+        // Keep the last successfully resolved IP; never show a hostname here.
+      }
+    }
+    if (ip == null || ip.isEmpty) return;
+    _lastServerIp = ip;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('vpn_last_server_ip', ip);
+    notifyListeners();
+  }
 
   void _handleTraffic(List<String> parts) {
     if (parts.length < 5) return;
