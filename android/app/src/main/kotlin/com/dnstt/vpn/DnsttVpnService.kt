@@ -2030,6 +2030,7 @@ class DnsttVpnService : VpnService() {
             emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
             disconnect()
         }
+    }
 
     private fun startPacketEngine() {
         val activeTun = vpnInterface ?: throw IllegalStateException("TUN interface is not established")
