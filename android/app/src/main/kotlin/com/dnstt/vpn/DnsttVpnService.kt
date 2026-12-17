@@ -1928,7 +1928,11 @@ class DnsttVpnService : VpnService() {
         startTrafficStats()
         emitLog(
             "INFO",
-            "QUIC fallback assist active for UDP/443; compatible apps may retry HTTPS over TCP. General UDP relay still requires a server-side UDP gateway."
+            if (isSlipstreamSsh) {
+                "Slipstream+SSH QUIC fallback assist enabled for UDP/443; compatible apps may retry HTTPS over TCP. General UDP relay still requires a server-side UDP gateway."
+            } else {
+                "QUIC UDP fallback assist is enabled only for Slipstream+SSH; this tunnel mode does not relay general UDP."
+            }
         )
         emitLog(
             "INFO",
