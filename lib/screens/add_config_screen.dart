@@ -32,7 +32,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     text: widget.edit?.nameserver ?? '169.255.187.58:53',
   );
   late final _keepAlive = TextEditingController(
-    text: (widget.edit?.slipstreamKeepAliveInterval ?? 400).toString(),
+    text: '5000',
   );
   late final _socksUser = TextEditingController(text: widget.edit?.slipstreamSocksUsername ?? '');
   late final _socksPass = TextEditingController(text: widget.edit?.slipstreamSocksPassword ?? '');
@@ -138,6 +138,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     TextInputAction action = TextInputAction.next,
     bool obscure = false,
     bool suggestions = true,
+    bool readOnly = false,
     Widget? suffixIcon,
     int maxLines = 1,
     String? errorText,
@@ -145,6 +146,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   }) {
     return TextField(
       enabled: !_readOnly,
+      readOnly: readOnly,
       controller: controller,
       keyboardType: keyboardType,
       textInputAction: action,
@@ -266,8 +268,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       nameserver: normalizedDns,
       transport: 'udp',
       authoritativeMode: _tunnelType == 'slipstream' ? _slipstreamAuthoritativeMode : true,
-      slipstreamKeepAliveInterval: _tunnelType == 'slipstream' ? int.parse(_keepAlive.text) : 5000,
-      slipstreamCongestionControl: _tunnelType == 'slipstream' ? _congestionControl : 'bbr',
+      slipstreamKeepAliveInterval: 5000,
+      slipstreamCongestionControl: 'auto',
       slipstreamGso: _tunnelType == 'slipstream' && _slipstreamGso,
       sshUser: _tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ? '' : _user.text.trim(),
       sshPass: _tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ? '' : _pass.text,
@@ -437,10 +439,11 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             _sectionTitle('Slipstream QUIC Settings'),
             _field(
               _keepAlive,
-              'Keep-Alive Interval (ms)',
-              helper: '400 ms is the Slipstream default; lower idle delay with modest keep-alive traffic.',
+              'Keep-Alive (Adaptive)',
+              helper: 'Stored baseline: 5000 ms. Runtime: 400 ms while screen is on; 5000 ms when screen is off.',
               keyboardType: TextInputType.number,
               suggestions: false,
+              readOnly: true,
               formatters: [FilteringTextInputFormatter.digitsOnly],
             ),
             const SizedBox(height: 18),
@@ -451,10 +454,8 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               style: const TextStyle(color: Colors.white, fontSize: 16),
               items: const [
                 DropdownMenuItem(value: 'auto', child: Text('Auto (Recommended)')),
-                DropdownMenuItem(value: 'bbr', child: Text('BBR')),
-                DropdownMenuItem(value: 'dcubic', child: Text('DCUBIC')),
               ],
-              onChanged: _readOnly ? null : (value) => setState(() => _congestionControl = value ?? 'auto'),
+              onChanged: null,
             ),
             const SizedBox(height: 10),
             SwitchListTile(
