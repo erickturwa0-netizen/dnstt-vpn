@@ -18,6 +18,7 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
     private val binary = File(context.applicationInfo.nativeLibraryDir, "libslipstream_client.so")
     private var process: Process? = null
     private var outputThread: Thread? = null
+    private var controlWriter: java.io.OutputStream? = null
     var boundPort: Int? = null
         private set
     var lastError: String? = null
@@ -74,7 +75,7 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
         preferredPort: Int,
         authoritative: Boolean,
         resolverCandidates: List<String> = emptyList(),
-        keepAliveInterval: Int = 400,
+        keepAliveInterval: Int = 5000,
         congestionControl: String = "auto",
         gso: Boolean = false
     ): Boolean {
@@ -167,6 +168,7 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
             onOutput("Slipstream QUIC options: congestion=$congestionLabel, keep-alive=${keepAliveInterval}ms, authoritative=$useAuthoritative, gso=$gso")
             val started = ProcessBuilder(args).redirectErrorStream(true).start()
             process = started
+            controlWriter = started.outputStream
             outputThread = Thread({
                 try {
                     BufferedReader(InputStreamReader(started.inputStream)).use { reader ->
@@ -222,6 +224,21 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
         }
     }
 
+    @Synchronized
+    fun updateKeepAliveInterval(intervalMs: Int): Boolean {
+        if (intervalMs !in 0..65535) return false
+        val writer = controlWriter ?: return false
+        return try {
+            writer.write("KEEPALIVE=$intervalMs\n".toByteArray(Charsets.US_ASCII))
+            writer.flush()
+            true
+        } catch (error: Exception) {
+            lastError = "Could not update QUIC keep-alive interval: ${error.message}"
+            onOutput(lastError!!)
+            false
+        }
+    }
+
     fun isRunning(): Boolean {
         val current = process ?: return false
         return try {
@@ -250,6 +267,8 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
         } catch (e: Exception) {
             Log.w(TAG, "Error stopping Slipstream: ${e.message}")
         }
+        try { controlWriter?.close() } catch (_: Exception) {}
+        controlWriter = null
         outputThread?.interrupt()
         outputThread = null
         boundPort = null
