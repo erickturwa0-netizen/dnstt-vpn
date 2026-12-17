@@ -74,8 +74,8 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
         preferredPort: Int,
         authoritative: Boolean,
         resolverCandidates: List<String> = emptyList(),
-        keepAliveInterval: Int = 5000,
-        congestionControl: String = "bbr",
+        keepAliveInterval: Int = 400,
+        congestionControl: String = "auto",
         gso: Boolean = false
     ): Boolean {
         if (!binary.isFile) {
@@ -86,7 +86,7 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
             lastError = "Slipstream client is already running"
             return false
         }
-        if (domain.isBlank() || dnsServer.isBlank() || preferredPort !in 1024..65535 || keepAliveInterval !in 1..65535 || congestionControl.lowercase() !in setOf("bbr", "dcubic")) {
+        if (domain.isBlank() || dnsServer.isBlank() || preferredPort !in 1024..65535 || keepAliveInterval !in 1..65535 || congestionControl.trim().lowercase() !in setOf("auto", "bbr", "dcubic")) {
             lastError = "Slipstream domain, resolver, valid QUIC settings and local port are required"
             return false
         }
@@ -143,8 +143,13 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
                 args.add("--resolver")
                 args.add(resolver)
             }
-            args.add("--congestion-control")
-            args.add(congestionControl.lowercase())
+            // "auto" leaves congestion control to Slipstream: its native
+            // per-path defaults are appropriate for recursive vs authoritative DNS.
+            val selectedCongestionControl = congestionControl.trim().lowercase()
+            if (selectedCongestionControl != "auto") {
+                args.add("--congestion-control")
+                args.add(selectedCongestionControl)
+            }
             args.add("--keep-alive-interval")
             args.add(keepAliveInterval.toString())
             if (gso) {
@@ -154,7 +159,12 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
                 args.add("--gso")
             }
 
-            onOutput("Slipstream QUIC options: congestion=$congestionControl, keep-alive=${keepAliveInterval}ms, authoritative=$useAuthoritative, gso=$gso")
+            val congestionLabel = if (selectedCongestionControl == "auto") {
+                "auto (native per-path default)"
+            } else {
+                selectedCongestionControl
+            }
+            onOutput("Slipstream QUIC options: congestion=$congestionLabel, keep-alive=${keepAliveInterval}ms, authoritative=$useAuthoritative, gso=$gso")
             val started = ProcessBuilder(args).redirectErrorStream(true).start()
             process = started
             outputThread = Thread({
