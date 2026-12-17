@@ -26,6 +26,8 @@ class VpnProvider extends ChangeNotifier {
   String? _lastError;
   String _stage = '';
   bool _accessCodeRequired = false;
+  int _connectAttemptId = 0;
+  bool _disconnectRequested = false;
   final List<String> _logs = <String>[];
   List<String> get logs => List.unmodifiable(_logs);
 
@@ -222,8 +224,13 @@ class VpnProvider extends ChangeNotifier {
 
   Future<void> connect(Server server) async {
     if (_status == VpnStatus.connecting || _status == VpnStatus.connected) return;
+    final attemptId = ++_connectAttemptId;
+    _disconnectRequested = false;
 
-    if (_accessCodeRequired && !await _refreshAccessGateState()) return;
+    if (_accessCodeRequired) {
+      final allowed = await _refreshAccessGateState();
+      if (attemptId != _connectAttemptId || _disconnectRequested || !allowed) return;
+    }
 
     final expiry = server.configExpiresAt;
     if (expiry != null && !DateTime.now().isBefore(expiry)) {
@@ -238,6 +245,7 @@ class VpnProvider extends ChangeNotifier {
     if (server.configHwid?.isNotEmpty == true) {
       try {
         final currentHwid = await DeviceIdentity.getHardwareId();
+        if (attemptId != _connectAttemptId || _disconnectRequested) return;
         if (currentHwid != server.configHwid) {
           _lastError = 'HWID LOCK: this configuration belongs to another device.';
           _addLog('CONNECT BLOCKED: HWID does not match');
@@ -267,6 +275,12 @@ class VpnProvider extends ChangeNotifier {
     notifyListeners();
     try {
       final prepared = await _vpnService.prepare();
+      if (attemptId != _connectAttemptId || _disconnectRequested) {
+        // A permission dialog may finish after the user has already pressed Disconnect.
+        // Do not let the abandoned connect attempt start the Android VPN service.
+        await _vpnService.stop();
+        return;
+      }
       if (!prepared) {
         _lastError = 'VPN permission denied';
         _status = VpnStatus.disconnected;
@@ -275,6 +289,10 @@ class VpnProvider extends ChangeNotifier {
         return;
       }
       await NotificationService.showConnecting(server.name);
+      if (attemptId != _connectAttemptId || _disconnectRequested) {
+        await _vpnService.stop();
+        return;
+      }
       await _vpnService.start(
         serverName: server.name,
         pubkey: server.pubkey,
@@ -300,7 +318,13 @@ class VpnProvider extends ChangeNotifier {
         serverProfileId: server.isCustom ? null : server.id,
         accessCodeRequired: server.isCustom ? false : server.accessCodeRequired,
       );
+      if (attemptId != _connectAttemptId || _disconnectRequested) {
+        // Close a native service that may have started just as Disconnect was pressed.
+        await _vpnService.stop();
+        return;
+      }
     } catch (e) {
+      if (attemptId != _connectAttemptId || _disconnectRequested) return;
       _lastError = 'Connection failed: $e';
       _addLog('CONNECT FAILED: $e');
       _status = VpnStatus.disconnected;
@@ -348,6 +372,9 @@ class VpnProvider extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    // Invalidate every pending async connect step before asking Android to stop.
+    _connectAttemptId++;
+    _disconnectRequested = true;
     _addLog('DISCONNECT REQUESTED');
     _status = VpnStatus.disconnecting;
     notifyListeners();
