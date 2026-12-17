@@ -58,7 +58,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     _sshAuthMode = widget.edit?.sshAuthMode ?? 'password';
     _tunnelType = widget.edit?.type == 'slipstream' ? 'slipstream' : 'dnstt';
     _slipstreamAuthoritativeMode = widget.edit?.authoritativeMode ?? false;
-    _congestionControl = widget.edit?.slipstreamCongestionControl ?? 'auto';
+    _congestionControl = 'auto';
     _slipstreamGso = widget.edit?.slipstreamGso ?? false;
     _slipstreamConnectionMethod = widget.edit?.slipstreamConnectionMethod ?? 'ssh';
   }
