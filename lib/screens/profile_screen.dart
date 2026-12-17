@@ -5,7 +5,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../providers/settings_provider.dart';
 import '../providers/server_provider.dart';
-import '../providers/stats_provider.dart';
+import '../providers/vpn_provider.dart';
 import '../services/app_update_service.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -27,6 +27,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void initState() {
     super.initState();
     _refreshProxyInfo();
+  }
+
+  String _connectionStatusLabel(VpnStatus status) {
+    switch (status) {
+      case VpnStatus.connected: return 'Connected';
+      case VpnStatus.connecting: return 'Connecting';
+      case VpnStatus.degraded: return 'Verifying connection';
+      case VpnStatus.disconnecting: return 'Disconnecting';
+      case VpnStatus.disconnected: return 'Disconnected';
+    }
+  }
+
+  String _formatDuration(Duration duration) {
+    final hours = duration.inHours.toString().padLeft(2, '0');
+    final minutes = (duration.inMinutes % 60).toString().padLeft(2, '0');
+    final seconds = (duration.inSeconds % 60).toString().padLeft(2, '0');
+    return '$hours:$minutes:$seconds';
   }
 
   Future<void> _refreshProxyInfo() async {
@@ -227,7 +244,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsProvider>();
-    final stats = context.watch<StatsProvider>();
+    final vpn = context.watch<VpnProvider>();
     return Scaffold(
       appBar: AppBar(title: const Text('Profile')),
       body: ListView(
@@ -258,9 +275,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text('Connection Stats', style: TextStyle(fontWeight: FontWeight.w700)),
-                  Text('Total Data: ${(stats.totalDownloadMb + stats.totalUploadMb).toStringAsFixed(1)} MB'),
-                  Text('Time: ${stats.totalTimeFormatted}'),
-                  Text('Last Server: ${stats.lastServerName ?? "—"}'),
+                  Text('Connection Status: ${_connectionStatusLabel(vpn.status)}'),
+                  Text('Total Data: ${(vpn.totalDownloadMb + vpn.totalUploadMb).toStringAsFixed(2)} MB'),
+                  Text('Time: ${_formatDuration(vpn.connectionTime)}'),
+                  Text('Last Server: ${vpn.lastServerIp ?? "—"}'),
                 ],
               ),
             ),
