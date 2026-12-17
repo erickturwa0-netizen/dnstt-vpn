@@ -705,3 +705,4 @@ class _MovingBrandTextState extends State<_MovingBrandText>
     )),
   );
 }
+// CI validation after the home layout syntax fix.
