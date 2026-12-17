@@ -31,7 +31,7 @@ class VpnService {
     String transport = 'udp',
     String tunnelType = 'dnstt',
     bool authoritativeMode = true,
-    int slipstreamKeepAliveInterval = 400,
+    int slipstreamKeepAliveInterval = 5000,
     String slipstreamCongestionControl = 'auto',
     bool slipstreamGso = false,
     String slipstreamConnectionMethod = 'ssh',
