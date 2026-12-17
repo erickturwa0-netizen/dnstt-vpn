@@ -266,6 +266,7 @@ class _HomeScreenState extends State<HomeScreen> {
           SafeArea(
             bottom: false,
             child: CustomScrollView(
+              physics: const NeverScrollableScrollPhysics(),
               slivers: [
             SliverToBoxAdapter(
               child: Container(
@@ -315,8 +316,16 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 20, 16, 110),
-              sliver: SliverList.list(children: [
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 4),
+              sliver: SliverFillRemaining(
+                hasScrollBody: false,
+                child: LayoutBuilder(
+                  builder: (context, constraints) => FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.topCenter,
+                    child: SizedBox(
+                      width: constraints.maxWidth,
+                      child: Column(children: [
                 Center(
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 7),
@@ -495,8 +504,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   const Center(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator(strokeWidth: 2))),
                 if (!servers.loading && servers.error != null)
                   Text('Server update: ${servers.error}', style: const TextStyle(color: Colors.orangeAccent, fontSize: 11)),
-              ]),
-            ),
+                      ]),
+                    ),
+                  ),
+                ),
+              ),
               ],
             ),
           ),
