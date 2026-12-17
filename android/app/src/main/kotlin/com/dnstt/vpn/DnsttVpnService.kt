@@ -4,8 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
@@ -87,7 +89,7 @@ class DnsttVpnService : VpnService() {
     private var transportType: String = "udp"
     private var tunnelType: String = "dnstt"
     private var slipstreamAuthoritativeMode: Boolean = false
-    private var slipstreamKeepAliveInterval: Int = 400
+    private var slipstreamKeepAliveInterval: Int = 5000
     private var slipstreamCongestionControl: String = "auto"
     private var slipstreamGso: Boolean = false
     private var slipstreamConnectionMethod: String = "ssh"
@@ -99,6 +101,8 @@ class DnsttVpnService : VpnService() {
     private val slipstreamSshReconnectLock = Any()
     @Volatile private var slipstreamSshMonitorThread: Thread? = null
     private val slipstreamSshReconnectRequested = AtomicBoolean(false)
+    @Volatile private var adaptiveKeepAliveReceiver: BroadcastReceiver? = null
+    @Volatile private var adaptiveKeepAliveIntervalApplied: Int = -1
     private val slipstreamChannelFailureLock = Any()
     private var slipstreamChannelFailureWindowStartMs = 0L
     private val slipstreamChannelFailureTargets = HashSet<String>()
@@ -216,16 +220,10 @@ class DnsttVpnService : VpnService() {
                 transportType = intent.getStringExtra("transport") ?: "udp"
                 tunnelType = (intent.getStringExtra("tunnel_type") ?: "dnstt").trim().lowercase()
                 slipstreamAuthoritativeMode = intent.getBooleanExtra("authoritative_mode", false)
-                val requestedSlipstreamKeepAlive = intent.getIntExtra("slipstream_keep_alive_interval", 400).coerceIn(1, 65535)
-                val requestedSlipstreamCongestion = (intent.getStringExtra("slipstream_congestion_control") ?: "auto").trim().lowercase()
-                // Migrate old auto-generated profile defaults without overriding
-                // profiles that deliberately selected a custom interval/controller.
-                val isLegacySlipstreamDefault = tunnelType == "slipstream" &&
-                    requestedSlipstreamKeepAlive == 5000 && requestedSlipstreamCongestion == "bbr"
-                slipstreamKeepAliveInterval = if (isLegacySlipstreamDefault) 400 else requestedSlipstreamKeepAlive
-                slipstreamCongestionControl = if (isLegacySlipstreamDefault) "auto" else requestedSlipstreamCongestion.let {
-                    if (it == "auto" || it == "bbr" || it == "dcubic") it else "auto"
-                }
+                // Slipstream uses a fixed 5000 ms baseline; Android changes it
+                // live to 400 ms while the display is interactive.
+                slipstreamKeepAliveInterval = 5000
+                slipstreamCongestionControl = "auto"
                 slipstreamGso = intent.getBooleanExtra("slipstream_gso", false)
                 slipstreamConnectionMethod = (intent.getStringExtra("slipstream_connection_method") ?: "ssh").lowercase().let { if (it == "socks") "socks" else "ssh" }
                 slipstreamSocksUsername = intent.getStringExtra("slipstream_socks_username") ?: ""
@@ -235,6 +233,7 @@ class DnsttVpnService : VpnService() {
                 }
                 createNotificationChannel()
                 startForeground(NOTIFICATION_ID, createNotification("connecting"))
+                emitLog("INFO", "Android Foreground Service is ON (ongoing VPN notification; redeliver intent enabled)")
                 Thread { connect() }.apply {
                     name = "EtuzaVpnConnect"
                     isDaemon = true
@@ -1598,6 +1597,7 @@ class DnsttVpnService : VpnService() {
                             slipstreamLocalPort = replacementBridge.boundPort
                                 ?: throw java.io.IOException("Restarted Slipstream transport did not expose a local TCP port")
                             slipstreamBridge = replacementBridge
+                            applyAdaptiveSlipstreamKeepAlive("QUIC transport restarted", force = true)
                             val previousSession = sshSession
                             sshSession = null
                             slipstreamSshReconnectRequested.set(true)
@@ -1656,6 +1656,65 @@ class DnsttVpnService : VpnService() {
                 }
             }
         }, "EtuzaSlipstreamSshMonitor").apply { isDaemon = true; start() }
+    }
+
+    private fun adaptiveKeepAliveForCurrentScreen(): Int {
+        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return if (powerManager.isInteractive) 400 else 5000
+    }
+
+    private fun applyAdaptiveSlipstreamKeepAlive(reason: String, force: Boolean = false) {
+        if (!tunnelType.equals("slipstream", ignoreCase = true)) return
+        val interval = adaptiveKeepAliveForCurrentScreen()
+        if (!force && interval == adaptiveKeepAliveIntervalApplied) return
+        val bridge = slipstreamBridge ?: return
+        if (bridge.updateKeepAliveInterval(interval)) {
+            adaptiveKeepAliveIntervalApplied = interval
+            slipstreamKeepAliveInterval = interval
+            emitLog(
+                "INFO",
+                "Adaptive QUIC keep-alive set to ${interval} ms (${if (interval == 400) "screen on / app in use" else "screen off / battery-saving mode"}; $reason)"
+            )
+        } else {
+            emitLog("WARN", "Could not apply adaptive QUIC keep-alive=$interval ms ($reason)")
+        }
+    }
+
+    private fun startAdaptiveSlipstreamKeepAlive() {
+        if (!tunnelType.equals("slipstream", ignoreCase = true)) return
+        if (adaptiveKeepAliveReceiver == null) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        Intent.ACTION_SCREEN_ON -> applyAdaptiveSlipstreamKeepAlive("screen on")
+                        Intent.ACTION_SCREEN_OFF -> applyAdaptiveSlipstreamKeepAlive("screen off")
+                        Intent.ACTION_USER_PRESENT -> applyAdaptiveSlipstreamKeepAlive("user unlocked")
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(receiver, filter)
+            }
+            adaptiveKeepAliveReceiver = receiver
+        }
+        applyAdaptiveSlipstreamKeepAlive("initial screen state", force = true)
+        emitLog("INFO", "Adaptive keep-alive enabled: 400 ms while screen is on; 5000 ms while screen is off")
+    }
+
+    private fun stopAdaptiveSlipstreamKeepAlive() {
+        adaptiveKeepAliveReceiver?.let { receiver ->
+            try { unregisterReceiver(receiver) } catch (_: Exception) {}
+        }
+        adaptiveKeepAliveReceiver = null
+        adaptiveKeepAliveIntervalApplied = -1
     }
 
     private fun stopSlipstreamSshSessionMonitor() {
@@ -1732,7 +1791,8 @@ class DnsttVpnService : VpnService() {
                     )) throw IllegalStateException("Slipstream client failed to start: ${bridge.lastError ?: "unknown error"}")
                 slipstreamLocalPort = bridge.boundPort ?: throw IllegalStateException("Slipstream local port was not assigned")
                 slipstreamBridge = bridge
-                emitLog("INFO", "Slipstream QUIC heartbeat configured every ${slipstreamKeepAliveInterval}ms; SSH keepalive is 15000ms")
+                startAdaptiveSlipstreamKeepAlive()
+                emitLog("INFO", "Slipstream QUIC keep-alive baseline=5000ms; runtime adaptive=400ms screen-on / 5000ms screen-off; SSH keepalive is 15000ms")
                 if (slipstreamSocksMode) {
                     stage = "SOCKS5"
                     emitLog("INFO", "Slipstream SOCKS mode: verifying remote SOCKS5 auth and DNS TCP forwarding through QUIC")
@@ -2141,6 +2201,7 @@ class DnsttVpnService : VpnService() {
         lastKnownPolicyEnabled = null
         shouldRun.set(false)
         stopSlipstreamSshSessionMonitor()
+        stopAdaptiveSlipstreamKeepAlive()
         val wasConnected = isRunning.getAndSet(false)
         trafficStatsThread?.interrupt()
         if (wasConnected) {
