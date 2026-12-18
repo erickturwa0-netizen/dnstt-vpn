@@ -1690,7 +1690,7 @@ class DnsttVpnService : VpnService() {
             val mode = if (mediaActive) "STREAM-LIKE TRANSFER" else "NORMAL/IDLE"
             emitLog(
                 "INFO",
-                "Video Stability Engine: mode=$mode, TCP downlink avg=\${average / 1024} KiB/s, variation=\${variation / 1024} KiB/s, low-rate samples=\${lowRateIntervals}/5; passive guard only"
+                "Video Stability Engine: mode=$mode, TCP downlink avg=${average / 1024} KiB/s, variation=${variation / 1024} KiB/s, low-rate samples=${lowRateIntervals}/5; passive guard only"
             )
         }
     }
