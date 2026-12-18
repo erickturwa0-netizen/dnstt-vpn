@@ -380,13 +380,15 @@ class DnsttVpnService : VpnService() {
         val encodedId = java.net.URLEncoder.encode(deviceId, "UTF-8")
         val encodedProfileId = java.net.URLEncoder.encode(profileId, "UTF-8")
         val policyUrl = URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId&serverProfileId=$encodedProfileId")
-        // Use the active local SOCKS5 tunnel first. This works for both SSH and
-        // direct Slipstream SOCKS modes. The app itself is excluded from TUN routing.
-        // Physical mobile networks are only a fallback if the in-tunnel request fails.
+        // This is a control-plane request, not user traffic. Prefer the physical
+        // mobile/Wi-Fi network so an unhealthy SSH session cannot block its own
+        // recovery or access-policy validation. The active local proxy is fallback only.
         val routes = mutableListOf<Pair<String, android.net.Network?>>()
-        if (hasActiveSshSocksTunnel()) routes.add("VPN local SOCKS5 tunnel" to null)
         underlyingInternetNetworks().take(2).forEachIndexed { index, network ->
             routes.add("physical network ${index + 1}" to network)
+        }
+        if (hasActiveSshSocksTunnel()) {
+            routes.add("VPN local SOCKS5 fallback" to null)
         }
 
         var lastError: String? = null
@@ -992,21 +994,46 @@ class DnsttVpnService : VpnService() {
      * broad failures request a fresh SSH session instead of leaving TUN attached
      * to a half-dead session that only reports isConnected=true.
      */
+    private fun isSlipstreamSessionFailure(error: Throwable): Boolean {
+        val fatalFragments = listOf(
+            "session is down",
+            "session is not connected",
+            "session disconnected",
+            "session is disconnected",
+            "session is closed",
+            "socket is closed",
+            "connection is closed",
+            "eofexception",
+            "broken pipe"
+        )
+        var current: Throwable? = error
+        while (current != null) {
+            val message = current.message?.lowercase().orEmpty()
+            if (fatalFragments.any { message.contains(it) }) return true
+            current = current.cause
+        }
+        return false
+    }
+
     private fun recordSlipstreamChannelOpenFailure(host: String, port: Int, error: Exception) {
         slipstreamChannelOpensFailed.incrementAndGet()
         val message = (error.message ?: "").lowercase()
-        if (!message.contains("channel is not opened")) {
+        val deadSession = isSlipstreamSessionFailure(error)
+        val channelOpenFailure = message.contains("channel is not opened")
+        if (!deadSession && !channelOpenFailure) {
             maybeEmitSlipstreamMetrics()
             return
         }
         slipstreamChannelOpenSuccessStreak.set(0)
-        val previousLimit = slipstreamAdaptiveChannelLimit.get()
-        val reducedLimit = slipstreamAdaptiveChannelLimit.updateAndGet { current -> (current - 4).coerceAtLeast(8) }
-        if (reducedLimit < previousLimit) {
-            emitLog("WARN", "Slipstream adaptive channel concurrency reduced from $previousLimit to $reducedLimit after channel-open failures")
+        if (channelOpenFailure) {
+            val previousLimit = slipstreamAdaptiveChannelLimit.get()
+            val reducedLimit = slipstreamAdaptiveChannelLimit.updateAndGet { current -> (current - 4).coerceAtLeast(8) }
+            if (reducedLimit < previousLimit) {
+                emitLog("WARN", "Slipstream adaptive channel concurrency reduced from $previousLimit to $reducedLimit after channel-open failures")
+            }
         }
         val now = System.currentTimeMillis()
-        var shouldRequestRecovery = false
+        var shouldRequestRecovery = deadSession
         synchronized(slipstreamChannelFailureLock) {
             if (slipstreamChannelFailureWindowStartMs == 0L ||
                 now - slipstreamChannelFailureWindowStartMs > 10_000L
@@ -1015,12 +1042,16 @@ class DnsttVpnService : VpnService() {
                 slipstreamChannelFailureTargets.clear()
             }
             slipstreamChannelFailureTargets.add("$host:$port")
-            shouldRequestRecovery = slipstreamChannelFailureTargets.size >= 5
+            shouldRequestRecovery = shouldRequestRecovery || slipstreamChannelFailureTargets.size >= 5
         }
         if (shouldRequestRecovery && slipstreamSshReconnectRequested.compareAndSet(false, true)) {
             emitLog(
                 "WARN",
-                "Slipstream SSH channel circuit opened: direct-tcpip failed for at least 5 different destinations in 10 seconds; reconnecting SSH without restarting TUN"
+                if (deadSession) {
+                    "Slipstream SSH session reported a fatal state while opening $host:$port ($message); requesting SSH reconnect without restarting TUN"
+                } else {
+                    "Slipstream SSH channel circuit opened after direct-tcpip failures to 5 destinations in 10 seconds; reconnecting SSH without restarting TUN"
+                }
             )
         }
     }
@@ -1641,9 +1672,10 @@ class DnsttVpnService : VpnService() {
 
     /**
      * Observe real TCP downlink rate while Slipstream+SSH is carrying traffic.
-     * A 5-second window with at least three >=64 KiB/s samples is treated as a
-     * stream-like/high-volume transfer. The guard then stays active for 45 seconds
-     * after the last such window to cover ordinary media segment gaps.
+     * A 5-second window with at least two >=16 KiB/s samples and a mean of
+     * >=16 KiB/s is treated as stream-like traffic. The lower threshold also
+     * catches lower-bitrate and burst-delivered mobile video. The guard stays
+     * active for 60 seconds after the last qualifying window to cover segment gaps.
      * This is passive telemetry: no test payloads, content inspection or app-usage permission.
      */
     private fun recordSlipstreamMediaStabilitySample(downBytesPerSecond: Long, nowMs: Long) {
@@ -1670,11 +1702,17 @@ class DnsttVpnService : VpnService() {
             variation = kotlin.math.sqrt(variance).toLong()
 
             val recent = samples.takeLast(5)
-            if (recent.size >= 5 && recent.count { it >= 64L * 1024L } >= 3) {
-                slipstreamMediaActiveUntilMs = nowMs + 45_000L
+            val recentAverage = if (recent.isEmpty()) 0L else recent.sum() / recent.size
+            if (recent.size >= 5 &&
+                recent.count { it >= 16L * 1024L } >= 2 &&
+                recentAverage >= 16L * 1024L
+            ) {
+                slipstreamMediaActiveUntilMs = nowMs + 60_000L
             }
             mediaActive = nowMs < slipstreamMediaActiveUntilMs
-            lowRateIntervals = if (mediaActive) recent.count { it < 16L * 1024L } else 0
+            // Count only near-idle intervals here. Low-bitrate video commonly
+            // falls below 16 KiB/s between segments but is not truly idle.
+            lowRateIntervals = if (mediaActive) recent.count { it < 8L * 1024L } else 0
             slipstreamMediaAverageDownBytesPerSec = average
             slipstreamMediaVariationDownBytesPerSec = variation
             slipstreamMediaLowRateIntervals = lowRateIntervals
@@ -1724,11 +1762,21 @@ class DnsttVpnService : VpnService() {
         var candidate: com.jcraft.jsch.Session? = null
         try {
             val activeLatency = try { measureSlipstreamSshPath(active) } catch (probeError: Exception) {
+                if (isSlipstreamSessionFailure(probeError)) {
+                    slipstreamQualityCandidateWins = 0
+                    if (slipstreamSshReconnectRequested.compareAndSet(false, true)) {
+                        emitLog(
+                            "WARN",
+                            "Active Slipstream SSH probe found a dead session (" + probeError.message + "); requesting SSH recovery without restarting TUN"
+                        )
+                    }
+                    return
+                }
                 emitLog("WARN", "Active Slipstream SSH probe failed: " + probeError.message)
                 null
             }
             val recentLowRateIntervals = slipstreamMediaLowRateIntervals
-            if (mediaGuardActive && activeLatency != null && activeLatency < 400L && recentLowRateIntervals < 3) {
+            if (mediaGuardActive && activeLatency != null && activeLatency < 400L && recentLowRateIntervals < 4) {
                 slipstreamQualityCandidateWins = 0
                 emitLog(
                     "INFO",
