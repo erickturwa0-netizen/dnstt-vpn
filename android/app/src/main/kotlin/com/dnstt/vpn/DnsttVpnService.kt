@@ -1776,7 +1776,7 @@ class DnsttVpnService : VpnService() {
                 null
             }
             val recentLowRateIntervals = slipstreamMediaLowRateIntervals
-            if (mediaGuardActive && activeLatency != null && activeLatency < 400L && recentLowRateIntervals < 3) {
+            if (mediaGuardActive && activeLatency != null && activeLatency < 400L && recentLowRateIntervals < 4) {
                 slipstreamQualityCandidateWins = 0
                 emitLog(
                     "INFO",
