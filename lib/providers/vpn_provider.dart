@@ -40,6 +40,7 @@ class VpnProvider extends ChangeNotifier {
     if (_logs.length > 150) _logs.removeAt(0);
   }
   StreamSubscription? _statusSub;
+  Completer<void>? _disconnectCompleter;
 
   VpnStatus get status => _status;
   Server? get connectedServer => _connectedServer;
@@ -49,7 +50,7 @@ class VpnProvider extends ChangeNotifier {
   int get ping => _ping;
   Duration get connectionTime => _connectionTime;
   bool get isConnected => _status == VpnStatus.connected;
-  bool get isConnecting => _status == VpnStatus.connecting || _status == VpnStatus.degraded;
+  bool get isConnecting => _status == VpnStatus.connecting || _status == VpnStatus.degraded || _status == VpnStatus.disconnecting;
   String? get lastError => _lastError;
   String get stage => _stage;
   bool get accessCodeRequired => _accessCodeRequired;
@@ -199,6 +200,8 @@ class VpnProvider extends ChangeNotifier {
           _stage = '';
           break;
         case 'disconnected':
+          if (!(_disconnectCompleter?.isCompleted ?? true)) _disconnectCompleter?.complete();
+          _disconnectCompleter = null;
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
@@ -413,14 +416,26 @@ class VpnProvider extends ChangeNotifier {
     _addLog('DISCONNECT REQUESTED');
     _status = VpnStatus.disconnecting;
     notifyListeners();
-    try { await _vpnService.stop(); } catch (_) {}
+    final stopped = Completer<void>();
+    _disconnectCompleter = stopped;
+    try {
+      await _vpnService.stop();
+      // The method-channel acknowledgement only means STOP was queued. Wait for
+      // Android to confirm that the foreground VPN service has closed the TUN.
+      await stopped.future.timeout(const Duration(seconds: 12));
+    } catch (error) {
+      _lastError = 'Waiting for Android to finish disconnecting: $error';
+      _addLog('DISCONNECT WAIT: Android has not confirmed tunnel teardown yet');
+    }
     _statsTimer?.cancel();
     _downloadSpeed = 0;
     _uploadSpeed = 0;
-    _status = VpnStatus.disconnected;
-    _connectedServer = null;
-    _stage = '';
-    await NotificationService.showDisconnected();
+    if (_disconnectCompleter == null || stopped.isCompleted) {
+      _status = VpnStatus.disconnected;
+      _connectedServer = null;
+      _stage = '';
+      await NotificationService.showDisconnected();
+    }
     notifyListeners();
   }
 
