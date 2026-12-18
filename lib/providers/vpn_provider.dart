@@ -210,8 +210,19 @@ class VpnProvider extends ChangeNotifier {
     }, onError: (Object error) {
       _lastError = 'VPN status stream error: $error';
       _addLog('STREAM ERROR: $error');
-      _status = VpnStatus.disconnected;
-      _stage = '';
+      _vpnService.getState().then((nativeState) {
+        if (nativeState == 'tunnel_started') {
+          _status = VpnStatus.connected;
+          _connectedAt ??= DateTime.now();
+          _startStats();
+        } else if (nativeState == 'connecting' || nativeState == 'dnstt_started' || nativeState == 'ssh_connected') {
+          _status = VpnStatus.connecting;
+        } else if (nativeState == 'disconnected') {
+          _status = VpnStatus.disconnected;
+          _stage = '';
+        }
+        notifyListeners();
+      });
       notifyListeners();
     });
   }
@@ -424,8 +435,14 @@ class VpnProvider extends ChangeNotifier {
       // Android to confirm that the foreground VPN service has closed the TUN.
       await stopped.future.timeout(const Duration(seconds: 12));
     } catch (error) {
-      _lastError = 'Waiting for Android to finish disconnecting: $error';
-      _addLog('DISCONNECT WAIT: Android has not confirmed tunnel teardown yet');
+      final nativeState = await _vpnService.getState();
+      _addLog('DISCONNECT WAIT: Android state after timeout = $nativeState');
+      if (nativeState == 'disconnected') {
+        if (!stopped.isCompleted) stopped.complete();
+        _disconnectCompleter = null;
+      } else {
+        _lastError = 'Android is still stopping the VPN. Please wait; the app will update when teardown is confirmed.';
+      }
     }
     _statsTimer?.cancel();
     _downloadSpeed = 0;
