@@ -171,6 +171,7 @@ class MainActivity : FlutterActivity() {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     eventSink = events
                     DnsttVpnService.stateCallback = { state -> eventSink?.success(state) }
+                    events?.success(DnsttVpnService.currentState)
                 }
                 override fun onCancel(arguments: Any?) {
                     eventSink = null
