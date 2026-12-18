@@ -100,6 +100,10 @@ class DnsttVpnService : VpnService() {
     private var slipstreamBridge: SlipstreamBridge? = null
     @Volatile private var sshSession: com.jcraft.jsch.Session? = null
     private val slipstreamSshReconnectLock = Any()
+    private val slipstreamSessionUseCounts = java.util.concurrent.ConcurrentHashMap<com.jcraft.jsch.Session, AtomicLong>()
+    private val retiredSlipstreamSessions = java.util.concurrent.ConcurrentHashMap<com.jcraft.jsch.Session, Boolean>()
+    @Volatile private var slipstreamQualityCandidateWins = 0
+    @Volatile private var slipstreamLastQualityScanAtMs = 0L
     @Volatile private var slipstreamSshMonitorThread: Thread? = null
     private val slipstreamSshReconnectRequested = AtomicBoolean(false)
     @Volatile private var adaptiveKeepAliveReceiver: BroadcastReceiver? = null
@@ -1114,6 +1118,7 @@ class DnsttVpnService : VpnService() {
 
     private fun handleSocksClient(client: Socket, session: com.jcraft.jsch.Session?) {
         var channel: ChannelDirectTCPIP? = null
+        var retainedSlipstreamSession: com.jcraft.jsch.Session? = null
         var slipstreamHostGate: SlipstreamHostGate? = null
         var relayStage = "SOCKS greeting"
         var requestedTarget = "not parsed"
@@ -1229,8 +1234,9 @@ class DnsttVpnService : VpnService() {
                 return
             }
 
-            val activeSession = (if (isSlipstreamSsh) sshSession else session)
+            val activeSession = (if (isSlipstreamSsh) acquireSlipstreamSshSession() else session)
                 ?: throw java.io.IOException("SSH session is unavailable for the selected connection method")
+            if (isSlipstreamSsh) retainedSlipstreamSession = activeSession
             if (!activeSession.isConnected) throw java.io.IOException("SSH session is disconnected")
             relayStage = "opening SSH direct-tcpip channel"
             var openedSlipstreamChannel: OpenedSlipstreamChannel? = null
@@ -1313,6 +1319,7 @@ class DnsttVpnService : VpnService() {
             }
         } finally {
             try { channel?.disconnect() } catch (_: Exception) {}
+            retainedSlipstreamSession?.let { releaseSlipstreamSshSession(it) }
             slipstreamHostGate?.let { releaseSlipstreamHostGate(it) }
             try { client.close() } catch (_: Exception) {}
         }
@@ -1560,6 +1567,140 @@ class DnsttVpnService : VpnService() {
         }
     }
 
+    // Probe a separate SSH parent session over the existing QUIC transport.
+    // Separate TCP sessions reduce per-session head-of-line coupling for long flows.
+    private fun measureSlipstreamSshPath(session: com.jcraft.jsch.Session): Long {
+        if (!session.isConnected) throw java.io.IOException("SSH session is not connected")
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val probe = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
+        try {
+            probe.setHost("1.1.1.1")
+            probe.setPort(443)
+            probe.setOrgIPAddress("127.0.0.1")
+            probe.setOrgPort(0)
+            probe.connect(5000)
+            return (android.os.SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
+        } finally {
+            try { probe.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun acquireSlipstreamSshSession(): com.jcraft.jsch.Session {
+        synchronized(slipstreamSshReconnectLock) {
+            val active = sshSession ?: throw java.io.IOException("Slipstream SSH session is unavailable")
+            if (!active.isConnected) throw java.io.IOException("Slipstream SSH session is disconnected")
+            slipstreamSessionUseCounts.computeIfAbsent(active) { AtomicLong(0L) }.incrementAndGet()
+            return active
+        }
+    }
+
+    private fun releaseSlipstreamSshSession(session: com.jcraft.jsch.Session) {
+        var closeNow = false
+        synchronized(slipstreamSshReconnectLock) {
+            val count = slipstreamSessionUseCounts[session]
+            if (count != null && count.decrementAndGet() <= 0L) {
+                slipstreamSessionUseCounts.remove(session, count)
+                closeNow = retiredSlipstreamSessions.remove(session) != null
+            }
+        }
+        if (closeNow) {
+            try { session.disconnect() } catch (_: Exception) {}
+            emitLog("INFO", "Retired Slipstream SSH session closed after active streams drained")
+        }
+    }
+
+    private fun retireSlipstreamSshSession(session: com.jcraft.jsch.Session?) {
+        if (session == null) return
+        var closeNow = false
+        var remaining = 0L
+        synchronized(slipstreamSshReconnectLock) {
+            remaining = slipstreamSessionUseCounts[session]?.get() ?: 0L
+            if (remaining <= 0L) {
+                slipstreamSessionUseCounts.remove(session)
+                closeNow = true
+            } else {
+                retiredSlipstreamSessions[session] = true
+            }
+        }
+        if (closeNow) {
+            try { session.disconnect() } catch (_: Exception) {}
+        } else {
+            emitLog("INFO", "Old Slipstream SSH session retained for " + remaining + " active flow(s)")
+        }
+    }
+
+    private fun scanAndSwitchSlipstreamSshSessionIfBetter() {
+        if (!shouldRun.get() || slipstreamSshReconnectRequested.get()) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - slipstreamLastQualityScanAtMs < 30_000L) return
+        slipstreamLastQualityScanAtMs = now
+
+        // Never hold the session-swap lock during network I/O: new app flows must
+        // continue acquiring the active session while a standby is being tested.
+        val active = synchronized(slipstreamSshReconnectLock) { sshSession } ?: return
+        if (!active.isConnected) return
+
+        var candidate: com.jcraft.jsch.Session? = null
+        try {
+            candidate = createSlipstreamSshSession(12_000)
+            if (connectingSshSession === candidate) connectingSshSession = null
+            if (!shouldRun.get() || !candidate.isConnected) {
+                try { candidate.disconnect() } catch (_: Exception) {}
+                return
+            }
+            emitLog("INFO", "Live SSH scan: testing one standby session while VPN remains CONNECTED")
+
+            val activeLatency = try { measureSlipstreamSshPath(active) } catch (probeError: Exception) {
+                emitLog("WARN", "Active Slipstream SSH probe failed: " + probeError.message)
+                null
+            }
+            val candidateLatency = try { measureSlipstreamSshPath(candidate) } catch (probeError: Exception) {
+                emitLog("WARN", "Standby Slipstream SSH probe failed: " + probeError.message)
+                null
+            }
+
+            if (candidateLatency == null) {
+                slipstreamQualityCandidateWins = 0
+                return
+            }
+
+            val activeFailed = activeLatency == null
+            val better = activeFailed || candidateLatency + maxOf(20L, activeLatency!! / 5L) < activeLatency!!
+            if (better) {
+                slipstreamQualityCandidateWins += 1
+                emitLog("INFO", "SSH scan: active=" + (activeLatency?.toString() ?: "failed") + "ms standby=" + candidateLatency + "ms; better-path confirmation " + slipstreamQualityCandidateWins + "/3")
+            } else {
+                slipstreamQualityCandidateWins = 0
+                emitLog("INFO", "SSH scan: active=" + activeLatency + "ms standby=" + candidateLatency + "ms; keeping active path")
+                return
+            }
+
+            if (activeFailed || slipstreamQualityCandidateWins >= 3) {
+                val candidateToSwitch = candidate
+                val switched = candidateToSwitch != null && synchronized(slipstreamSshReconnectLock) {
+                    if (shouldRun.get() && sshSession === active && candidateToSwitch.isConnected) {
+                        sshSession = candidateToSwitch
+                        true
+                    } else false
+                }
+                if (switched) {
+                    slipstreamQualityCandidateWins = 0
+                    retireSlipstreamSshSession(active)
+                    emitLog("INFO", "Live SSH switch complete: standby validated" + (if (activeFailed) " after active probe failure" else " as at least 20% faster for 3 scans") + "; VPN/TUN stayed CONNECTED and old flows are draining")
+                    candidate = null
+                } else {
+                    slipstreamQualityCandidateWins = 0
+                }
+            }
+        } catch (scanError: Exception) {
+            slipstreamQualityCandidateWins = 0
+            if (shouldRun.get()) emitLog("WARN", "Live SSH scan skipped; current path remains active: " + scanError.message)
+        } finally {
+            try { candidate?.disconnect() } catch (_: Exception) {}
+            if (candidate != null && connectingSshSession === candidate) connectingSshSession = null
+        }
+    }
+
     private fun startSlipstreamSshSessionMonitor() {
         if (!tunnelType.equals("slipstream", ignoreCase = true) || slipstreamConnectionMethod != "ssh") return
         slipstreamSshMonitorThread?.interrupt()
@@ -1577,6 +1718,7 @@ class DnsttVpnService : VpnService() {
                         !transportStopped
                     ) {
                         retryDelayMs = 1000L
+                        scanAndSwitchSlipstreamSshSessionIfBetter()
                         continue
                     }
 
@@ -1647,8 +1789,8 @@ class DnsttVpnService : VpnService() {
                                 sshSession = candidate
                                 slipstreamSshReconnectRequested.set(false)
                                 recordSlipstreamChannelOpenSuccess(countAsChannelOpen = false)
-                                try { previous?.disconnect() } catch (_: Exception) {}
-                                emitLog("INFO", "Slipstream SSH session restored successfully (attempt $attempt/5); existing SOCKS listener and TUN retained")
+                                retireSlipstreamSshSession(previous)
+                                emitLog("INFO", "Slipstream SSH session restored successfully (attempt $attempt/5); existing flows drain on the old session")
                                 restored = true
                                 retryDelayMs = 1000L
                                 break
@@ -1798,6 +1940,7 @@ class DnsttVpnService : VpnService() {
     private fun stopSlipstreamSshSessionMonitor() {
         slipstreamSshMonitorThread?.interrupt()
         slipstreamSshMonitorThread = null
+        slipstreamQualityCandidateWins = 0
     }
 
 
@@ -2348,6 +2491,9 @@ class DnsttVpnService : VpnService() {
         stopSshSocksProxy()
         try { sshSession?.disconnect() } catch (e: Exception) { Log.w(TAG, "SSH close: ${e.message}") }
         sshSession = null
+        retiredSlipstreamSessions.keys.toList().forEach { try { it.disconnect() } catch (_: Exception) {} }
+        retiredSlipstreamSessions.clear()
+        slipstreamSessionUseCounts.clear()
         stopDnsttClient()
         try { slipstreamBridge?.stopClient() } catch (e: Exception) { Log.w(TAG, "Slipstream close: ${e.message}") }
         slipstreamBridge = null
