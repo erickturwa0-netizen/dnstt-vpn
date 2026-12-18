@@ -1723,6 +1723,20 @@ class DnsttVpnService : VpnService() {
 
         var candidate: com.jcraft.jsch.Session? = null
         try {
+            val activeLatency = try { measureSlipstreamSshPath(active) } catch (probeError: Exception) {
+                emitLog("WARN", "Active Slipstream SSH probe failed: " + probeError.message)
+                null
+            }
+            val recentLowRateIntervals = slipstreamMediaLowRateIntervals
+            if (mediaGuardActive && activeLatency != null && activeLatency < 400L && recentLowRateIntervals < 3) {
+                slipstreamQualityCandidateWins = 0
+                emitLog(
+                    "INFO",
+                    "Video Stability Engine: keeping healthy active SSH path during sustained download; active-probe=${activeLatency}ms, downlink-avg=${slipstreamMediaAverageDownBytesPerSec / 1024}KiB/s, low-rate-samples=${recentLowRateIntervals}/5; standby login deferred"
+                )
+                return
+            }
+
             candidate = createSlipstreamSshSession(12_000)
             if (connectingSshSession === candidate) connectingSshSession = null
             if (!shouldRun.get() || !candidate.isConnected) {
@@ -1731,10 +1745,6 @@ class DnsttVpnService : VpnService() {
             }
             emitLog("INFO", "Live SSH scan: testing one standby session while VPN remains CONNECTED")
 
-            val activeLatency = try { measureSlipstreamSshPath(active) } catch (probeError: Exception) {
-                emitLog("WARN", "Active Slipstream SSH probe failed: " + probeError.message)
-                null
-            }
             val candidateLatency = try { measureSlipstreamSshPath(candidate) } catch (probeError: Exception) {
                 emitLog("WARN", "Standby Slipstream SSH probe failed: " + probeError.message)
                 null
