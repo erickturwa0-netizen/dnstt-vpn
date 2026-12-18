@@ -102,7 +102,6 @@ class DnsttVpnService : VpnService() {
     private val slipstreamSshReconnectLock = Any()
     private val slipstreamSessionUseCounts = java.util.concurrent.ConcurrentHashMap<com.jcraft.jsch.Session, AtomicLong>()
     private val retiredSlipstreamSessions = java.util.concurrent.ConcurrentHashMap<com.jcraft.jsch.Session, Boolean>()
-    @Volatile private var slipstreamQualityCandidate: com.jcraft.jsch.Session? = null
     @Volatile private var slipstreamQualityCandidateWins = 0
     @Volatile private var slipstreamLastQualityScanAtMs = 0L
     @Volatile private var slipstreamSshMonitorThread: Thread? = null
@@ -1636,72 +1635,68 @@ class DnsttVpnService : VpnService() {
         if (now - slipstreamLastQualityScanAtMs < 30_000L) return
         slipstreamLastQualityScanAtMs = now
 
-        synchronized(slipstreamSshReconnectLock) {
-            if (!shouldRun.get() || slipstreamSshReconnectRequested.get()) return
-            val active = sshSession ?: return
-            if (!active.isConnected) return
+        // Never hold the session-swap lock during network I/O: new app flows must
+        // continue acquiring the active session while a standby is being tested.
+        val active = synchronized(slipstreamSshReconnectLock) { sshSession } ?: return
+        if (!active.isConnected) return
 
-            var candidate = slipstreamQualityCandidate
-            try {
-                if (candidate?.isConnected != true) {
-                    try { candidate?.disconnect() } catch (_: Exception) {}
-                    candidate = createSlipstreamSshSession(12_000)
-                    if (connectingSshSession === candidate) connectingSshSession = null
-                    slipstreamQualityCandidate = candidate
-                    slipstreamQualityCandidateWins = 0
-                    emitLog("INFO", "Live SSH scan: testing one standby session while VPN remains CONNECTED")
-                }
+        var candidate: com.jcraft.jsch.Session? = null
+        try {
+            candidate = createSlipstreamSshSession(12_000)
+            if (connectingSshSession === candidate) connectingSshSession = null
+            if (!shouldRun.get() || !candidate.isConnected) {
+                try { candidate.disconnect() } catch (_: Exception) {}
+                return
+            }
+            emitLog("INFO", "Live SSH scan: testing one standby session while VPN remains CONNECTED")
 
-                val activeLatency = try { measureSlipstreamSshPath(active) } catch (probeError: Exception) {
-                    emitLog("WARN", "Active Slipstream SSH probe failed: " + probeError.message)
-                    null
-                }
-                val candidateLatency = try { measureSlipstreamSshPath(candidate!!) } catch (probeError: Exception) {
-                    emitLog("WARN", "Standby Slipstream SSH probe failed: " + probeError.message)
-                    null
-                }
+            val activeLatency = try { measureSlipstreamSshPath(active) } catch (probeError: Exception) {
+                emitLog("WARN", "Active Slipstream SSH probe failed: " + probeError.message)
+                null
+            }
+            val candidateLatency = try { measureSlipstreamSshPath(candidate) } catch (probeError: Exception) {
+                emitLog("WARN", "Standby Slipstream SSH probe failed: " + probeError.message)
+                null
+            }
 
-                if (candidateLatency == null) {
-                    try { candidate?.disconnect() } catch (_: Exception) {}
-                    slipstreamQualityCandidate = null
-                    slipstreamQualityCandidateWins = 0
-                    return
-                }
+            if (candidateLatency == null) {
+                slipstreamQualityCandidateWins = 0
+                return
+            }
 
-                if (activeLatency == null) {
-                    sshSession = candidate
-                    slipstreamQualityCandidate = null
+            val activeFailed = activeLatency == null
+            val better = activeFailed || candidateLatency + maxOf(20L, activeLatency!! / 5L) < activeLatency
+            if (better) {
+                slipstreamQualityCandidateWins += 1
+                emitLog("INFO", "SSH scan: active=" + (activeLatency?.toString() ?: "failed") + "ms standby=" + candidateLatency + "ms; better-path confirmation " + slipstreamQualityCandidateWins + "/3")
+            } else {
+                slipstreamQualityCandidateWins = 0
+                emitLog("INFO", "SSH scan: active=" + activeLatency + "ms standby=" + candidateLatency + "ms; keeping active path")
+                return
+            }
+
+            if (activeFailed || slipstreamQualityCandidateWins >= 3) {
+                val switched = synchronized(slipstreamSshReconnectLock) {
+                    if (shouldRun.get() && sshSession === active && candidate.isConnected) {
+                        sshSession = candidate
+                        true
+                    } else false
+                }
+                if (switched) {
                     slipstreamQualityCandidateWins = 0
                     retireSlipstreamSshSession(active)
-                    emitLog("WARN", "SSH path switched to validated standby because active path failed; VPN/TUN stayed up")
-                    return
-                }
-
-                val requiredGain = maxOf(20L, activeLatency / 5L)
-                if (candidateLatency + requiredGain < activeLatency) {
-                    slipstreamQualityCandidateWins += 1
-                    emitLog("INFO", "SSH scan: active=" + activeLatency + "ms standby=" + candidateLatency + "ms; better-path confirmation " + slipstreamQualityCandidateWins + "/3")
+                    emitLog("INFO", "Live SSH switch complete: standby validated" + (if (activeFailed) " after active probe failure" else " as at least 20% faster for 3 scans") + "; VPN/TUN stayed CONNECTED and old flows are draining")
+                    candidate = null
                 } else {
                     slipstreamQualityCandidateWins = 0
-                    try { candidate?.disconnect() } catch (_: Exception) {}
-                    slipstreamQualityCandidate = null
-                    emitLog("INFO", "SSH scan: active=" + activeLatency + "ms standby=" + candidateLatency + "ms; keeping active path")
-                    return
                 }
-
-                if (slipstreamQualityCandidateWins >= 3) {
-                    sshSession = candidate
-                    slipstreamQualityCandidate = null
-                    slipstreamQualityCandidateWins = 0
-                    retireSlipstreamSshSession(active)
-                    emitLog("INFO", "Live SSH switch complete: standby was at least 20% faster for 3 scans; VPN/TUN stayed CONNECTED and old flows are draining")
-                }
-            } catch (scanError: Exception) {
-                try { candidate?.disconnect() } catch (_: Exception) {}
-                slipstreamQualityCandidate = null
-                slipstreamQualityCandidateWins = 0
-                if (shouldRun.get()) emitLog("WARN", "Live SSH scan skipped; current path remains active: " + scanError.message)
             }
+        } catch (scanError: Exception) {
+            slipstreamQualityCandidateWins = 0
+            if (shouldRun.get()) emitLog("WARN", "Live SSH scan skipped; current path remains active: " + scanError.message)
+        } finally {
+            try { candidate?.disconnect() } catch (_: Exception) {}
+            if (candidate != null && connectingSshSession === candidate) connectingSshSession = null
         }
     }
 
@@ -1944,10 +1939,7 @@ class DnsttVpnService : VpnService() {
     private fun stopSlipstreamSshSessionMonitor() {
         slipstreamSshMonitorThread?.interrupt()
         slipstreamSshMonitorThread = null
-        val candidate = slipstreamQualityCandidate
-        slipstreamQualityCandidate = null
         slipstreamQualityCandidateWins = 0
-        try { candidate?.disconnect() } catch (_: Exception) {}
     }
 
 
