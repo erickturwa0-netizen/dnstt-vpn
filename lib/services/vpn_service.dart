@@ -92,6 +92,15 @@ class VpnService {
     }
   }
 
+  Future<String> getState() async {
+    try {
+      return await _method.invokeMethod<String>('getVpnState') ?? 'disconnected';
+    } on PlatformException catch (e) {
+      debugPrint('VPN state query failed: ${e.message}');
+      return 'unknown';
+    }
+  }
+
   Future<void> stop() async {
     try {
       await _method.invokeMethod('stop');
