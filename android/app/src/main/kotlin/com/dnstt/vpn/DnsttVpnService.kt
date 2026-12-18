@@ -104,6 +104,16 @@ class DnsttVpnService : VpnService() {
     private val retiredSlipstreamSessions = java.util.concurrent.ConcurrentHashMap<com.jcraft.jsch.Session, Boolean>()
     @Volatile private var slipstreamQualityCandidateWins = 0
     @Volatile private var slipstreamLastQualityScanAtMs = 0L
+    // Passive media-like downlink guard. This samples TCP bytes already counted by the Rust TUN
+    // engine; it does not inspect video payloads or assume which app is playing media.
+    private val slipstreamMediaSampleLock = Any()
+    private val slipstreamMediaDownloadSamples = java.util.ArrayDeque<Long>()
+    @Volatile private var slipstreamMediaActiveUntilMs = 0L
+    @Volatile private var slipstreamMediaLastReportedMode: Boolean? = null
+    @Volatile private var slipstreamMediaLastReportedAtMs = 0L
+    @Volatile private var slipstreamMediaAverageDownBytesPerSec = 0L
+    @Volatile private var slipstreamMediaVariationDownBytesPerSec = 0L
+    @Volatile private var slipstreamMediaLowRateIntervals = 0
     @Volatile private var slipstreamSshMonitorThread: Thread? = null
     private val slipstreamSshReconnectRequested = AtomicBoolean(false)
     @Volatile private var adaptiveKeepAliveReceiver: BroadcastReceiver? = null
@@ -1629,11 +1639,82 @@ class DnsttVpnService : VpnService() {
         }
     }
 
+    /**
+     * Observe real TCP downlink rate while Slipstream+SSH is carrying traffic.
+     * A 5-second window with at least three >=64 KiB/s samples is treated as a
+     * stream-like/high-volume transfer. The guard then stays active for 45 seconds
+     * after the last such window to cover ordinary media segment gaps.
+     * This is passive telemetry: no test payloads, content inspection or app-usage permission.
+     */
+    private fun recordSlipstreamMediaStabilitySample(downBytesPerSecond: Long, nowMs: Long) {
+        if (!tunnelType.equals("slipstream", ignoreCase = true) || slipstreamConnectionMethod != "ssh") return
+
+        var shouldReport = false
+        var mediaActive = false
+        var average = 0L
+        var variation = 0L
+        var lowRateIntervals = 0
+        synchronized(slipstreamMediaSampleLock) {
+            slipstreamMediaDownloadSamples.addLast(downBytesPerSecond.coerceAtLeast(0L))
+            while (slipstreamMediaDownloadSamples.size > 8) {
+                slipstreamMediaDownloadSamples.removeFirst()
+            }
+            val samples = slipstreamMediaDownloadSamples.toList()
+            average = if (samples.isEmpty()) 0L else samples.sum() / samples.size
+            val variance = if (samples.isEmpty()) 0.0 else {
+                samples.map { sample ->
+                    val delta = (sample - average).toDouble()
+                    delta * delta
+                }.average()
+            }
+            variation = kotlin.math.sqrt(variance).toLong()
+
+            val recent = samples.takeLast(5)
+            if (recent.size >= 5 && recent.count { it >= 64L * 1024L } >= 3) {
+                slipstreamMediaActiveUntilMs = nowMs + 45_000L
+            }
+            mediaActive = nowMs < slipstreamMediaActiveUntilMs
+            lowRateIntervals = if (mediaActive) recent.count { it < 16L * 1024L } else 0
+            slipstreamMediaAverageDownBytesPerSec = average
+            slipstreamMediaVariationDownBytesPerSec = variation
+            slipstreamMediaLowRateIntervals = lowRateIntervals
+            shouldReport = slipstreamMediaLastReportedMode != mediaActive ||
+                nowMs - slipstreamMediaLastReportedAtMs >= 60_000L
+            if (shouldReport) {
+                slipstreamMediaLastReportedMode = mediaActive
+                slipstreamMediaLastReportedAtMs = nowMs
+            }
+        }
+
+        if (shouldReport) {
+            val mode = if (mediaActive) "STREAM-LIKE TRANSFER" else "NORMAL/IDLE"
+            emitLog(
+                "INFO",
+                "Video Stability Engine: mode=$mode, TCP downlink avg=${average / 1024} KiB/s, variation=${variation / 1024} KiB/s, low-rate samples=${lowRateIntervals}/5; passive guard only"
+            )
+        }
+    }
+
+    private fun resetSlipstreamMediaStability() {
+        synchronized(slipstreamMediaSampleLock) {
+            slipstreamMediaDownloadSamples.clear()
+            slipstreamMediaActiveUntilMs = 0L
+            slipstreamMediaLastReportedMode = null
+            slipstreamMediaLastReportedAtMs = 0L
+            slipstreamMediaAverageDownBytesPerSec = 0L
+            slipstreamMediaVariationDownBytesPerSec = 0L
+            slipstreamMediaLowRateIntervals = 0
+        }
+    }
+
     private fun scanAndSwitchSlipstreamSshSessionIfBetter() {
         if (!shouldRun.get() || slipstreamSshReconnectRequested.get()) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - slipstreamLastQualityScanAtMs < 30_000L) return
         slipstreamLastQualityScanAtMs = now
+        val mediaGuardActive = now < slipstreamMediaActiveUntilMs
+        val requiredImprovementPercent = if (mediaGuardActive) 35L else 20L
+        val requiredImprovementMs = if (mediaGuardActive) 50L else 20L
 
         // Never hold the session-swap lock during network I/O: new app flows must
         // continue acquiring the active session while a standby is being tested.
@@ -1642,6 +1723,20 @@ class DnsttVpnService : VpnService() {
 
         var candidate: com.jcraft.jsch.Session? = null
         try {
+            val activeLatency = try { measureSlipstreamSshPath(active) } catch (probeError: Exception) {
+                emitLog("WARN", "Active Slipstream SSH probe failed: " + probeError.message)
+                null
+            }
+            val recentLowRateIntervals = slipstreamMediaLowRateIntervals
+            if (mediaGuardActive && activeLatency != null && activeLatency < 400L && recentLowRateIntervals < 3) {
+                slipstreamQualityCandidateWins = 0
+                emitLog(
+                    "INFO",
+                    "Video Stability Engine: keeping healthy active SSH path during sustained download; active-probe=${activeLatency}ms, downlink-avg=${slipstreamMediaAverageDownBytesPerSec / 1024}KiB/s, low-rate-samples=${recentLowRateIntervals}/5; standby login deferred"
+                )
+                return
+            }
+
             candidate = createSlipstreamSshSession(12_000)
             if (connectingSshSession === candidate) connectingSshSession = null
             if (!shouldRun.get() || !candidate.isConnected) {
@@ -1650,10 +1745,6 @@ class DnsttVpnService : VpnService() {
             }
             emitLog("INFO", "Live SSH scan: testing one standby session while VPN remains CONNECTED")
 
-            val activeLatency = try { measureSlipstreamSshPath(active) } catch (probeError: Exception) {
-                emitLog("WARN", "Active Slipstream SSH probe failed: " + probeError.message)
-                null
-            }
             val candidateLatency = try { measureSlipstreamSshPath(candidate) } catch (probeError: Exception) {
                 emitLog("WARN", "Standby Slipstream SSH probe failed: " + probeError.message)
                 null
@@ -1665,13 +1756,16 @@ class DnsttVpnService : VpnService() {
             }
 
             val activeFailed = activeLatency == null
-            val better = activeFailed || candidateLatency + maxOf(20L, activeLatency!! / 5L) < activeLatency!!
+            val minimumGain = if (activeLatency == null) requiredImprovementMs else {
+                maxOf(requiredImprovementMs, activeLatency * requiredImprovementPercent / 100L)
+            }
+            val better = activeFailed || candidateLatency + minimumGain < activeLatency!!
             if (better) {
                 slipstreamQualityCandidateWins += 1
-                emitLog("INFO", "SSH scan: active=" + (activeLatency?.toString() ?: "failed") + "ms standby=" + candidateLatency + "ms; better-path confirmation " + slipstreamQualityCandidateWins + "/3")
+                emitLog("INFO", "SSH scan: active=" + (activeLatency?.toString() ?: "failed") + "ms standby=" + candidateLatency + "ms; media-guard=" + (if (mediaGuardActive) "ON" else "OFF") + "; required-gain=" + requiredImprovementPercent + "%/" + requiredImprovementMs + "ms; confirmation " + slipstreamQualityCandidateWins + "/3")
             } else {
                 slipstreamQualityCandidateWins = 0
-                emitLog("INFO", "SSH scan: active=" + activeLatency + "ms standby=" + candidateLatency + "ms; keeping active path")
+                emitLog("INFO", "SSH scan: active=" + activeLatency + "ms standby=" + candidateLatency + "ms; media-guard=" + (if (mediaGuardActive) "ON" else "OFF") + "; keeping active path")
                 return
             }
 
@@ -1960,6 +2054,7 @@ class DnsttVpnService : VpnService() {
         try {
             uploadBytes.set(0)
             downloadBytes.set(0)
+            resetSlipstreamMediaStability()
             emitLog("INFO", "Server: $serverName")
             val useSlipstream = tunnelType.contains("slipstream")
             // Slipstream on Halotel must bootstrap through Google DNS first.
@@ -2281,7 +2376,8 @@ class DnsttVpnService : VpnService() {
         trafficStatsThread = Thread {
             var previousUpload = 0L
             var previousDownload = 0L
-            var lastUsageReportAt = android.os.SystemClock.elapsedRealtime()
+            var previousSampleAt = android.os.SystemClock.elapsedRealtime()
+            var lastUsageReportAt = previousSampleAt
             while (shouldRun.get()) {
                 try {
                     Thread.sleep(1000)
@@ -2297,6 +2393,10 @@ class DnsttVpnService : VpnService() {
                     pendingUsageUpBytes.addAndGet(upDelta)
                     pendingUsageDownBytes.addAndGet(downDelta)
                     val now = android.os.SystemClock.elapsedRealtime()
+                    val sampleIntervalMs = (now - previousSampleAt).coerceAtLeast(1L)
+                    previousSampleAt = now
+                    val downBytesPerSecond = ((downDelta.toDouble() * 1000.0) / sampleIntervalMs.toDouble()).toLong()
+                    recordSlipstreamMediaStabilitySample(downBytesPerSecond, now)
                     if (now - lastUsageReportAt >= 60_000L) {
                         val reportUp = pendingUsageUpBytes.getAndSet(0L)
                         val reportDown = pendingUsageDownBytes.getAndSet(0L)
