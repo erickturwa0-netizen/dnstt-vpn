@@ -630,9 +630,14 @@ class DnsttVpnService : VpnService() {
         return try {
             val normalizedPublicKey = normalizeDnsttPublicKey(publicKey)
             stopDnsttClient()
-            if (isPortInUse(dnsttPort)) waitForPortRelease(dnsttPort)
-            if (isPortInUse(dnsttPort)) {
-                throw IllegalStateException("DNSTT local port $dnsttPort is occupied")
+            val requestedPort = dnsttPort
+            val availablePort = findAvailableDnsttPort(requestedPort)
+            if (availablePort != requestedPort) {
+                emitLog(
+                    "WARN",
+                    "DNSTT preferred local port $requestedPort is occupied; using available loopback port $availablePort"
+                )
+                dnsttPort = availablePort
             }
 
             emitLog(
@@ -766,10 +771,38 @@ class DnsttVpnService : VpnService() {
         dnsttClient = null
     }
 
+    /**
+     * Keep 2222 as the normal DNSTT local endpoint, but do not let an unrelated
+     * local listener (for example another VPN app) prevent DNSTT from starting.
+     * DNSTT accepts an explicit loopback TCP endpoint, so choose an ephemeral
+     * loopback port when the preferred one remains occupied after cleanup.
+     */
+    private fun findAvailableDnsttPort(preferredPort: Int): Int {
+        if (!isPortInUse(preferredPort)) return preferredPort
+
+        waitForPortRelease(preferredPort)
+        if (!isPortInUse(preferredPort)) return preferredPort
+
+        repeat(5) {
+            val candidatePort = java.net.ServerSocket().use { socket ->
+                socket.reuseAddress = true
+                socket.bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0))
+                socket.localPort
+            }
+            if (!isPortInUse(candidatePort)) return candidatePort
+        }
+
+        throw IllegalStateException(
+            "DNSTT preferred local port $preferredPort is occupied and no fallback loopback port is available"
+        )
+    }
+
     private fun isPortInUse(port: Int): Boolean {
         return try {
-            val socket = java.net.ServerSocket(port)
-            socket.close()
+            java.net.ServerSocket().use { socket ->
+                socket.reuseAddress = true
+                socket.bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port))
+            }
             false
         } catch (e: Exception) {
             true
