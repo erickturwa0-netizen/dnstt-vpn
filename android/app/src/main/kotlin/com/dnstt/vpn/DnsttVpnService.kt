@@ -49,6 +49,7 @@ class DnsttVpnService : VpnService() {
 
 
         var isRunning = AtomicBoolean(false)
+        @Volatile var currentState: String = "disconnected"
         var stateCallback: ((String) -> Unit)? = null
         private val usageExecutor = Executors.newSingleThreadExecutor { task ->
             Thread(task, "EtuzaUsageReporter").apply { isDaemon = true }
@@ -102,6 +103,8 @@ class DnsttVpnService : VpnService() {
     @Volatile private var slipstreamSshMonitorThread: Thread? = null
     private val slipstreamSshReconnectRequested = AtomicBoolean(false)
     @Volatile private var adaptiveKeepAliveReceiver: BroadcastReceiver? = null
+    @Volatile private var dnsttKeepAliveReceiver: BroadcastReceiver? = null
+    @Volatile private var dnsttKeepAliveIntervalApplied: Int = -1
     @Volatile private var adaptiveKeepAliveIntervalApplied: Int = -1
     private val slipstreamChannelFailureLock = Any()
     private var slipstreamChannelFailureWindowStartMs = 0L
@@ -239,6 +242,7 @@ class DnsttVpnService : VpnService() {
                 startForeground(NOTIFICATION_ID, createNotification("connecting"))
                 emitLog("INFO", "Android Foreground Service is ON (ongoing VPN notification; redeliver intent enabled)")
                 val generation = connectionGeneration.incrementAndGet()
+                currentState = "connecting"
                 shouldRun.set(true)
                 val worker = Thread { connect(generation) }.apply {
                     name = "EtuzaVpnConnect"
@@ -250,7 +254,8 @@ class DnsttVpnService : VpnService() {
                 return START_REDELIVER_INTENT
             }
             ACTION_STOP -> {
-                disconnect()
+                // Do not run socket/TUN teardown on Android's main service thread.
+                Thread({ disconnect() }, "EtuzaVpnDisconnect").apply { isDaemon = true }.start()
                 return START_NOT_STICKY
             }
         }
@@ -265,6 +270,7 @@ class DnsttVpnService : VpnService() {
     }
 
     private fun emitState(event: String) {
+        currentState = event
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             stateCallback?.invoke(event)
         }
@@ -1693,6 +1699,65 @@ class DnsttVpnService : VpnService() {
         }
     }
 
+    private fun adaptiveDnsttKeepAliveInterval(): Int {
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH && power.isInteractive) 5000 else 15000
+    }
+
+    private fun applyAdaptiveDnsttKeepAlive(reason: String) {
+        if (tunnelType.equals("slipstream", ignoreCase = true)) return
+        val interval = adaptiveDnsttKeepAliveInterval()
+        if (interval == dnsttKeepAliveIntervalApplied) return
+        val session = sshSession
+        if (session?.isConnected == true) {
+            try {
+                session.setServerAliveInterval(interval)
+                session.setServerAliveCountMax(3)
+                dnsttKeepAliveIntervalApplied = interval
+                emitLog("INFO", "DNSTT SSH keep-alive set to ${interval}ms (${if (interval == 5000) "screen on" else "screen off"}; $reason)")
+            } catch (error: Exception) {
+                emitLog("WARN", "Could not update DNSTT SSH keep-alive: ${error.message}")
+            }
+        }
+    }
+
+    private fun startAdaptiveDnsttKeepAlive() {
+        if (tunnelType.equals("slipstream", ignoreCase = true)) return
+        if (dnsttKeepAliveReceiver == null) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        Intent.ACTION_SCREEN_ON -> applyAdaptiveDnsttKeepAlive("screen on")
+                        Intent.ACTION_SCREEN_OFF -> applyAdaptiveDnsttKeepAlive("screen off")
+                        Intent.ACTION_USER_PRESENT -> applyAdaptiveDnsttKeepAlive("user unlocked")
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(receiver, filter)
+            }
+            dnsttKeepAliveReceiver = receiver
+        }
+        dnsttKeepAliveIntervalApplied = -1
+        applyAdaptiveDnsttKeepAlive("tunnel established")
+    }
+
+    private fun stopAdaptiveDnsttKeepAlive() {
+        dnsttKeepAliveReceiver?.let {
+            try { unregisterReceiver(it) } catch (_: Exception) {}
+        }
+        dnsttKeepAliveReceiver = null
+        dnsttKeepAliveIntervalApplied = -1
+    }
+
     private fun startAdaptiveSlipstreamKeepAlive() {
         if (!tunnelType.equals("slipstream", ignoreCase = true)) return
         if (adaptiveKeepAliveReceiver == null) {
@@ -1917,7 +1982,7 @@ class DnsttVpnService : VpnService() {
                     config.setProperty("compression.s2c", "none")
                     config.setProperty("compression.c2s", "none")
                     candidateSession.setConfig(config)
-                    candidateSession.setServerAliveInterval(15000)
+                    candidateSession.setServerAliveInterval(5000)
                     candidateSession.setServerAliveCountMax(3)
                     connectingSshSession = candidateSession
                     ensureConnectionActive(generation)
@@ -2014,6 +2079,7 @@ class DnsttVpnService : VpnService() {
             emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$activeMtu DNS=$dnsServer:53; Rust TUN engine")
             startSlipstreamSshSessionMonitor()
             startPacketEngine()
+            if (!tunnelType.equals("slipstream", ignoreCase = true)) startAdaptiveDnsttKeepAlive()
             isRunning.set(true)
             updateNotification("connected")
             emitLog("INFO", if (slipstreamSocksMode) "Rust TUN engine started; Slipstream QUIC -> remote SOCKS5 -> local SOCKS5 127.0.0.1:$proxyPort -> TUN" else if (useSlipstream) "Rust TUN engine started; Slipstream QUIC -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN" else "Rust TUN engine started; DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
@@ -2266,6 +2332,7 @@ class DnsttVpnService : VpnService() {
         lastKnownPolicyEnabled = null
         stopSlipstreamSshSessionMonitor()
         stopAdaptiveSlipstreamKeepAlive()
+        stopAdaptiveDnsttKeepAlive()
         val wasConnected = isRunning.getAndSet(false)
         trafficStatsThread?.interrupt()
         if (wasConnected) {

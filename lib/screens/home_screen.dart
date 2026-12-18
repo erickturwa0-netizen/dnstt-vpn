@@ -473,7 +473,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 _InfoCard(
                   icon: Icons.dns_outlined, eyebrow: 'CURRENT SERVER',
                   title: server?.name ?? 'No server selected',
-                  subtitle: server == null ? 'Gusa hapa kuchagua server' : server.domain,
+                  subtitle: server == null ? 'Gusa hapa kuchagua server' : 'Server iliyochaguliwa',
                   trailing: server?.country ?? '—',
                   logoUrl: server?.logoUrl,
                   onTap: () => _showServerPicker(servers, vpn),
