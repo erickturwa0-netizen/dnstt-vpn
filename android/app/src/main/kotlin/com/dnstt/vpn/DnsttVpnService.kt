@@ -1676,9 +1676,10 @@ class DnsttVpnService : VpnService() {
             }
 
             if (activeFailed || slipstreamQualityCandidateWins >= 3) {
-                val switched = synchronized(slipstreamSshReconnectLock) {
-                    if (shouldRun.get() && sshSession === active && candidate.isConnected) {
-                        sshSession = candidate
+                val candidateToSwitch = candidate
+                val switched = candidateToSwitch != null && synchronized(slipstreamSshReconnectLock) {
+                    if (shouldRun.get() && sshSession === active && candidateToSwitch.isConnected) {
+                        sshSession = candidateToSwitch
                         true
                     } else false
                 }
