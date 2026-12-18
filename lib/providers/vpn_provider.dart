@@ -141,6 +141,10 @@ class VpnProvider extends ChangeNotifier {
 
       _addLog('EVENT: $event');
       switch (event) {
+        case 'connecting':
+          _stage = 'Connecting VPN...';
+          _status = VpnStatus.connecting;
+          break;
         case 'dnstt_started':
           _stage = 'Connecting DNSTT...';
           _status = VpnStatus.connecting;
