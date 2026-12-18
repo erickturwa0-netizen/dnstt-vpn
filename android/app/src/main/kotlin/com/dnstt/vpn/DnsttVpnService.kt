@@ -1665,7 +1665,7 @@ class DnsttVpnService : VpnService() {
             }
 
             val activeFailed = activeLatency == null
-            val better = activeFailed || candidateLatency + maxOf(20L, activeLatency!! / 5L) < activeLatency
+            val better = activeFailed || candidateLatency + maxOf(20L, activeLatency!! / 5L) < activeLatency!!
             if (better) {
                 slipstreamQualityCandidateWins += 1
                 emitLog("INFO", "SSH scan: active=" + (activeLatency?.toString() ?: "failed") + "ms standby=" + candidateLatency + "ms; better-path confirmation " + slipstreamQualityCandidateWins + "/3")
