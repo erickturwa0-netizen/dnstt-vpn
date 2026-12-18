@@ -248,6 +248,9 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                         }
                     }
+                    "getVpnState" -> {
+                        result.success(DnsttVpnService.currentState)
+                    }
                     "stop" -> {
                         val stopIntent = Intent(this, DnsttVpnService::class.java)
                         stopIntent.action = DnsttVpnService.ACTION_STOP
