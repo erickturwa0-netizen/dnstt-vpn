@@ -397,7 +397,11 @@ class _HomeScreenState extends State<HomeScreen> {
                           color: Colors.transparent,
                           child: InkWell(
                             customBorder: const CircleBorder(),
-                            onTap: (connecting || vpn.accessCodeRequired) ? null : () async {
+                            onTap: (vpn.status == VpnStatus.disconnecting || vpn.accessCodeRequired) ? null : () async {
+                              if (vpn.status == VpnStatus.connecting || vpn.status == VpnStatus.degraded) {
+                                await context.read<VpnProvider>().disconnect();
+                                return;
+                              }
                               if (connected) {
                                 await context.read<VpnProvider>().disconnect();
                                 return;
@@ -419,12 +423,12 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                               const SizedBox(height: 8),
                               Text(
-                                connecting ? 'PLEASE WAIT' : connected ? 'DISCONNECT' : 'CONNECT',
+                                vpn.status == VpnStatus.disconnecting ? 'DISCONNECTING' : connecting ? 'TAP TO CANCEL' : connected ? 'DISCONNECT' : 'CONNECT',
                                 style: const TextStyle(color: Colors.white, fontSize: 12,
                                   fontWeight: FontWeight.w800, letterSpacing: 1.1),
                               ),
                               const SizedBox(height: 5),
-                              Text(connected ? _duration(vpn.connectionTime) : connecting ? 'HANDSHAKE...' : 'ETUZA VPN',
+                              Text(connected ? _duration(vpn.connectionTime) : vpn.status == VpnStatus.disconnecting ? 'STOPPING VPN...' : connecting ? 'HANDSHAKE • TAP TO STOP' : 'ETUZA VPN',
                                 style: const TextStyle(color: _cyan, fontSize: 10, fontFamily: 'monospace')),
                             ]),
                           ),
