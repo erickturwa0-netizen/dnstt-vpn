@@ -1,7 +1,7 @@
 name: dnstt_vpn
 description: DNSTT VPN - SSH + DNSTT UDP VPN Client for Android
 publish_to: 'none'
-version: 661.0.0+661
+version: 662.0.0+662
 environment:
   sdk: '>=3.4.0 <4.0.0'
 
