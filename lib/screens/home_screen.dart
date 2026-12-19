@@ -239,6 +239,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final tcpOnly = connected && vpn.stage == 'Connected (TCP Only - UDP Disabled)';
     final hevUdp = connected && vpn.stage == 'Connected (Hev UDP-over-TCP)';
     final connecting = vpn.isConnecting || vpn.status == VpnStatus.disconnecting;
+    final pulseActive = vpn.status == VpnStatus.connecting || vpn.status == VpnStatus.degraded;
     final downloadMbps = vpn.downloadSpeed;
     final uploadMbps = vpn.uploadSpeed;
     final statusColor = tcpOnly ? const Color(0xFFEE9800)
@@ -385,6 +386,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           boxShadow: connected ? [BoxShadow(color: _blue.withOpacity(.16), blurRadius: 28)] : null,
                         ),
                       ),
+                      _PulseRings(active: pulseActive, color: statusColor),
                       Container(
                         width: 150, height: 150,
                         decoration: BoxDecoration(
@@ -585,6 +587,81 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _PulseRings extends StatefulWidget {
+  final bool active;
+  final Color color;
+
+  const _PulseRings({required this.active, required this.color});
+
+  @override
+  State<_PulseRings> createState() => _PulseRingsState();
+}
+
+class _PulseRingsState extends State<_PulseRings>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1800),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.active) _controller.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PulseRings oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) {
+      _controller.repeat();
+    } else if (!widget.active && oldWidget.active) {
+      _controller.stop();
+      _controller.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.active) return const SizedBox.shrink();
+
+    return IgnorePointer(
+      child: SizedBox(
+        width: 232,
+        height: 232,
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) => Stack(
+            alignment: Alignment.center,
+            children: List<Widget>.generate(3, (index) {
+              final progress = (_controller.value + index / 3) % 1;
+              final diameter = 150 + (74 * progress);
+              final opacity = (1 - progress) * 0.48;
+              return Container(
+                width: diameter,
+                height: diameter,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: widget.color.withOpacity(opacity),
+                    width: 2.2,
+                  ),
+                ),
+              );
+            }),
+          ),
+        ),
       ),
     );
   }
