@@ -166,6 +166,7 @@ class VpnProvider extends ChangeNotifier {
           // Keep the established VPN session alive while the user enters a code.
           _stage = 'ACCESS CODE REQUIRED • 01:30 remaining';
           _lastError = 'Enter a valid ETUZA access code within 90 seconds.';
+          _addLog('ACCESS CODE REQUIRED: $_lastError');
           break;
         case 'access_code_timeout':
           _accessCodeRequired = false;
@@ -175,6 +176,7 @@ class VpnProvider extends ChangeNotifier {
           _uploadSpeed = 0;
           _stage = '';
           _lastError = 'Access code time expired. VPN disconnected.';
+          _addLog('ACCESS CODE ERROR: $_lastError');
           NotificationService.showDisconnected();
           break;
         case 'access_policy_unavailable':
@@ -185,21 +187,25 @@ class VpnProvider extends ChangeNotifier {
           _uploadSpeed = 0;
           _stage = 'ACCESS POLICY CHECK FAILED';
           _lastError = 'Website access policy could not be verified. No access code was requested. Check your internet connection and reconnect.';
+          _addLog('ACCESS POLICY ERROR: $_lastError');
           NotificationService.showError('Access Check Failed');
           break;
         case 'ssh_failed':
           _lastError = 'SSH connection through DNSTT failed. Check the DNSTT-to-SSH route and server access; see Logs for the exact cause.';
+          _addLog('SSH ERROR: $_lastError');
           _status = VpnStatus.disconnected;
           _stage = '';
           NotificationService.showError('SSH Failed');
           break;
         case 'dnstt_failed':
                 _lastError = 'DNSTT failed to start. Verify the domain, public key, resolver and DNSTT logs.';
+          _addLog('DNSTT ERROR: $_lastError');
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
         case 'tunnel_failed':
           _lastError = 'Tunnel failed. Review the VPN connection logs for the exact cause.';
+          _addLog('TUNNEL ERROR: $_lastError');
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
@@ -237,6 +243,7 @@ class VpnProvider extends ChangeNotifier {
       final serverProfileId = _connectedServer?.id;
       if (serverProfileId == null || serverProfileId.isEmpty) {
         _lastError = 'Server profile ID is missing; cannot verify server-specific access.';
+        _addLog('ACCESS POLICY ERROR: $_lastError');
         notifyListeners();
         return false;
       }
@@ -339,6 +346,7 @@ class VpnProvider extends ChangeNotifier {
       }
       if (!prepared) {
         _lastError = 'VPN permission denied';
+        _addLog('VPN PERMISSION ERROR: $_lastError');
         _status = VpnStatus.disconnected;
         _stage = '';
         notifyListeners();
@@ -389,6 +397,7 @@ class VpnProvider extends ChangeNotifier {
   Future<bool> redeemAccessCode(String code) async {
     if (code.trim().isEmpty) {
       _lastError = 'Enter the access code first.';
+      _addLog('ACCESS CODE ERROR: $_lastError');
       notifyListeners();
       return false;
     }
@@ -446,6 +455,7 @@ class VpnProvider extends ChangeNotifier {
         _disconnectCompleter = null;
       } else {
         _lastError = 'Android is still stopping the VPN. Please wait; the app will update when teardown is confirmed.';
+        _addLog('DISCONNECT ERROR: $_lastError');
       }
     }
     _statsTimer?.cancel();
