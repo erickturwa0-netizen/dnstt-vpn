@@ -240,6 +240,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final hevUdp = connected && vpn.stage == 'Connected (Hev UDP-over-TCP)';
     final connecting = vpn.isConnecting || vpn.status == VpnStatus.disconnecting;
     final pulseActive = vpn.status == VpnStatus.connecting || vpn.status == VpnStatus.degraded;
+    final allLogs = <String>[...vpn.logs, ...servers.logs]..sort();
     final downloadMbps = vpn.downloadSpeed;
     final uploadMbps = vpn.uploadSpeed;
     final statusColor = tcpOnly ? const Color(0xFFEE9800)
@@ -369,17 +370,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 18),
                 Center(
                   child: SizedBox(
-                    width: 232, height: 232,
+                    width: 248, height: 248,
                     child: Stack(alignment: Alignment.center, children: [
                       Container(
-                        width: 224, height: 224,
+                        width: 240, height: 240,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           border: Border.all(color: _line, width: 1.5),
                         ),
                       ),
                       Container(
-                        width: 204, height: 204,
+                        width: 220, height: 220,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           border: Border.all(color: _blue.withOpacity(.35), width: 2),
@@ -388,7 +389,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       _PulseRings(active: pulseActive, color: statusColor),
                       Container(
-                        width: 150, height: 150,
+                        width: 166, height: 166,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           color: _panel,
@@ -420,13 +421,13 @@ class _HomeScreenState extends State<HomeScreen> {
                             child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                               Icon(
                                 connecting ? Icons.sync : connected ? Icons.power_settings_new : Icons.power_settings_new,
-                                size: 42,
+                                size: 46,
                                 color: connected ? _cyan : connecting ? const Color(0xFFEE9800) : _muted,
                               ),
                               const SizedBox(height: 8),
                               Text(
                                 vpn.status == VpnStatus.disconnecting ? 'DISCONNECTING' : connecting ? 'TAP TO CANCEL' : connected ? 'DISCONNECT' : 'CONNECT',
-                                style: const TextStyle(color: Colors.white, fontSize: 12,
+                                style: const TextStyle(color: Colors.white, fontSize: 13,
                                   fontWeight: FontWeight.w800, letterSpacing: 1.1),
                               ),
                               const SizedBox(height: 5),
@@ -445,7 +446,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ]),
                   ),
                 ),
-                if (vpn.stage.isNotEmpty || vpn.lastError != null) ...[
+                if (vpn.stage.isNotEmpty && vpn.lastError == null) ...[
                   const SizedBox(height: 12),
                   Container(
                     padding: const EdgeInsets.all(12),
@@ -491,25 +492,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   subtitle: 'DNS transport: ${server?.transport.toUpperCase() ?? 'UDP'}',
                   trailing: 'TUN',
                 ),
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(color: _panel.withOpacity(.7), borderRadius: BorderRadius.circular(13), border: Border.all(color: _line)),
-                  child: Row(children: [
-                    const Icon(Icons.verified_user_outlined, color: _cyan, size: 19),
-                    const SizedBox(width: 10),
-                    const Expanded(child: Text('VPN connection status is linked to the Android tunnel service.',
-                      style: TextStyle(color: _muted, fontSize: 11, height: 1.4))),
-                    Text(connected ? 'ACTIVE' : 'IDLE', style: TextStyle(
-                      color: statusColor, fontSize: 9, fontWeight: FontWeight.bold, letterSpacing: 1,
-                    )),
-                  ]),
-                ),
-                const SizedBox(height: 10),
-                if (servers.loading)
-                  const Center(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator(strokeWidth: 2))),
-                if (!servers.loading && servers.error != null)
-                  Text('Server update: ${servers.error}', style: const TextStyle(color: Colors.orangeAccent, fontSize: 11)),
                       ]),
                     ),
                   ),
@@ -562,7 +544,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         child: SingleChildScrollView(
                           reverse: true,
                           child: SelectableText(
-                            vpn.logs.isEmpty ? 'No logs available yet.' : vpn.logs.join('\\n'),
+                            allLogs.isEmpty ? 'No logs available yet.' : allLogs.join('\n'),
                             style: const TextStyle(color: Color(0xFFB8C3D1),
                               fontSize: 10, height: 1.4, fontFamily: 'monospace'),
                           ),
@@ -638,15 +620,15 @@ class _PulseRingsState extends State<_PulseRings>
 
     return IgnorePointer(
       child: SizedBox(
-        width: 232,
-        height: 232,
+        width: 248,
+        height: 248,
         child: AnimatedBuilder(
           animation: _controller,
           builder: (context, _) => Stack(
             alignment: Alignment.center,
             children: List<Widget>.generate(3, (index) {
               final progress = (_controller.value + index / 3) % 1;
-              final diameter = 150 + (74 * progress);
+              final diameter = 166 + (82 * progress);
               final opacity = (1 - progress) * 0.48;
               return Container(
                 width: diameter,
@@ -676,16 +658,16 @@ class _MetricCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(14),
+    padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(color: _panel, borderRadius: BorderRadius.circular(14), border: Border.all(color: _line)),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [
         Expanded(child: Text(label, style: const TextStyle(color: _muted, fontSize: 10, letterSpacing: .7))),
-        Icon(icon, size: 17, color: accent),
+        Icon(icon, size: 18, color: accent),
       ]),
-      const SizedBox(height: 12),
+      const SizedBox(height: 14),
       Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
-        Text(value, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700, fontFamily: 'monospace')),
+        Text(value, style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w700, fontFamily: 'monospace')),
         const SizedBox(width: 5),
         Text(unit, style: const TextStyle(color: _muted, fontSize: 9)),
       ]),
