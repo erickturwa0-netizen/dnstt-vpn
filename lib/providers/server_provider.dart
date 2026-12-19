@@ -18,6 +18,8 @@ class ServerProvider extends ChangeNotifier {
   Server? _selected;
   bool _loading = false;
   String? _error;
+  final List<String> _logs = <String>[];
+  String? _lastLoggedSyncError;
   int _lastUpdatedCount = 0;
   int get lastUpdatedCount => _lastUpdatedCount;
   Timer? _serverSyncTimer;
@@ -34,6 +36,29 @@ class ServerProvider extends ChangeNotifier {
   Server? get selected => _selected;
   bool get loading => _loading;
   String? get error => _error;
+  List<String> get logs => List.unmodifiable(_logs);
+
+  void _appendLog(String message) {
+    final now = DateTime.now();
+    final stamp = '${now.hour.toString().padLeft(2, '0')}:'
+        '${now.minute.toString().padLeft(2, '0')}:'
+        '${now.second.toString().padLeft(2, '0')}';
+    _logs.add('[$stamp] $message');
+    if (_logs.length > 100) _logs.removeAt(0);
+  }
+
+  void _setSyncError(String? message) {
+    _error = message;
+    if (message == null || message.isEmpty) {
+      _lastLoggedSyncError = null;
+      return;
+    }
+    // Periodic 90-second sync retries should not flood Logs with the same error.
+    if (message != _lastLoggedSyncError) {
+      _appendLog('SERVER UPDATE ERROR: $message');
+      _lastLoggedSyncError = message;
+    }
+  }
 
   Future<void> loadServers() async {
     await _loadCustom();
@@ -71,6 +96,7 @@ class ServerProvider extends ChangeNotifier {
       }
       notifyListeners();
     } catch (e) {
+      _appendLog('SERVER CACHE LOAD ERROR: $e');
       debugPrint('ETUZA: secure server cache could not be loaded: $e');
     }
   }
@@ -84,6 +110,7 @@ class ServerProvider extends ChangeNotifier {
         ),
       );
     } catch (e) {
+      _appendLog('SERVER CACHE SAVE ERROR: $e');
       debugPrint('ETUZA: secure server cache could not be saved: $e');
     }
   }
@@ -122,6 +149,7 @@ class ServerProvider extends ChangeNotifier {
         await prefs.remove('custom_servers_json');
       }
     } catch (error) {
+      _appendLog('CUSTOM SERVER CACHE ERROR: $error');
       debugPrint('ETUZA: custom profiles could not be loaded or migrated to secure storage: $error');
     }
   }
@@ -136,7 +164,7 @@ class ServerProvider extends ChangeNotifier {
   Future<bool> updateServers({bool silent = false}) async {
     if (_syncInProgress) return false;
     _syncInProgress = true;
-    if (!silent) { _loading = true; _error = null; notifyListeners(); }
+    if (!silent) { _loading = true; _setSyncError(null); notifyListeners(); }
     try {
       final serverRows = await EtuzaServerApi.fetchProfiles(
         useEtag: _remoteServers.isNotEmpty,
@@ -144,7 +172,7 @@ class ServerProvider extends ChangeNotifier {
       if (serverRows == null) {
         // HTTP 304: the website confirms that the secure cached list is current.
         _loading = false;
-        _error = null;
+        _setSyncError(null);
         _syncInProgress = false;
         notifyListeners();
         return true;
@@ -226,21 +254,21 @@ class ServerProvider extends ChangeNotifier {
         _selected = servers.isNotEmpty ? servers.first : null;
       }
       if (parsed.isNotEmpty) {
-        _error = null;
+        _setSyncError(null);
       } else if (serverRows.isEmpty) {
-        _error = 'No enabled server profiles were found on the ETUZA website. Save and enable a DNSTT + SSH profile in the admin website, then try again.';
+        _setSyncError('No enabled server profiles were found on the ETUZA website. Save and enable a DNSTT + SSH profile in the admin website, then try again.');
       } else if (serverRows.any((item) =>
           (item['tunnel_type'] as String? ?? '').toLowerCase().contains('slipstream'))) {
-        _error = 'Slipstream profile was received but is incomplete or disabled. Check the tunnel domain, UDP resolver, and selected SSH or SOCKS5 credentials.';
+        _setSyncError('Slipstream profile was received but is incomplete or disabled. Check the tunnel domain, UDP resolver, and selected SSH or SOCKS5 credentials.');
       } else {
-        _error = 'Server profiles were received, but none are compatible. Check that DNSTT profiles have a domain, public key, SSH host, username, password and UDP DNS resolver.';
+        _setSyncError('Server profiles were received, but none are compatible. Check that DNSTT profiles have a domain, public key, SSH host, username, password and UDP DNS resolver.');
       }
       _loading = false;
       _syncInProgress = false;
       notifyListeners();
       return true;
     } catch (e) {
-      _error = e.toString().replaceFirst('Bad state: ', '');
+      _setSyncError(e.toString().replaceFirst('Bad state: ', ''));
     }
     _loading = false;
     _syncInProgress = false;
