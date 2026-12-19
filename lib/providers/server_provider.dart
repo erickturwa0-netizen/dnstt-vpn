@@ -22,6 +22,15 @@ class ServerProvider extends ChangeNotifier {
   int get lastUpdatedCount => _lastUpdatedCount;
   Timer? _serverSyncTimer;
   bool _syncInProgress = false;
+  final List<String> _logs = <String>[];
+  List<String> get logs => List.unmodifiable(_logs);
+
+  void _addLog(String message) {
+    final stamp = DateTime.now().toIso8601String().substring(11, 19);
+    _logs.add('[$stamp] $message');
+    if (_logs.length > 150) _logs.removeAt(0);
+  }
+
   Future<void> Function(String serverId)? onRemoteServerRemoved;
 
   List<Server> get servers => [
@@ -136,6 +145,7 @@ class ServerProvider extends ChangeNotifier {
   Future<bool> updateServers({bool silent = false}) async {
     if (_syncInProgress) return false;
     _syncInProgress = true;
+    final previousError = _error;
     if (!silent) { _loading = true; _error = null; notifyListeners(); }
     try {
       final serverRows = await EtuzaServerApi.fetchProfiles(
@@ -145,6 +155,7 @@ class ServerProvider extends ChangeNotifier {
         // HTTP 304: the website confirms that the secure cached list is current.
         _loading = false;
         _error = null;
+        if (previousError != null) _addLog('SERVER SYNC RECOVERED: cached server list is current');
         _syncInProgress = false;
         notifyListeners();
         return true;
@@ -235,12 +246,18 @@ class ServerProvider extends ChangeNotifier {
       } else {
         _error = 'Server profiles were received, but none are compatible. Check that DNSTT profiles have a domain, public key, SSH host, username, password and UDP DNS resolver.';
       }
+      if (_error != null && _error != previousError) {
+        _addLog('SERVER SYNC ERROR: $_error');
+      } else if (_error == null && previousError != null) {
+        _addLog('SERVER SYNC RECOVERED: ${parsed.length} server profile(s) are available');
+      }
       _loading = false;
       _syncInProgress = false;
       notifyListeners();
       return true;
     } catch (e) {
       _error = e.toString().replaceFirst('Bad state: ', '');
+      if (_error != previousError) _addLog('SERVER SYNC ERROR: $_error');
     }
     _loading = false;
     _syncInProgress = false;
