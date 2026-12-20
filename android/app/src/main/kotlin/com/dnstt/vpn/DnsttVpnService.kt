@@ -769,12 +769,12 @@ class DnsttVpnService : VpnService() {
                 lastError = "$endpoint returned HTTP $status"
             } catch (e: Exception) {
                 lastError = "$endpoint: ${e.javaClass.simpleName}: ${e.message}"
-                emitLog("WARN", "SSH SOCKS5 internet probe failed: $lastError")
+                emitLog("WARN", "$proxyLabel internet probe failed: $lastError")
             } finally {
                 connection?.disconnect()
             }
         }
-        throw java.io.IOException("SSH authenticated, but outbound TCP internet through SOCKS5 failed. $lastError")
+        throw java.io.IOException("$proxyLabel started, but outbound TCP internet failed. $lastError")
     }
 
     private fun stopDnsttClient() {
@@ -2329,7 +2329,7 @@ class DnsttVpnService : VpnService() {
                         vlessXrayEngine = candidateXray
                         candidateXray.start(
                             serverAddress = vlessServerAddress,
-                            serverPort = vlessServerPort,
+                            serverPort = dnsttPort,
                             uuid = vlessUuid,
                             network = vlessNetwork,
                             wsPath = vlessWsPath,
