@@ -78,6 +78,15 @@ class DnsttVpnService : VpnService() {
     private var proxyPort: Int = 10880
     private var dnsttPort: Int = 2222
     private var dnsServer: String = "169.255.187.58"
+    private var vlessServerAddress: String = "127.0.0.1"
+    private var vlessServerPort: Int = 10086
+    private var vlessUuid: String = ""
+    private var vlessNetwork: String = "ws"
+    private var vlessWsPath: String = "/vless"
+    private var vlessSecurity: String = "none"
+    private var vlessTls: Boolean = false
+    private var vlessSni: String = ""
+    @Volatile private var vlessXrayEngine: VlessXrayEngine? = null
     private var tunnelDomain: String = ""
     private var publicKey: String = ""
     private var serverName: String = "ETUZA server"
@@ -220,8 +229,16 @@ class DnsttVpnService : VpnService() {
             ACTION_START -> {
                 val resolver = (intent.getStringExtra("nameserver") ?: "169.255.187.58:53").trim()
                 val udpResolver = if (resolver.startsWith("udp://", ignoreCase = true)) resolver.substring(6) else resolver
-                dnsServer = udpResolver.substringBeforeLast(':').ifBlank { "169.255.187.58" }
+                dnsServer = if (udpResolver.equals("auto", ignoreCase = true)) "" else udpResolver.substringBeforeLast(':').ifBlank { "169.255.187.58" }
                 tunnelDomain = intent.getStringExtra("domain") ?: ""
+                vlessServerAddress = intent.getStringExtra("vless_server_address") ?: "127.0.0.1"
+                vlessServerPort = intent.getIntExtra("vless_server_port", 10086).coerceIn(1024, 65535)
+                vlessUuid = intent.getStringExtra("vless_uuid") ?: ""
+                vlessNetwork = (intent.getStringExtra("vless_network") ?: "ws").trim().lowercase()
+                vlessWsPath = intent.getStringExtra("vless_ws_path") ?: "/vless"
+                vlessSecurity = (intent.getStringExtra("vless_security") ?: "none").trim().lowercase()
+                vlessTls = intent.getBooleanExtra("vless_tls", false)
+                vlessSni = intent.getStringExtra("vless_sni") ?: ""
                 publicKey = intent.getStringExtra("pubkey") ?: ""
                 sshUsername = intent.getStringExtra("ssh_user") ?: ""
                 sshPassword = intent.getStringExtra("ssh_pass") ?: ""
@@ -359,7 +376,9 @@ class DnsttVpnService : VpnService() {
             tunnelType.equals("slipstream", ignoreCase = true) &&
             slipstreamConnectionMethod == "socks" &&
             slipstreamBridge?.isRunning() == true
-        return sshReady || slipstreamSocksReady
+        val vlessReady = tunnelType.equals("slowdns_vless", ignoreCase = true) &&
+            vlessXrayEngine?.isRunning() == true
+        return sshReady || slipstreamSocksReady || vlessReady
     }
 
     private fun openConnectionThroughVpnTunnel(url: URL): HttpURLConnection {
@@ -591,7 +610,7 @@ class DnsttVpnService : VpnService() {
         val resolvers = linkedSetOf<String>()
 
         // Keep the resolver explicitly selected in the server profile as first choice.
-        if (dnsServer.isNotBlank()) resolvers.add(dnsServer.trim())
+        if (dnsServer.isNotBlank() && !dnsServer.equals("auto", ignoreCase = true)) resolvers.add(dnsServer.trim())
 
         // Mobile carriers and Wi-Fi networks may allow their own DNS servers while
         // blocking public resolvers such as 8.8.8.8. Discover the active network DNS.
@@ -718,7 +737,7 @@ class DnsttVpnService : VpnService() {
     // SSH login alone does not prove that the SSH server permits direct-tcpip
     // forwarding to the public internet. Probe HTTPS through the local SOCKS5
     // proxy before Android is told that the VPN is connected.
-    private fun verifyInternetThroughSocks(): String {
+    private fun verifyInternetThroughSocks(proxyLabel: String = "SSH SOCKS5"): String {
         val endpoints = listOf(
             "https://www.google.com/generate_204",
             "https://connectivitycheck.gstatic.com/generate_204",
@@ -743,7 +762,7 @@ class DnsttVpnService : VpnService() {
                     if (status == 200) {
                         connection.inputStream.bufferedReader().use { it.readText() }
                     }
-                    emitLog("INFO", "Internet probe passed through SSH SOCKS5: $endpoint (HTTP $status)")
+                    emitLog("INFO", "Internet probe passed through $proxyLabel: $endpoint (HTTP $status)")
                     return endpoint
                 }
                 lastError = "$endpoint returned HTTP $status"
@@ -2138,17 +2157,24 @@ class DnsttVpnService : VpnService() {
             resetSlipstreamMediaStability()
             emitLog("INFO", "Server: $serverName")
             val useSlipstream = tunnelType.contains("slipstream")
+            val useVless = tunnelType.equals("slowdns_vless", ignoreCase = true) || tunnelType.equals("vless", ignoreCase = true)
             // Slipstream on Halotel must bootstrap through Google DNS first.
             // Keep the carrier resolver as its only alternate QUIC path.
             if (useSlipstream) dnsServer = "8.8.8.8"
-            val protocolLabel = if (useSlipstream) "Slipstream" else "DNSTT"
+            val protocolLabel = when { useSlipstream -> "Slipstream"; useVless -> "Slow DNS + VLESS"; else -> "DNSTT" }
             emitLog("INFO", "$protocolLabel domain: $tunnelDomain")
             emitLog("INFO", "DNS resolver: $dnsServer:53")
             emitLog("INFO", "Transport: ${if (useSlipstream) "QUIC over DNS" else "DNSTT over DNS/UDP"}")
             emitLog("INFO", "Local tunnel endpoint: 127.0.0.1:${if (useSlipstream) slipstreamLocalPort else dnsttPort}")
             val slipstreamSocksMode = useSlipstream && slipstreamConnectionMethod == "socks"
-            emitLog("INFO", "Tunnel path: ${if (slipstreamSocksMode) "DNS/QUIC -> Slipstream -> remote SOCKS5 -> local SOCKS5 -> Rust TUN" else if (useSlipstream) "DNS/QUIC -> Slipstream -> SSH -> SOCKS5 -> Rust TUN" else "DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN"}")
-            if (!slipstreamSocksMode) {
+            val pathDescription = when {
+                slipstreamSocksMode -> "DNS/QUIC -> Slipstream -> remote SOCKS5 -> local SOCKS5 -> Rust TUN"
+                useSlipstream -> "DNS/QUIC -> Slipstream -> SSH -> SOCKS5 -> Rust TUN"
+                useVless -> "DNS/UDP -> DNSTT -> local VLESS/WS via Xray -> SOCKS5 -> Rust TUN"
+                else -> "DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN"
+            }
+            emitLog("INFO", "Tunnel path: $pathDescription")
+            if (!slipstreamSocksMode && !useVless) {
                 emitLog("INFO", "SSH user: $sshUsername")
                 emitLog("INFO", "SSH authentication: $sshAuthMode")
             } else {
@@ -2159,7 +2185,7 @@ class DnsttVpnService : VpnService() {
             createNotificationChannel()
             acquireWakeLock()
             ensureConnectionActive(generation)
-            if (!slipstreamSocksMode && (sshUsername.isBlank() || sshPassword.isBlank())) {
+            if (!useVless && !slipstreamSocksMode && (sshUsername.isBlank() || sshPassword.isBlank())) {
                 throw IllegalArgumentException("SSH username and password are required")
             }
             if (slipstreamSocksMode && ((slipstreamSocksUsername.isBlank()) != (slipstreamSocksPassword.isBlank()))) {
@@ -2169,7 +2195,24 @@ class DnsttVpnService : VpnService() {
                 throw IllegalArgumentException("SOCKS5 username and password must each be 255 UTF-8 bytes or less")
             }
             if (!useSlipstream && transportType != "udp") throw IllegalArgumentException("DNSTT currently requires DNS over UDP")
-            if (useSlipstream && tunnelDomain.isBlank()) throw IllegalArgumentException("Slipstream tunnel domain is required")
+            if ((useSlipstream || useVless) && tunnelDomain.isBlank()) throw IllegalArgumentException("DNS tunnel domain is required")
+            if (useVless) {
+                require(vlessServerAddress == "127.0.0.1" || vlessServerAddress == "localhost") {
+                    "Slow DNS + VLESS serverAddress must be the local DNSTT endpoint (127.0.0.1)."
+                }
+                require(vlessServerPort == dnsttPort) {
+                    "VLESS serverPort must match the DNSTT local TCP port."
+                }
+                require(vlessUuid.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) {
+                    "VLESS UUID is missing or invalid."
+                }
+                require(vlessNetwork == "ws" && vlessWsPath.startsWith("/")) {
+                    "This Slow DNS VLESS profile requires WebSocket transport and a path beginning with /."
+                }
+                require((!vlessTls && vlessSecurity == "none") || (vlessTls && vlessSecurity == "tls")) {
+                    "VLESS security and TLS settings do not match."
+                }
+            }
             // A resolver that completes the DNSTT handshake may still have a poor
             // data path for the following SSH stream. Retry the complete DNSTT+SSH
             // sequence with the next permitted resolver only for transport timeouts/
@@ -2179,6 +2222,7 @@ class DnsttVpnService : VpnService() {
             var connectedResolver: String? = null
             var lastAttemptError: Exception? = null
             var slipstreamSocksReady = false
+            var vlessReady = false
 
             if (useSlipstream) {
                 stage = "Slipstream"
@@ -2266,6 +2310,49 @@ class DnsttVpnService : VpnService() {
                 }
                 connectedSession = candidateSession
                 connectedResolver = dnsServer
+                }
+            } else if (useVless) {
+                stage = "DNSTT"
+                for ((index, resolver) in resolvers.withIndex()) {
+                    ensureConnectionActive(generation)
+                    val attempt = index + 1
+                    if (!startDnsttClient(resolver, attempt, resolvers.size)) {
+                        lastAttemptError = IllegalStateException("DNSTT handshake failed through resolver $resolver:53")
+                        continue
+                    }
+                    stage = "VLESS"
+                    var candidateXray: VlessXrayEngine? = null
+                    try {
+                        emitLog("INFO", "Starting Xray VLESS/WS over the DNSTT local stream")
+                        candidateXray = VlessXrayEngine { level, message -> emitLog(level, "Xray: $message") }
+                        vlessXrayEngine = candidateXray
+                        candidateXray.start(
+                            serverAddress = vlessServerAddress,
+                            serverPort = vlessServerPort,
+                            uuid = vlessUuid,
+                            network = vlessNetwork,
+                            wsPath = vlessWsPath,
+                            security = vlessSecurity,
+                            tls = vlessTls,
+                            sni = vlessSni,
+                            socksPort = proxyPort
+                        )
+                        ensureConnectionActive(generation)
+                        if (!verifyTcpListener(proxyPort, "Xray VLESS SOCKS5")) {
+                            throw IllegalStateException("Xray VLESS SOCKS5 inbound did not pass its local handshake")
+                        }
+                        vlessReady = true
+                        connectedResolver = resolver
+                        emitLog("INFO", "Xray VLESS engine is listening locally; DNSTT resolver=$resolver:53")
+                        break
+                    } catch (error: Exception) {
+                        try { candidateXray?.stop() } catch (_: Exception) {}
+                        if (vlessXrayEngine === candidateXray) vlessXrayEngine = null
+                        stopDnsttClient()
+                        lastAttemptError = error
+                        emitLog("WARN", "VLESS startup/route check failed via DNS resolver $resolver:53: ${error.message}")
+                        if (!isConnectionActive(generation)) throw InterruptedException("VPN connection attempt was cancelled")
+                    }
                 }
             } else {
             for ((index, resolver) in resolvers.withIndex()) {
@@ -2355,7 +2442,7 @@ class DnsttVpnService : VpnService() {
 
             }
 
-            if (connectedSession == null && !slipstreamSocksReady) {
+            if (connectedSession == null && !slipstreamSocksReady && !vlessReady) {
                 throw lastAttemptError
                     ?: IllegalStateException("No DNS resolver produced a working DNSTT+SSH connection")
             }
@@ -2368,7 +2455,10 @@ class DnsttVpnService : VpnService() {
             }
 
             stage = "INTERNET"
-            if (tunnelType.equals("slipstream", ignoreCase = true)) {
+            if (useVless) {
+                emitLog("INFO", "Verifying real HTTPS internet access through Xray VLESS SOCKS5")
+                verifyInternetThroughSocks("Xray VLESS SOCKS5")
+            } else if (tunnelType.equals("slipstream", ignoreCase = true)) {
                 if (slipstreamSocksMode) {
                     emitLog("INFO", "Slipstream+SOCKS5 ready: local bridge is listening; remote proxy connectivity will be confirmed by app requests")
                 } else {
@@ -2401,7 +2491,12 @@ class DnsttVpnService : VpnService() {
             if (!tunnelType.equals("slipstream", ignoreCase = true)) startAdaptiveDnsttKeepAlive()
             isRunning.set(true)
             updateNotification("connected")
-            emitLog("INFO", if (slipstreamSocksMode) "Rust TUN engine started; Slipstream QUIC -> remote SOCKS5 -> local SOCKS5 127.0.0.1:$proxyPort -> TUN" else if (useSlipstream) "Rust TUN engine started; Slipstream QUIC -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN" else "Rust TUN engine started; DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN")
+            emitLog("INFO", when {
+                slipstreamSocksMode -> "Rust TUN engine started; Slipstream QUIC -> remote SOCKS5 -> local SOCKS5 127.0.0.1:$proxyPort -> TUN"
+                useSlipstream -> "Rust TUN engine started; Slipstream QUIC -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN"
+                useVless -> "Rust TUN engine started; DNSTT -> Xray VLESS/WS -> SOCKS5 127.0.0.1:$proxyPort -> TUN"
+                else -> "Rust TUN engine started; DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN"
+            })
             emitLog("INFO", "DNS UDP queries are converted to DNS-over-TCP through the local SOCKS5 bridge; other UDP is not carried")
             reportUsage("connected", 0L, 0L)
             emitState("tunnel_started")
@@ -2670,6 +2765,8 @@ class DnsttVpnService : VpnService() {
         try { vpnInterface?.close() } catch (e: Exception) { Log.w(TAG, "TUN close: ${e.message}") }
         vpnInterface = null
         stopSshSocksProxy()
+        try { vlessXrayEngine?.stop() } catch (e: Exception) { Log.w(TAG, "Xray VLESS close: ${e.message}") }
+        vlessXrayEngine = null
         try { sshSession?.disconnect() } catch (e: Exception) { Log.w(TAG, "SSH close: ${e.message}") }
         sshSession = null
         retiredSlipstreamSessions.keys.toList().forEach { try { it.disconnect() } catch (_: Exception) {} }
