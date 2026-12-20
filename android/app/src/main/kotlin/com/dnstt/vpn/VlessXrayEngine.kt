@@ -1,9 +1,7 @@
 package com.dnstt.vpn
 
 import android.util.Log
-import libv2ray.CoreCallbackHandler
-import libv2ray.CoreController
-import libv2ray.Libv2ray
+import mobile.Mobile
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -18,24 +16,7 @@ class VlessXrayEngine(
         private const val TAG = "EtuzaVlessXray"
     }
 
-    @Volatile private var controller: CoreController? = null
-
-    private val callback = object : CoreCallbackHandler {
-        override fun startup(): Int {
-            onLog("INFO", "Xray core started")
-            return 0
-        }
-
-        override fun shutdown(): Int {
-            onLog("INFO", "Xray core stopped")
-            return 0
-        }
-
-        override fun onEmitStatus(status: Int, message: String): Int {
-            if (message.isNotBlank()) onLog(if (status == 0) "INFO" else "WARN", message)
-            return 0
-        }
-    }
+    @Volatile private var running = false
 
     @Synchronized
     fun start(
@@ -105,33 +86,30 @@ class VlessXrayEngine(
             .put("outbounds", JSONArray().put(outbound))
             .put("routing", JSONObject().put("domainStrategy", "AsIs"))
 
-        val core = Libv2ray.newCoreController(callback)
         try {
-            core.startLoop(config.toString(), 0)
-            if (!core.getIsRunning()) {
+            Mobile.startXrayVless(config.toString())
+            if (!Mobile.isXrayVlessRunning()) {
                 throw IllegalStateException("Xray core did not enter the running state.")
             }
-            controller = core
+            running = true
             onLog("INFO", "Xray VLESS/WS outbound and local SOCKS5 inbound started")
         } catch (error: Exception) {
-            try { core.stopLoop() } catch (_: Exception) {}
+            try { Mobile.stopXrayVless() } catch (_: Exception) {}
             Log.e(TAG, "Could not start Xray core", error)
-            throw IllegalStateException("Xray VLESS startup failed: \${error.message}", error)
+            throw IllegalStateException("Xray VLESS startup failed: " + error.message, error)
         }
     }
 
-    fun isRunning(): Boolean = controller?.getIsRunning() == true
+    fun isRunning(): Boolean = running && Mobile.isXrayVlessRunning()
 
     @Synchronized
     fun stop() {
-        val active = controller
-        controller = null
-        if (active != null) {
-            try {
-                active.stopLoop()
-            } catch (error: Exception) {
-                Log.w(TAG, "Xray core stop failed", error)
-            }
+        if (!running) return
+        running = false
+        try {
+            Mobile.stopXrayVless()
+        } catch (error: Exception) {
+            Log.w(TAG, "Xray core stop failed", error)
         }
     }
 }
