@@ -369,6 +369,9 @@ class DnsttVpnService : VpnService() {
     // would use the carrier route, not the VPN. Send control-plane traffic through
     // the already-established local SSH SOCKS5 proxy instead.
     private fun hasActiveSshSocksTunnel(): Boolean {
+        val vlessReady = tunnelType.equals("slowdns_vless", ignoreCase = true) &&
+            vlessXrayEngine?.isRunning() == true
+        if (vlessReady) return true
         val server = socksServer ?: return false
         if (server.isClosed || !server.isBound) return false
         val sshReady = sshSession?.isConnected == true
@@ -376,9 +379,7 @@ class DnsttVpnService : VpnService() {
             tunnelType.equals("slipstream", ignoreCase = true) &&
             slipstreamConnectionMethod == "socks" &&
             slipstreamBridge?.isRunning() == true
-        val vlessReady = tunnelType.equals("slowdns_vless", ignoreCase = true) &&
-            vlessXrayEngine?.isRunning() == true
-        return sshReady || slipstreamSocksReady || vlessReady
+        return sshReady || slipstreamSocksReady
     }
 
     private fun openConnectionThroughVpnTunnel(url: URL): HttpURLConnection {
