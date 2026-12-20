@@ -44,7 +44,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24.x'
+          go-version: '1.27.5'
 
       - name: Backup custom sources
         run: |
@@ -128,12 +128,18 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
 
           cd "$DNSTT_SRC/go_src"
-          GO_MOBILE_VERSION="v0.0.0-20260112195712-5b9ecdfb8721"
+
+          # Add Xray-core to the same Go Mobile package as DNSTT. A single AAR
+          # avoids packaging two different libgojni.so runtimes into one APK.
+          cp "$GITHUB_WORKSPACE/scripts/xray_mobile_bridge.go" "$DNSTT_SRC/go_src/mobile/xray_mobile_bridge.go"
+          go get github.com/2dust/AndroidLibXrayLite@v0.0.0-20261209014803-2588aa7d8eb8
+
+          GO_MOBILE_VERSION="v0.0.0-20261117202452-47699113848a"
           go install "golang.org/x/mobile/cmd/gomobile@$GO_MOBILE_VERSION"
           go install "golang.org/x/mobile/cmd/gobind@$GO_MOBILE_VERSION"
           gomobile init
           mkdir -p "$GITHUB_WORKSPACE/android/app/libs"
-          GOFLAGS="-trimpath" gomobile bind -v -ldflags="-s -w" \
+          GOFLAGS="-trimpath" gomobile bind -v -ldflags="-s -w -buildid= -checklinkname=0" \
             -androidapi 24 -target=android \
             -o "$GITHUB_WORKSPACE/android/app/libs/dnstt.aar" ./mobile
 
