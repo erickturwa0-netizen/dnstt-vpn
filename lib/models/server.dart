@@ -3,6 +3,15 @@ class Server {
   final String type;
   final String domain;
   final String pubkey;
+  // Slow DNS + VLESS runs Xray over the local TCP stream exposed by DNSTT.
+  final String vlessServerAddress;
+  final int vlessServerPort;
+  final String vlessUuid;
+  final String vlessNetwork;
+  final String vlessWsPath;
+  final String vlessSecurity;
+  final bool vlessTls;
+  final String vlessSni;
   final String nameserver;
   // DNSTT's default transport is DNS over UDP.
   final String transport;
@@ -40,6 +49,14 @@ class Server {
     this.type = 'dnstt',
     required this.domain,
     required this.pubkey,
+    this.vlessServerAddress = '127.0.0.1',
+    this.vlessServerPort = 10086,
+    this.vlessUuid = '',
+    this.vlessNetwork = 'ws',
+    this.vlessWsPath = '/vless',
+    this.vlessSecurity = 'none',
+    this.vlessTls = false,
+    this.vlessSni = '',
     required this.nameserver,
     this.transport = 'udp',
     this.dnsQuerySize = 100,
@@ -70,19 +87,24 @@ class Server {
 
   static String _normalizeTunnelType(Object? value) {
     final raw = (value?.toString() ?? '').trim().toLowerCase();
+    if (raw.contains('slowdns') || raw.contains('vless')) return 'slowdns_vless';
     if (raw.contains('slipstream')) return 'slipstream';
     if (raw.contains('dnstt')) return 'dnstt';
     return raw.isEmpty ? 'dnstt' : raw;
   }
 
   factory Server.fromJson(Map<String, dynamic> json, {bool custom = false}) {
-    String ns = json['resolver'] as String? ??
+    final resolverList = json['dnsResolvers'];
+    final resolverFromList = resolverList is List && resolverList.isNotEmpty
+        ? resolverList.first.toString()
+        : null;
+    String ns = (json['resolver'] as String? ??
         json['dns_resolver'] as String? ??
         json['nameserver'] as String? ??
-        '169.255.187.58';
-    ns = ns.trim();
-    if (ns.toLowerCase().startsWith('udp://')) ns = ns.substring(6);
-    if (!ns.contains(':')) ns = '$ns:53';
+        resolverFromList ??
+        '169.255.187.58').trim();
+    ns = ns.toLowerCase().startsWith('udp://') ? ns.substring(6) : ns;
+    if (ns.toLowerCase() != 'auto' && !ns.contains(':')) ns = '$ns:53';
     final tunnelType = _normalizeTunnelType(
       json['tunnel_type'] ?? json['tunnelType'] ?? json['protocol'] ?? json['type'],
     );
@@ -101,8 +123,38 @@ class Server {
     return Server(
       name: json['name'] as String? ?? 'Unknown',
       type: tunnelType,
-      domain: json['domain'] as String? ?? json['dnsQuery'] as String? ?? '',
+      domain: json['nsDomain'] as String? ??
+          json['ns_domain'] as String? ??
+          json['domain'] as String? ??
+          json['dnsQuery'] as String? ??
+          '',
       pubkey: json['publicKey'] as String? ?? json['public_key'] as String? ?? json['pubkey'] as String? ?? '',
+      vlessServerAddress: json['serverAddress'] as String? ??
+          json['server_address'] as String? ??
+          json['vlessServerAddress'] as String? ??
+          '127.0.0.1',
+      vlessServerPort: (json['serverPort'] as num?)?.toInt() ??
+          (json['server_port'] as num?)?.toInt() ??
+          (json['vlessServerPort'] as num?)?.toInt() ??
+          10086,
+      vlessUuid: json['uuid'] as String? ??
+          json['vless_uuid'] as String? ??
+          json['vlessUuid'] as String? ??
+          '',
+      vlessNetwork: (json['network'] as String? ??
+          json['vless_network'] as String? ??
+          json['vlessNetwork'] as String? ??
+          'ws').toLowerCase(),
+      vlessWsPath: json['wsPath'] as String? ??
+          json['ws_path'] as String? ??
+          json['vlessWsPath'] as String? ??
+          '/vless',
+      vlessSecurity: (json['security'] as String? ??
+          json['vless_security'] as String? ??
+          json['vlessSecurity'] as String? ??
+          'none').toLowerCase(),
+      vlessTls: json['tls'] as bool? ?? json['vless_tls'] as bool? ?? false,
+      vlessSni: json['sni'] as String? ?? json['vless_sni'] as String? ?? '',
       nameserver: ns,
       transport: json['transport'] as String? ?? 'udp',
       dnsQuerySize: (json['dnsQuerySize'] as num?)?.toInt() ?? 100,
@@ -151,6 +203,14 @@ class Server {
         'type': type,
         'domain': domain,
         'pubkey': pubkey,
+        'serverAddress': vlessServerAddress,
+        'serverPort': vlessServerPort,
+        'uuid': vlessUuid,
+        'network': vlessNetwork,
+        'wsPath': vlessWsPath,
+        'security': vlessSecurity,
+        'tls': vlessTls,
+        'sni': vlessSni,
         'nameserver': nameserver,
         'transport': transport,
         'dnsTransport': transport,
@@ -184,6 +244,14 @@ class Server {
     String? name,
     String? domain,
     String? pubkey,
+    String? vlessServerAddress,
+    int? vlessServerPort,
+    String? vlessUuid,
+    String? vlessNetwork,
+    String? vlessWsPath,
+    String? vlessSecurity,
+    bool? vlessTls,
+    String? vlessSni,
     String? nameserver,
     String? sshUser,
     String? sshPass,
@@ -214,6 +282,14 @@ class Server {
       name: name ?? this.name,
       domain: domain ?? this.domain,
       pubkey: pubkey ?? this.pubkey,
+      vlessServerAddress: vlessServerAddress ?? this.vlessServerAddress,
+      vlessServerPort: vlessServerPort ?? this.vlessServerPort,
+      vlessUuid: vlessUuid ?? this.vlessUuid,
+      vlessNetwork: vlessNetwork ?? this.vlessNetwork,
+      vlessWsPath: vlessWsPath ?? this.vlessWsPath,
+      vlessSecurity: vlessSecurity ?? this.vlessSecurity,
+      vlessTls: vlessTls ?? this.vlessTls,
+      vlessSni: vlessSni ?? this.vlessSni,
       nameserver: nameserver ?? this.nameserver,
       sshUser: sshUser ?? this.sshUser,
       sshPass: sshPass ?? this.sshPass,
@@ -248,6 +324,7 @@ class Server {
     final value = nameserver.toLowerCase().startsWith('udp://')
         ? nameserver.substring(6)
         : nameserver;
+    if (value.toLowerCase() == 'auto') return 'auto';
     return value.contains(':') ? value : '$value:53';
   }
 
