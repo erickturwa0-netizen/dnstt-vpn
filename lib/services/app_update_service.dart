@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import 'notification_service.dart';
+import 'update_patch_selector.dart';
 
 class AppUpdateService {
   AppUpdateService(this.navigatorKey) { instance = this; }
@@ -134,8 +135,7 @@ class AppUpdateService {
       }
       final apkSize = (apkAsset?['size'] as num?)?.toInt() ?? 0;
 
-      Map<String, dynamic>? delta;
-      var patchSize = 0;
+      Map<String, dynamic>? manifest;
       final manifestAsset =
           _findAsset(assets, 'ETUZA-UPDATE-MANIFEST-v$latest.json');
       final manifestUrl = manifestAsset?['browser_download_url']?.toString();
@@ -146,43 +146,21 @@ class AppUpdateService {
                     const Duration(seconds: 20),
                   );
           if (manifestResponse.statusCode == 200) {
-            final manifest =
-                jsonDecode(manifestResponse.body) as Map<String, dynamic>;
-            final baseCode = (manifest['baseVersionCode'] as num?)?.toInt();
-            final targetCode = (manifest['versionCode'] as num?)?.toInt();
-            final patchName = (manifest['patchAssetName'] ?? '').toString();
-            final patchSha = (manifest['patchSha256'] ?? '').toString();
-            final baseSha = (manifest['baseSha256'] ?? '').toString();
-            final apkSha = (manifest['apkSha256'] ?? '').toString();
-            final patchAsset = _findAsset(assets, patchName);
-            final patchUrl = patchAsset?['browser_download_url']?.toString();
-
-            if (baseCode != null &&
-                targetCode != null &&
-                baseCode == currentBuild &&
-                targetCode > currentBuild &&
-                patchUrl != null &&
-                patchUrl.startsWith('https://github.com/') &&
-                _isSha256(patchSha) &&
-                _isSha256(baseSha) &&
-                _isSha256(apkSha)) {
-              delta = {
-                'patchUrl': patchUrl,
-                'patchSha256': patchSha,
-                'baseSha256': baseSha,
-                'apkSha256': apkSha,
-                'baseVersionCode': baseCode,
-                'targetVersionCode': targetCode,
-              };
-              patchSize = (patchAsset?['size'] as num?)?.toInt() ??
-                  (manifest['patchSizeBytes'] as num?)?.toInt() ??
-                  0;
-            }
+            manifest = jsonDecode(manifestResponse.body) as Map<String, dynamic>;
           }
         } catch (_) {
-          delta = null;
+          manifest = null;
         }
       }
+
+      final delta = manifest == null
+          ? null
+          : UpdatePatchSelector.select(
+              manifest: manifest,
+              assets: assets,
+              currentBuild: currentBuild,
+            );
+      final patchSize = (delta?['patchSizeBytes'] as num?)?.toInt() ?? 0;
 
       final notes = (release['body'] ?? '').toString().trim();
       if (prefs.getString('last_update_notice') != latest) {
@@ -290,7 +268,7 @@ class AppUpdateService {
                 Text(
                   delta != null
                       ? 'An update is available. Press UPDATE NOW to download the changed parts, rebuild and verify the signed APK, then open Android installation. If the patch does not match this phone, ETUZA will use the full APK instead.'
-                      : 'An update is available. Press UPDATE NOW to download and install the full APK for this version.',
+                      : 'No verified direct patch matches this installed build, or the patch is not published. ETUZA will download the full APK for this version instead.',
                 ),
                 const SizedBox(height: 8),
                 const Text(
@@ -429,11 +407,11 @@ class AppUpdateService {
           }
           message =
               'The smart patch has been applied and the complete APK has been handed to Android. Confirm installation if Android asks.';
-        } catch (_) {
+        } catch (error) {
           showingPatchProgress = false;
           updateDialogState?.call(() {
             progress = 0;
-            stage = 'Patch unavailable. Downloading the full APK...';
+            stage = 'Patch failed verification/application ($error). Downloading the full APK...';
           });
           await prefs.setString('pending_update_state', 'full_fallback');
           await _native.invokeMethod<int>('downloadApk', {
@@ -441,7 +419,7 @@ class AppUpdateService {
             'version': version,
           });
           message =
-              'The patch could not be used on this phone. ETUZA has started downloading the full APK instead.';
+              'The patch could not be used on this phone ($error). ETUZA has started downloading the full APK instead.';
         }
       } else {
         await _native.invokeMethod<int>('downloadApk', {
