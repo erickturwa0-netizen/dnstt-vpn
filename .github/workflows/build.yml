@@ -5,7 +5,7 @@ on:
   pull_request:
     branches: [ main, master, tune/dnstt-fallback-and-rust-performance ]
   push:
-    branches: [ main, master ]
+    branches: [ main, master, feature/slowdns-vless-xray ]
     tags: [ 'v*' ]
   workflow_dispatch:
 
@@ -44,7 +44,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24.x'
+          go-version: '1.27.5'
 
       - name: Backup custom sources
         run: |
@@ -128,12 +128,18 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
 
           cd "$DNSTT_SRC/go_src"
-          GO_MOBILE_VERSION="v0.0.0-20260112195712-5b9ecdfb8721"
+
+          # Add Xray-core to the same Go Mobile package as DNSTT. A single AAR
+          # avoids packaging two different libgojni.so runtimes into one APK.
+          cp "$GITHUB_WORKSPACE/scripts/xray_mobile_bridge.go" "$DNSTT_SRC/go_src/mobile/xray_mobile_bridge.go"
+          go get github.com/2dust/AndroidLibXrayLite@v0.0.0-20261209014803-2588aa7d8eb8
+
+          GO_MOBILE_VERSION="v0.0.0-20261117202452-47699113848a"
           go install "golang.org/x/mobile/cmd/gomobile@$GO_MOBILE_VERSION"
           go install "golang.org/x/mobile/cmd/gobind@$GO_MOBILE_VERSION"
           gomobile init
           mkdir -p "$GITHUB_WORKSPACE/android/app/libs"
-          GOFLAGS="-trimpath" gomobile bind -v -ldflags="-s -w" \
+          GOFLAGS="-trimpath" gomobile bind -v -ldflags="-s -w -buildid= -checklinkname=0" \
             -androidapi 24 -target=android \
             -o "$GITHUB_WORKSPACE/android/app/libs/dnstt.aar" ./mobile
 
@@ -417,7 +423,7 @@ jobs:
           done
           exit 1
 
-      - name: Verify APK output and enforce 12 MB limit
+      - name: Verify universal APK output and enforce 85 MB ceiling
         run: |
           APK=build/app/outputs/flutter-apk/app-release.apk
           test -s "$APK"
@@ -435,10 +441,10 @@ jobs:
             done
           done
           SIZE=$(stat -c%s "$APK")
-          MAX=$((50 * 1024 * 1024))
+          MAX=$((85 * 1024 * 1024))
           echo "APK size: $SIZE bytes (maximum: $MAX bytes)"
           if [ "$SIZE" -gt "$MAX" ]; then
-            echo "APK exceeds 30 MB limit"
+            echo "Universal APK exceeds 85 MB limit"
             exit 1
           fi
           ls -lh "$APK"

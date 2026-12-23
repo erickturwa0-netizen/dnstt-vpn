@@ -2,6 +2,7 @@ class DnsValidator {
   static String? validate(String value) {
     var v = value.trim();
     if (v.isEmpty) return 'DNS Resolver is required';
+    if (v.toLowerCase() == 'auto') return null;
 
     if (v.toLowerCase().startsWith('udp://')) {
       v = v.substring(6);
@@ -41,7 +42,7 @@ class DnsValidator {
   static String normalize(String value) {
     var v = value.trim();
     if (v.toLowerCase().startsWith('udp://')) v = v.substring(6);
-    if (v.isEmpty) return v;
+    if (v.isEmpty || v.toLowerCase() == 'auto') return v;
     if (!v.contains(':')) return '$v:53';
     return v;
   }
