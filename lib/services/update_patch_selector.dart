@@ -34,7 +34,8 @@ class UpdatePatchSelector {
       final patchName = (patch['patchAssetName'] ?? '').toString();
       final patchSha = (patch['patchSha256'] ?? '').toString();
       final baseSha = (patch['baseSha256'] ?? '').toString();
-      if (baseCode != currentBuild ||
+      if (baseCode == null ||
+          baseCode != currentBuild ||
           baseCode >= targetCode ||
           patchName.isEmpty ||
           !_isSha256(patchSha) ||
