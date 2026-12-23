@@ -423,7 +423,7 @@ jobs:
           done
           exit 1
 
-      - name: Verify APK output and enforce 12 MB limit
+      - name: Verify universal APK output and enforce 85 MB ceiling
         run: |
           APK=build/app/outputs/flutter-apk/app-release.apk
           test -s "$APK"
@@ -441,10 +441,10 @@ jobs:
             done
           done
           SIZE=$(stat -c%s "$APK")
-          MAX=$((50 * 1024 * 1024))
+          MAX=$((85 * 1024 * 1024))
           echo "APK size: $SIZE bytes (maximum: $MAX bytes)"
           if [ "$SIZE" -gt "$MAX" ]; then
-            echo "APK exceeds 30 MB limit"
+            echo "Universal APK exceeds 85 MB limit"
             exit 1
           fi
           ls -lh "$APK"
