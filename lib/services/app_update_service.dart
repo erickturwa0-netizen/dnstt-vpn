@@ -135,8 +135,6 @@ class AppUpdateService {
       }
       final apkSize = (apkAsset?['size'] as num?)?.toInt() ?? 0;
 
-      Map<String, dynamic>? delta;
-      var patchSize = 0;
       Map<String, dynamic>? manifest;
       final manifestAsset =
           _findAsset(assets, 'ETUZA-UPDATE-MANIFEST-v$latest.json');
