@@ -484,49 +484,73 @@ jobs:
           APK_SIZE="$(stat -c%s "$APK_PATH")"
           APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
 
-          PATCH_NAME=""
-          PATCH_SHA256=""
-          PATCH_SIZE=0
-          BASE_SHA256=""
-          BASE_CODE=0
-          PREVIOUS_CODE=$((VERSION_CODE - 1))
-          if [ "$PREVIOUS_CODE" -gt 0 ]; then
-            BASE_APK="$RUNNER_TEMP/etuza-base-v$PREVIOUS_CODE.apk"
-            BASE_URL="https://github.com/erickturwa0-netizen/dnstt-vpn/releases/download/v$PREVIOUS_CODE/ETUZA-TUNNEL-PLUS-v$PREVIOUS_CODE.apk"
-            if curl --fail --location --silent --show-error "$BASE_URL" --output "$BASE_APK"; then
-              sudo apt-get update -qq
-              sudo apt-get install -y bsdiff
-              PATCH_CANDIDATE="$RUNNER_TEMP/etuza-v$VERSION_NUMBER-from-v$PREVIOUS_CODE.bsdiff"
-              bsdiff "$BASE_APK" "$APK_PATH" "$PATCH_CANDIDATE"
-              CANDIDATE_SIZE="$(stat -c%s "$PATCH_CANDIDATE")"
-              if [ "$CANDIDATE_SIZE" -lt "$((APK_SIZE * 95 / 100))" ]; then
-                PATCH_NAME="ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-from-v$PREVIOUS_CODE.bsdiff"
-                cp "$PATCH_CANDIDATE" "release/$PATCH_NAME"
-                PATCH_SIZE="$CANDIDATE_SIZE"
-                PATCH_SHA256="$(sha256sum "$PATCH_CANDIDATE" | awk '{print $1}')"
-                BASE_SHA256="$(sha256sum "$BASE_APK" | awk '{print $1}')"
-                BASE_CODE="$PREVIOUS_CODE"
-                echo "Delta patch created: $PATCH_SIZE bytes (full APK: $APK_SIZE bytes)"
-              else
-                echo "Delta patch is not sufficiently smaller; full APK will be used."
-              fi
-            else
-              echo "Previous APK v$PREVIOUS_CODE is unavailable; publishing full APK only."
-            fi
-          fi
+          PATCHES_FILE="$RUNNER_TEMP/etuza-patches.tsv"
+          : > "$PATCHES_FILE"
+          sudo apt-get update -qq
+          sudo apt-get install -y bsdiff
 
-          export VERSION_NUMBER VERSION_CODE APK_NAME APK_SIZE APK_SHA256
-          export PATCH_NAME PATCH_SIZE PATCH_SHA256 BASE_SHA256 BASE_CODE
+          # Publish direct patches for the five most recent version codes.
+          # Each patch is tied to the exact released base APK SHA-256.
+          for OFFSET in 1 2 3 4 5; do
+            BASE_CODE=$((VERSION_CODE - OFFSET))
+            if [ "$BASE_CODE" -le 0 ]; then
+              continue
+            fi
+
+            BASE_APK="$RUNNER_TEMP/etuza-base-v$BASE_CODE.apk"
+            BASE_URL="https://github.com/erickturwa0-netizen/dnstt-vpn/releases/download/v$BASE_CODE/ETUZA-TUNNEL-PLUS-v$BASE_CODE.apk"
+            if ! curl --fail --location --silent --show-error --retry 2 --retry-all-errors "$BASE_URL" --output "$BASE_APK"; then
+              echo "Base APK v$BASE_CODE is unavailable; skipping its direct patch."
+              continue
+            fi
+
+            PATCH_CANDIDATE="$RUNNER_TEMP/etuza-v$VERSION_NUMBER-from-v$BASE_CODE.bsdiff"
+            bsdiff "$BASE_APK" "$APK_PATH" "$PATCH_CANDIDATE"
+            CANDIDATE_SIZE="$(stat -c%s "$PATCH_CANDIDATE")"
+            if [ "$CANDIDATE_SIZE" -ge "$((APK_SIZE * 95 / 100))" ]; then
+              echo "Patch from v$BASE_CODE is not sufficiently smaller; skipping."
+              continue
+            fi
+
+            PATCH_NAME="ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-from-v$BASE_CODE.bsdiff"
+            cp "$PATCH_CANDIDATE" "release/$PATCH_NAME"
+            PATCH_SHA256="$(sha256sum "$PATCH_CANDIDATE" | awk '{print $1}')"
+            BASE_SHA256="$(sha256sum "$BASE_APK" | awk '{print $1}')"
+            PATCH_SIZE="$CANDIDATE_SIZE"
+            printf '%s|%s|%s|%s|%s\n' "$BASE_CODE" "$BASE_SHA256" "$PATCH_NAME" "$PATCH_SHA256" "$PATCH_SIZE" >> "$PATCHES_FILE"
+            echo "Created direct patch v$BASE_CODE -> v$VERSION_NUMBER: $PATCH_SIZE bytes."
+          done
+
+          export VERSION_NUMBER VERSION_CODE APK_NAME APK_SIZE APK_SHA256 PATCHES_FILE
           python3 - <<'PY'
           import json, os
+          patches = []
+          with open(os.environ["PATCHES_FILE"], encoding="utf-8") as source:
+              for line in source:
+                  line = line.strip()
+                  if not line:
+                      continue
+                  base_code, base_sha, patch_name, patch_sha, patch_size = line.split("|")
+                  patches.append({
+                      "baseVersionCode": int(base_code),
+                      "baseSha256": base_sha,
+                      "patchAssetName": patch_name,
+                      "patchSha256": patch_sha,
+                      "patchSizeBytes": int(patch_size),
+                  })
+
+          first = patches[0] if patches else {}
           manifest = {
               "version": os.environ["VERSION_NUMBER"],
               "versionCode": int(os.environ["VERSION_CODE"]),
-              "baseVersionCode": int(os.environ["BASE_CODE"]),
-              "baseSha256": os.environ["BASE_SHA256"],
-              "patchAssetName": os.environ["PATCH_NAME"],
-              "patchSha256": os.environ["PATCH_SHA256"],
-              "patchSizeBytes": int(os.environ["PATCH_SIZE"]),
+              "patches": patches,
+              # Keep legacy fields so older app versions can still consume
+              # the nearest-base patch from the same release.
+              "baseVersionCode": first.get("baseVersionCode", 0),
+              "baseSha256": first.get("baseSha256", ""),
+              "patchAssetName": first.get("patchAssetName", ""),
+              "patchSha256": first.get("patchSha256", ""),
+              "patchSizeBytes": first.get("patchSizeBytes", 0),
               "apkAssetName": os.environ["APK_NAME"],
               "apkSha256": os.environ["APK_SHA256"],
               "apkSizeBytes": int(os.environ["APK_SIZE"]),
@@ -535,7 +559,7 @@ jobs:
           with open(path, "w", encoding="utf-8") as output:
               json.dump(manifest, output, indent=2)
               output.write("\n")
-          print(f"Created {path}")
+          print(f"Created {path} with {len(patches)} direct patches.")
           PY
 
           echo "tag=v$VERSION_NUMBER" >> "$GITHUB_OUTPUT"
