@@ -5,7 +5,7 @@ on:
   pull_request:
     branches: [ main, master, tune/dnstt-fallback-and-rust-performance ]
   push:
-    branches: [ main, master ]
+    branches: [ main, master, feature/slowdns-vless-xray ]
     tags: [ 'v*' ]
   workflow_dispatch:
 
