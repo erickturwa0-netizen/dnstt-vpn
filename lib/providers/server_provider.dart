@@ -284,13 +284,15 @@ class ServerProvider extends ChangeNotifier {
           !parsed.any((s) => s.id == _selected!.id))) {
         _selected = servers.isNotEmpty ? servers.first : null;
       }
+      final hasIncompleteSlowDnsVless = serverRows.any((item) {
+        final tunnelType = (item['tunnel_type'] as String? ?? '').toLowerCase();
+        return tunnelType.contains('slowdns') || tunnelType == 'vless';
+      });
       if (parsed.isNotEmpty) {
         _error = null;
       } else if (serverRows.isEmpty) {
         _error = 'No enabled server profiles were found on the ETUZA website. Enable a DNSTT + SSH, Slipstream + SSH, or Slow DNS + VLESS profile in the admin website, then try again.';
-      } else if (serverRows.any((item) =>
-          (item['tunnel_type'] as String? ?? '').toLowerCase().contains('slowdns') ||
-          (item['tunnel_type'] as String? ?? '').toLowerCase() == 'vless')) {
+      } else if (hasIncompleteSlowDnsVless) {
         _error = 'Slow DNS + VLESS profile was received but is incomplete. Check the DNSTT domain, public key, VLESS UUID, local port, WebSocket path, and UDP resolver.';
       } else if (serverRows.any((item) =>
           (item['tunnel_type'] as String? ?? '').toLowerCase().contains('slipstream'))) {
