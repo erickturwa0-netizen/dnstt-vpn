@@ -86,9 +86,13 @@ class Server {
     final configuredResolver = json['resolver'] as String? ??
         json['dns_resolver'] as String? ??
         json['nameserver'] as String?;
+    final selectedResolver = configuredResolver ??
+        resolverFromList ??
+        '169.255.187.58';
     String ns = selectedResolver.trim();
     ns = ns.toLowerCase().startsWith('udp://') ? ns.substring(6) : ns;
-    if (ns.toLowerCase() != 'auto' && !ns.contains(':')) ns = '$ns:53';
+    if (ns.isEmpty || ns.toLowerCase() == 'auto') ns = '169.255.187.58';
+    if (!ns.contains(':')) ns = '$ns:53';
     final authoritativeMode = json['authoritativeMode'] as bool? ??
         json['authoritative_mode'] as bool? ??
         (tunnelType == 'slipstream' ? false : true);
