@@ -201,11 +201,22 @@ class _HomeScreenState extends State<HomeScreen> {
                                 title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
                                 // Keep the picker label minimal: profile name only.
-                                trailing: inUse
-                                    ? const Text('IN USE', style: TextStyle(color: _cyan, fontSize: 9, fontWeight: FontWeight.w800))
-                                    : selected
-                                        ? const Icon(Icons.check_circle, color: _cyan, size: 20)
-                                        : const Icon(Icons.chevron_right, color: _muted, size: 20),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (!item.isCustom)
+                                      const Padding(
+                                        padding: EdgeInsets.only(right: 8),
+                                        child: Icon(Icons.lock_outline, color: _muted, size: 17),
+                                      ),
+                                    if (inUse)
+                                      const Text('IN USE', style: TextStyle(color: _cyan, fontSize: 9, fontWeight: FontWeight.w800))
+                                    else if (selected)
+                                      const Icon(Icons.check_circle, color: _cyan, size: 20)
+                                    else
+                                      const Icon(Icons.chevron_right, color: _muted, size: 20),
+                                  ],
+                                ),
                                 onTap: () {
                                   servers.selectServer(item);
                                   Navigator.of(sheetContext).pop();
