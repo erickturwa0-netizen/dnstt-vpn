@@ -37,8 +37,20 @@ class ServerCard extends StatelessWidget {
         // The server picker intentionally shows only the profile name.
         // Domain, resolver, expiry and lock details remain inside profile settings.
         title: Text(server.name, style: TextStyle(fontWeight: selected ? FontWeight.w700 : FontWeight.w500)),
-        trailing: trailing ??
-            (selected ? const Icon(Icons.check_circle, color: Color(0xFF00C853)) : null),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!server.isCustom)
+              const Padding(
+                padding: EdgeInsets.only(right: 8),
+                child: Icon(Icons.lock_outline, color: Color(0xFF9AA4B2), size: 17),
+              ),
+            if (trailing != null)
+              trailing!
+            else if (selected)
+              const Icon(Icons.check_circle, color: Color(0xFF00C853)),
+          ],
+        ),
       ),
     );
   }
