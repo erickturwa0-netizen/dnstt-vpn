@@ -10,7 +10,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 class EtuzaServerApi {
   static const String endpoint =
       'https://etuza-tunnel-plus-web.vercel.app/api/server-profiles';
-  static const String _etagKey = 'etuza_server_profiles_etag_v1';
+  static const String _etagKey = 'etuza_server_profiles_etag_v2';
   static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
 
   // Returns null only when the website confirms that the secure cached profile

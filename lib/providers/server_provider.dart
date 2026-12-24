@@ -9,6 +9,113 @@ import '../utils/dns_validator.dart';
 import '../utils/config_crypto.dart';
 import '../services/etuza_server_api.dart';
 
+
+/// Converts enabled profiles from the ETUZA website API into app server models.
+/// Slow DNS + VLESS profiles intentionally do not require SSH credentials.
+List<Server> parseRemoteServerProfiles(List<Map<String, dynamic>> serverRows) {
+  final parsed = <Server>[];
+  for (final item in serverRows) {
+    final tunnelType = (item['tunnel_type'] as String? ?? '').toLowerCase();
+    final isSlipstream = tunnelType.contains('slipstream');
+    final isSlowDnsVless = tunnelType == 'slowdns_vless' || tunnelType == 'vless';
+    final isDnstt = tunnelType == 'dnstt_ssh' || tunnelType.contains('dnstt');
+    if (!isSlipstream && !isDnstt && !isSlowDnsVless) continue;
+
+    final name = (item['name'] as String? ?? '').trim();
+    final domain = (item['domain'] as String? ?? '').trim();
+    final pubkey = (item['public_key'] as String? ?? '').trim();
+    final sshHost = (item['host'] as String? ?? '').trim();
+    final sshUser = (item['ssh_username'] as String? ?? '').trim();
+    final sshPass = (item['ssh_password'] as String? ?? '').trim();
+    final connectionMethod = (item['slipstream_connection_method'] as String? ?? 'ssh')
+        .trim().toLowerCase() == 'socks' && isSlipstream ? 'socks' : 'ssh';
+    final isSlipstreamSocks = isSlipstream && connectionMethod == 'socks';
+    final socksUser = (item['slipstream_socks_username'] as String? ?? '').trim();
+    final socksPass = item['slipstream_socks_password'] as String? ?? '';
+    final sshPort = (item['ssh_port'] as num?)?.toInt() ?? 22;
+
+    final vlessUuid = (item['uuid'] as String? ?? '').trim();
+    final vlessAddress = (item['server_address'] as String? ?? '127.0.0.1').trim();
+    final vlessPort = (item['server_port'] as num?)?.toInt() ?? 10086;
+    final vlessNetwork = (item['network'] as String? ?? 'ws').trim().toLowerCase();
+    final vlessWsPath = (item['ws_path'] as String? ?? '/vless').trim();
+
+    var resolver = (item['dns_resolver'] as String? ??
+        (isSlowDnsVless ? 'auto' : '169.255.187.58:53')).trim();
+    if (resolver.toLowerCase().startsWith('udp://')) resolver = resolver.substring(6);
+    if (isSlowDnsVless &&
+        (resolver.isEmpty ||
+         resolver == '169.255.187.58' ||
+         resolver == '169.255.187.58:53')) {
+      resolver = 'auto';
+    } else if (resolver.isNotEmpty &&
+        resolver.toLowerCase() != 'auto' &&
+        !resolver.contains(':')) {
+      resolver = '$resolver:53';
+    }
+
+    final dnsTransport = (item['dns_transport'] as String? ?? 'udp').toLowerCase();
+    final enabled = item['enabled'] as bool? ?? true;
+    if (!enabled || dnsTransport != 'udp') continue;
+
+    final validSocksCredentials = (socksUser.isEmpty && socksPass.isEmpty) ||
+        (socksUser.isNotEmpty && socksPass.isNotEmpty &&
+         socksUser.length <= 255 && utf8.encode(socksPass).length <= 255 &&
+         utf8.encode(socksUser).length <= 255);
+    final invalidTransportCredentials = isSlowDnsVless
+        ? false
+        : isSlipstreamSocks
+            ? !validSocksCredentials
+            : (sshUser.isEmpty || sshPass.isEmpty || sshPort < 1 || sshPort > 65535);
+    final invalidVless = isSlowDnsVless &&
+        (vlessUuid.isEmpty ||
+         vlessAddress != '127.0.0.1' ||
+         vlessPort < 1024 || vlessPort > 65535 ||
+         vlessNetwork != 'ws' || !vlessWsPath.startsWith('/'));
+    final invalidResolver = resolver.toLowerCase() != 'auto' && !resolver.endsWith(':53');
+
+    if (name.isEmpty || domain.isEmpty ||
+        ((isDnstt || isSlowDnsVless) && pubkey.isEmpty) ||
+        (!isSlowDnsVless && sshHost.isEmpty) ||
+        invalidTransportCredentials || invalidVless || invalidResolver) {
+      debugPrint('ETUZA: skipped incomplete or invalid server profile "$name"');
+      continue;
+    }
+
+    parsed.add(Server.fromJson({
+      'id': item['id']?.toString(),
+      'name': name,
+      'type': isSlowDnsVless ? 'slowdns_vless' : isSlipstream ? 'slipstream' : 'dnstt',
+      'domain': domain,
+      'pubkey': pubkey,
+      'server_address': vlessAddress,
+      'server_port': vlessPort,
+      'uuid': vlessUuid,
+      'network': vlessNetwork,
+      'ws_path': vlessWsPath,
+      'security': (item['security'] as String? ?? 'none'),
+      'tls': item['tls'] as bool? ?? false,
+      'sni': item['sni'] as String? ?? '',
+      'nameserver': resolver,
+      'transport': 'udp',
+      'dnsQuerySize': 100,
+      'authoritativeMode': item['authoritative_mode'] as bool? ?? !isSlipstream,
+      'autoTune': item['auto_tune'] as bool? ?? true,
+      'isActive': true,
+      'access_code_required': item['access_code_required'] as bool? ?? false,
+      'logo_url': item['logo_url'] as String?,
+      'ssh_user': isSlowDnsVless ? '' : sshUser,
+      'ssh_pass': isSlowDnsVless ? '' : sshPass,
+      'ssh_host': isSlowDnsVless ? '' : sshHost,
+      'ssh_port': sshPort,
+      'slipstream_connection_method': connectionMethod,
+      'slipstream_socks_username': socksUser,
+      'slipstream_socks_password': socksPass,
+    }));
+  }
+  return parsed;
+}
+
 class ServerProvider extends ChangeNotifier {
   static const String _remoteServerCacheKey = 'etuza_remote_servers_secure_v1';
   static const String _customServerCacheKey = 'etuza_custom_servers_secure_v1';
@@ -160,66 +267,7 @@ class ServerProvider extends ChangeNotifier {
         notifyListeners();
         return true;
       }
-      final parsed = <Server>[];
-      for (final item in serverRows) {
-        final tunnelType = (item['tunnel_type'] as String? ?? '').toLowerCase();
-        final isSlipstream = tunnelType.contains('slipstream');
-        final isDnstt = tunnelType == 'dnstt_ssh' || tunnelType.contains('dnstt');
-        if (!isSlipstream && !isDnstt) continue;
-        final name = (item['name'] as String? ?? '').trim();
-        final domain = (item['domain'] as String? ?? '').trim();
-        final pubkey = (item['public_key'] as String? ?? '').trim();
-        final sshHost = (item['host'] as String? ?? '').trim();
-        final sshUser = (item['ssh_username'] as String? ?? '').trim();
-        final sshPass = (item['ssh_password'] as String? ?? '').trim();
-        final connectionMethod = (item['slipstream_connection_method'] as String? ?? 'ssh').trim().toLowerCase() == 'socks' && isSlipstream ? 'socks' : 'ssh';
-        final isSlipstreamSocks = isSlipstream && connectionMethod == 'socks';
-        final socksUser = (item['slipstream_socks_username'] as String? ?? '').trim();
-        final socksPass = item['slipstream_socks_password'] as String? ?? '';
-        final sshPort = (item['ssh_port'] as num?)?.toInt() ?? 22;
-        var resolver = (item['dns_resolver'] as String? ?? '169.255.187.58:53').trim();
-        if (resolver.toLowerCase().startsWith('udp://')) resolver = resolver.substring(6);
-        if (resolver.isNotEmpty && !resolver.contains(':')) resolver = '$resolver:53';
-        final dnsTransport = (item['dns_transport'] as String? ?? 'udp').toLowerCase();
-        final enabled = item['enabled'] as bool? ?? true;
-
-        if (!enabled || dnsTransport != 'udp') continue;
-        final validSocksCredentials = (socksUser.isEmpty && socksPass.isEmpty) ||
-            (socksUser.isNotEmpty && socksPass.isNotEmpty &&
-             socksUser.length <= 255 && utf8.encode(socksPass).length <= 255 && utf8.encode(socksUser).length <= 255);
-        final invalidTransportCredentials = isSlipstreamSocks
-            ? !validSocksCredentials
-            : (sshUser.isEmpty || sshPass.isEmpty || sshPort < 1 || sshPort > 65535);
-        if (name.isEmpty || domain.isEmpty || (!isSlipstream && pubkey.isEmpty) || sshHost.isEmpty ||
-            invalidTransportCredentials || !resolver.endsWith(':53')) {
-          debugPrint('ETUZA: skipped incomplete or invalid server profile "$name"');
-          continue;
-        }
-
-        parsed.add(Server.fromJson({
-          'id': item['id']?.toString(),
-          'name': name,
-          'type': isSlipstream ? 'slipstream' : 'dnstt',
-          'domain': domain,
-          'pubkey': pubkey,
-          'nameserver': resolver,
-          'transport': 'udp',
-          'dnsQuerySize': 100,
-          'authoritativeMode': item['authoritative_mode'] as bool? ?? !isSlipstream,
-          'autoTune': item['auto_tune'] as bool? ?? true,
-          'isActive': true,
-          'access_code_required': item['access_code_required'] as bool? ?? false,
-          'logo_url': item['logo_url'] as String?,
-          'ssh_user': sshUser,
-          'ssh_pass': sshPass,
-          'ssh_host': sshHost,
-          'ssh_port': sshPort,
-          'slipstream_connection_method': connectionMethod,
-          'slipstream_socks_username': socksUser,
-          'slipstream_socks_password': socksPass,
-        }));
-      }
-
+      final parsed = parseRemoteServerProfiles(serverRows);
       final parsedIds = parsed.map((server) => server.id).whereType<String>().toSet();
       final removedIds = _remoteServers
           .where((server) => server.id != null && !parsedIds.contains(server.id))
@@ -239,7 +287,11 @@ class ServerProvider extends ChangeNotifier {
       if (parsed.isNotEmpty) {
         _error = null;
       } else if (serverRows.isEmpty) {
-        _error = 'No enabled server profiles were found on the ETUZA website. Save and enable a DNSTT + SSH profile in the admin website, then try again.';
+        _error = 'No enabled server profiles were found on the ETUZA website. Enable a DNSTT + SSH, Slipstream + SSH, or Slow DNS + VLESS profile in the admin website, then try again.';
+      } else if (serverRows.any((item) =>
+          (item['tunnel_type'] as String? ?? '').toLowerCase().contains('slowdns') ||
+          (item['tunnel_type'] as String? ?? '').toLowerCase() == 'vless') {
+        _error = 'Slow DNS + VLESS profile was received but is incomplete. Check the DNSTT domain, public key, VLESS UUID, local port, WebSocket path, and UDP resolver.';
       } else if (serverRows.any((item) =>
           (item['tunnel_type'] as String? ?? '').toLowerCase().contains('slipstream'))) {
         _error = 'Slipstream profile was received but is incomplete or disabled. Check the tunnel domain, UDP resolver, and selected SSH or SOCKS5 credentials.';
