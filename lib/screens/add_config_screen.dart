@@ -30,7 +30,13 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     text: (widget.edit?.sshPort ?? 22).toString(),
   );
   late final _dns = TextEditingController(
-    text: widget.edit?.nameserver ?? '169.255.187.58:53',
+    text: widget.edit == null
+        ? '169.255.187.58:53'
+        : widget.edit!.type == 'slowdns_vless' &&
+                (widget.edit!.nameserver.trim() == '169.255.187.58' ||
+                 widget.edit!.nameserver.trim() == '169.255.187.58:53')
+            ? 'auto'
+            : widget.edit!.nameserver,
   );
   late final _keepAlive = TextEditingController(
     text: '5000',
@@ -465,7 +471,18 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
               DropdownMenuItem(value: 'slowdns_vless', child: Text('Slow DNS + VLESS')),
             ],
             onChanged: _readOnly ? null : (value) => setState(() {
+              final previousType = _tunnelType;
               _tunnelType = value ?? 'dnstt';
+              if (_tunnelType == 'slowdns_vless' &&
+                  (_dns.text.trim().isEmpty ||
+                   _dns.text.trim() == '169.255.187.58' ||
+                   _dns.text.trim() == '169.255.187.58:53')) {
+                _dns.text = 'auto';
+              } else if (previousType == 'slowdns_vless' &&
+                  _tunnelType != 'slowdns_vless' &&
+                  _dns.text.trim().toLowerCase() == 'auto') {
+                _dns.text = '169.255.187.58:53';
+              }
               if (_tunnelType == 'slipstream') _slipstreamAuthoritativeMode = false;
             }),
           ),
