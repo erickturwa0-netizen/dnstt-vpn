@@ -48,7 +48,7 @@ List<Server> parseRemoteServerProfiles(List<Map<String, dynamic>> serverRows) {
     final invalidTransportCredentials = isSlipstreamSocks
         ? !validSocksCredentials
         : (sshUser.isEmpty || sshPass.isEmpty || sshPort < 1 || sshPort > 65535);
-    final invalidResolver = resolver.toLowerCase() != 'auto' && !resolver.endsWith(':53');
+    final invalidResolver = !resolver.endsWith(':53');
 
     if (name.isEmpty || domain.isEmpty ||
         (isDnstt && pubkey.isEmpty) ||
