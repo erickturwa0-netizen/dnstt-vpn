@@ -204,17 +204,51 @@ class _HomeScreenState extends State<HomeScreen> {
                                 trailing: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    if (!item.isCustom)
-                                      const Padding(
-                                        padding: EdgeInsets.only(right: 8),
-                                        child: Icon(Icons.lock_outline, color: _muted, size: 17),
-                                      ),
-                                    if (inUse)
-                                      const Text('IN USE', style: TextStyle(color: _cyan, fontSize: 9, fontWeight: FontWeight.w800))
-                                    else if (selected)
-                                      const Icon(Icons.check_circle, color: _cyan, size: 20)
+                                    if (item.accessCodeRequired)
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            inUse && !vpn.accessCodeRequired
+                                                ? Icons.lock_open_rounded
+                                                : Icons.lock_rounded,
+                                            color: inUse && !vpn.accessCodeRequired
+                                                ? const Color(0xFF00C853)
+                                                : const Color(0xFFFFC107),
+                                            size: 17,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            inUse && !vpn.accessCodeRequired ? 'UNLOCKED' : 'PAID',
+                                            style: TextStyle(
+                                              color: inUse && !vpn.accessCodeRequired
+                                                  ? const Color(0xFF00C853)
+                                                  : const Color(0xFFFFC107),
+                                              fontSize: 9,
+                                              fontWeight: FontWeight.w900,
+                                            ),
+                                          ),
+                                        ],
+                                      )
                                     else
+                                      const Text(
+                                        'FREE',
+                                        style: TextStyle(
+                                          color: Color(0xFF00C853),
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.w900,
+                                        ),
+                                      ),
+                                    if (inUse) ...[
+                                      const SizedBox(width: 8),
+                                      const Text('IN USE', style: TextStyle(color: _cyan, fontSize: 9, fontWeight: FontWeight.w800)),
+                                    ] else if (selected) ...[
+                                      const SizedBox(width: 8),
+                                      const Icon(Icons.check_circle, color: _cyan, size: 20),
+                                    ] else ...[
+                                      const SizedBox(width: 8),
                                       const Icon(Icons.chevron_right, color: _muted, size: 20),
+                                    ],
                                   ],
                                 ),
                                 onTap: () {
