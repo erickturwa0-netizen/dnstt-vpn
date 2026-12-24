@@ -11,15 +11,13 @@ import '../services/etuza_server_api.dart';
 
 
 /// Converts enabled profiles from the ETUZA website API into app server models.
-/// Slow DNS + VLESS profiles intentionally do not require SSH credentials.
 List<Server> parseRemoteServerProfiles(List<Map<String, dynamic>> serverRows) {
   final parsed = <Server>[];
   for (final item in serverRows) {
     final tunnelType = (item['tunnel_type'] as String? ?? '').toLowerCase();
     final isSlipstream = tunnelType.contains('slipstream');
-    final isSlowDnsVless = tunnelType == 'slowdns_vless' || tunnelType == 'vless';
     final isDnstt = tunnelType == 'dnstt_ssh' || tunnelType.contains('dnstt');
-    if (!isSlipstream && !isDnstt && !isSlowDnsVless) continue;
+    if (!isSlipstream && !isDnstt) continue;
 
     final name = (item['name'] as String? ?? '').trim();
     final domain = (item['domain'] as String? ?? '').trim();
@@ -34,50 +32,28 @@ List<Server> parseRemoteServerProfiles(List<Map<String, dynamic>> serverRows) {
     final socksPass = item['slipstream_socks_password'] as String? ?? '';
     final sshPort = (item['ssh_port'] as num?)?.toInt() ?? 22;
 
-    final vlessUuid = (item['uuid'] as String? ?? '').trim();
-    final vlessAddress = (item['server_address'] as String? ?? '127.0.0.1').trim();
-    final vlessPort = (item['server_port'] as num?)?.toInt() ?? 10086;
-    final vlessNetwork = (item['network'] as String? ?? 'ws').trim().toLowerCase();
-    final vlessWsPath = (item['ws_path'] as String? ?? '/vless').trim();
 
-    var resolver = (item['dns_resolver'] as String? ??
-        (isSlowDnsVless ? 'auto' : '169.255.187.58:53')).trim();
+    var resolver = (item['dns_resolver'] as String? ?? '169.255.187.58:53').trim();
     if (resolver.toLowerCase().startsWith('udp://')) resolver = resolver.substring(6);
-    if (isSlowDnsVless &&
-        (resolver.isEmpty ||
-         resolver == '169.255.187.58' ||
-         resolver == '169.255.187.58:53')) {
-      resolver = 'auto';
-    } else if (resolver.isNotEmpty &&
-        resolver.toLowerCase() != 'auto' &&
-        !resolver.contains(':')) {
-      resolver = '$resolver:53';
-    }
+    if (resolver.isNotEmpty && !resolver.contains(':')) resolver = '$resolver:53';
 
     final dnsTransport = (item['dns_transport'] as String? ?? 'udp').toLowerCase();
-    final enabled = item['enabled'] as bool? ?? true;
+    final enabled = item['enabled'] == true;
     if (!enabled || dnsTransport != 'udp') continue;
 
     final validSocksCredentials = (socksUser.isEmpty && socksPass.isEmpty) ||
         (socksUser.isNotEmpty && socksPass.isNotEmpty &&
          socksUser.length <= 255 && utf8.encode(socksPass).length <= 255 &&
          utf8.encode(socksUser).length <= 255);
-    final invalidTransportCredentials = isSlowDnsVless
-        ? false
-        : isSlipstreamSocks
-            ? !validSocksCredentials
-            : (sshUser.isEmpty || sshPass.isEmpty || sshPort < 1 || sshPort > 65535);
-    final invalidVless = isSlowDnsVless &&
-        (vlessUuid.isEmpty ||
-         vlessAddress != '127.0.0.1' ||
-         vlessPort < 1024 || vlessPort > 65535 ||
-         vlessNetwork != 'ws' || !vlessWsPath.startsWith('/'));
+    final invalidTransportCredentials = isSlipstreamSocks
+        ? !validSocksCredentials
+        : (sshUser.isEmpty || sshPass.isEmpty || sshPort < 1 || sshPort > 65535);
     final invalidResolver = resolver.toLowerCase() != 'auto' && !resolver.endsWith(':53');
 
     if (name.isEmpty || domain.isEmpty ||
-        ((isDnstt || isSlowDnsVless) && pubkey.isEmpty) ||
-        (!isSlowDnsVless && sshHost.isEmpty) ||
-        invalidTransportCredentials || invalidVless || invalidResolver) {
+        (isDnstt && pubkey.isEmpty) ||
+        sshHost.isEmpty ||
+        invalidTransportCredentials || invalidResolver) {
       debugPrint('ETUZA: skipped incomplete or invalid server profile "$name"');
       continue;
     }
@@ -85,17 +61,9 @@ List<Server> parseRemoteServerProfiles(List<Map<String, dynamic>> serverRows) {
     parsed.add(Server.fromJson({
       'id': item['id']?.toString(),
       'name': name,
-      'type': isSlowDnsVless ? 'slowdns_vless' : isSlipstream ? 'slipstream' : 'dnstt',
+      'type': isSlipstream ? 'slipstream' : 'dnstt',
       'domain': domain,
       'pubkey': pubkey,
-      'server_address': vlessAddress,
-      'server_port': vlessPort,
-      'uuid': vlessUuid,
-      'network': vlessNetwork,
-      'ws_path': vlessWsPath,
-      'security': (item['security'] as String? ?? 'none'),
-      'tls': item['tls'] as bool? ?? false,
-      'sni': item['sni'] as String? ?? '',
       'nameserver': resolver,
       'transport': 'udp',
       'dnsQuerySize': 100,
@@ -104,9 +72,9 @@ List<Server> parseRemoteServerProfiles(List<Map<String, dynamic>> serverRows) {
       'isActive': true,
       'access_code_required': item['access_code_required'] as bool? ?? false,
       'logo_url': item['logo_url'] as String?,
-      'ssh_user': isSlowDnsVless ? '' : sshUser,
-      'ssh_pass': isSlowDnsVless ? '' : sshPass,
-      'ssh_host': isSlowDnsVless ? '' : sshHost,
+      'ssh_user': sshUser,
+      'ssh_pass': sshPass,
+      'ssh_host': sshHost,
       'ssh_port': sshPort,
       'slipstream_connection_method': connectionMethod,
       'slipstream_socks_username': socksUser,
@@ -180,7 +148,8 @@ class ServerProvider extends ChangeNotifier {
             json.putIfAbsent('access_code_required', () => true);
             return Server.fromJson(json);
           })
-          .where((server) => !server.isCustom && server.isActive)
+          .where((server) => !server.isCustom && server.isActive &&
+              (server.type == 'dnstt' || server.type == 'slipstream'))
           .toList();
       if (_selected == null && servers.isNotEmpty) {
         _selected = servers.first;
@@ -287,11 +256,7 @@ class ServerProvider extends ChangeNotifier {
       if (parsed.isNotEmpty) {
         _error = null;
       } else if (serverRows.isEmpty) {
-        _error = 'No enabled server profiles were found on the ETUZA website. Enable a DNSTT + SSH, Slipstream + SSH, or Slow DNS + VLESS profile in the admin website, then try again.';
-      } else if (serverRows.any((item) =>
-          (item['tunnel_type'] as String? ?? '').toLowerCase().contains('slowdns') ||
-          (item['tunnel_type'] as String? ?? '').toLowerCase() == 'vless')) {
-        _error = 'Slow DNS + VLESS profile was received but is incomplete. Check the DNSTT domain, public key, VLESS UUID, local port, WebSocket path, and UDP resolver.';
+        _error = 'No enabled DNSTT + SSH or Slipstream + SSH profiles were found on the ETUZA website. Enable a profile in the admin website, then try again.';
       } else if (serverRows.any((item) =>
           (item['tunnel_type'] as String? ?? '').toLowerCase().contains('slipstream'))) {
         _error = 'Slipstream profile was received but is incomplete or disabled. Check the tunnel domain, UDP resolver, and selected SSH or SOCKS5 credentials.';
