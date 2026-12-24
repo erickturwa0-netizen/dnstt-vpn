@@ -94,20 +94,27 @@ class Server {
   }
 
   factory Server.fromJson(Map<String, dynamic> json, {bool custom = false}) {
+    final tunnelType = _normalizeTunnelType(
+      json['tunnel_type'] ?? json['tunnelType'] ?? json['protocol'] ?? json['type'],
+    );
     final resolverList = json['dnsResolvers'];
     final resolverFromList = resolverList is List && resolverList.isNotEmpty
         ? resolverList.first.toString()
         : null;
-    String ns = (json['resolver'] as String? ??
+    final configuredResolver = json['resolver'] as String? ??
         json['dns_resolver'] as String? ??
-        json['nameserver'] as String? ??
-        resolverFromList ??
-        '169.255.187.58').trim();
+        json['nameserver'] as String?;
+    // V2Ray DNS profiles may contain a stale legacy "resolver" value while
+    // dnsResolvers explicitly says "auto". For Slow DNS + VLESS, the profile
+    // resolver list is authoritative; otherwise use AUTO as the safe default.
+    final selectedResolver = tunnelType == 'slowdns_vless' && resolverFromList != null
+        ? resolverFromList
+        : configuredResolver ??
+            resolverFromList ??
+            (tunnelType == 'slowdns_vless' ? 'auto' : '169.255.187.58');
+    String ns = selectedResolver.trim();
     ns = ns.toLowerCase().startsWith('udp://') ? ns.substring(6) : ns;
     if (ns.toLowerCase() != 'auto' && !ns.contains(':')) ns = '$ns:53';
-    final tunnelType = _normalizeTunnelType(
-      json['tunnel_type'] ?? json['tunnelType'] ?? json['protocol'] ?? json['type'],
-    );
     final authoritativeMode = json['authoritativeMode'] as bool? ??
         json['authoritative_mode'] as bool? ??
         (tunnelType == 'slipstream' ? false : true);

@@ -48,6 +48,31 @@ void main() {
       expect(server.isCustom, isTrue);
     });
 
+    test('AUTO in dnsResolvers overrides a stale legacy resolver field', () {
+      final decoded = jsonDecode(profileJson) as List<dynamic>;
+      final profile = Map<String, dynamic>.from(decoded.single as Map)
+        ..['resolver'] = '169.255.187.58:53'
+        ..['nameserver'] = '169.255.187.58:53'
+        ..['dnsResolvers'] = ['auto'];
+
+      final server = Server.fromJson(profile, custom: true);
+
+      expect(server.type, 'slowdns_vless');
+      expect(server.nameserver, 'auto');
+      expect(server.udpTarget, 'auto');
+    });
+
+    test('Slow DNS defaults to AUTO when no resolver is configured', () {
+      final decoded = jsonDecode(profileJson) as List<dynamic>;
+      final profile = Map<String, dynamic>.from(decoded.single as Map)
+        ..remove('dnsResolvers');
+
+      final server = Server.fromJson(profile, custom: true);
+
+      expect(server.nameserver, 'auto');
+      expect(server.udpTarget, 'auto');
+    });
+
     test('serializes and restores the selected VLESS transport', () {
       final decoded = jsonDecode(profileJson) as List<dynamic>;
       final original = Server.fromJson(

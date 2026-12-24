@@ -227,9 +227,19 @@ class DnsttVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                val resolver = (intent.getStringExtra("nameserver") ?: "169.255.187.58:53").trim()
+                tunnelType = (intent.getStringExtra("tunnel_type") ?: "dnstt").trim().lowercase()
+                val useSlowDnsVless = tunnelType.equals("slowdns_vless", ignoreCase = true) ||
+                    tunnelType.equals("vless", ignoreCase = true)
+                val resolverDefault = if (useSlowDnsVless) "auto" else "169.255.187.58:53"
+                val resolver = (intent.getStringExtra("nameserver") ?: resolverDefault).trim()
                 val udpResolver = if (resolver.startsWith("udp://", ignoreCase = true)) resolver.substring(6) else resolver
-                dnsServer = if (udpResolver.equals("auto", ignoreCase = true)) "" else udpResolver.substringBeforeLast(':').ifBlank { "169.255.187.58" }
+                val parsedResolver = udpResolver.substringBeforeLast(':').ifBlank {
+                    if (useSlowDnsVless) "" else "169.255.187.58"
+                }
+                // Older saved VLESS profiles may still carry the previous app default.
+                // Treat that legacy value as AUTO so the active Android network DNS is tried first.
+                dnsServer = if (udpResolver.equals("auto", ignoreCase = true) ||
+                    (useSlowDnsVless && parsedResolver == "169.255.187.58")) "" else parsedResolver
                 tunnelDomain = intent.getStringExtra("domain") ?: ""
                 vlessServerAddress = intent.getStringExtra("vless_server_address") ?: "127.0.0.1"
                 vlessServerPort = intent.getIntExtra("vless_server_port", 10086).coerceIn(1024, 65535)
@@ -256,7 +266,6 @@ class DnsttVpnService : VpnService() {
                 mtu = intent.getIntExtra("mtu", 1280).coerceIn(576, 1500)
                 proxyPort = intent.getIntExtra("socks_listen_port", 10880).coerceIn(1024, 65535)
                 transportType = intent.getStringExtra("transport") ?: "udp"
-                tunnelType = (intent.getStringExtra("tunnel_type") ?: "dnstt").trim().lowercase()
                 slipstreamAuthoritativeMode = intent.getBooleanExtra("authoritative_mode", false)
                 // Slipstream uses a fixed 5000 ms baseline; Android changes it
                 // live to 400 ms while the display is interactive.
@@ -635,9 +644,17 @@ class DnsttVpnService : VpnService() {
             emitLog("WARN", "Could not read Android active-network DNS: ${e.message}")
         }
 
-        // Public and project-configured fallback resolvers; only reached if prior
-        // resolvers fail. The profile's configured resolver remains unchanged.
-        listOf("169.255.187.58", "1.1.1.1").forEach { resolvers.add(it) }
+        // Keep the DNSTT + SSH fallback sequence unchanged. Slow DNS + VLESS
+        // AUTO profiles use public DNS only after trying the active network DNS.
+        val fallbackResolvers = if (
+            tunnelType.equals("slowdns_vless", ignoreCase = true) ||
+            tunnelType.equals("vless", ignoreCase = true)
+        ) {
+            listOf("8.8.8.8", "1.1.1.1")
+        } else {
+            listOf("169.255.187.58", "1.1.1.1")
+        }
+        fallbackResolvers.forEach { resolvers.add(it) }
         return resolvers.toList()
     }
 
@@ -2164,7 +2181,11 @@ class DnsttVpnService : VpnService() {
             if (useSlipstream) dnsServer = "8.8.8.8"
             val protocolLabel = when { useSlipstream -> "Slipstream"; useVless -> "Slow DNS + VLESS"; else -> "DNSTT" }
             emitLog("INFO", "$protocolLabel domain: $tunnelDomain")
-            emitLog("INFO", "DNS resolver: $dnsServer:53")
+            if (useVless && dnsServer.isBlank()) {
+                emitLog("INFO", "Slow DNS + VLESS resolver mode: AUTO (Android active-network DNS first; public fallback after that)")
+            } else {
+                emitLog("INFO", "DNS resolver: $dnsServer:53")
+            }
             emitLog("INFO", "Transport: ${if (useSlipstream) "QUIC over DNS" else "DNSTT over DNS/UDP"}")
             emitLog("INFO", "Local tunnel endpoint: 127.0.0.1:${if (useSlipstream) slipstreamLocalPort else dnsttPort}")
             val slipstreamSocksMode = useSlipstream && slipstreamConnectionMethod == "socks"
