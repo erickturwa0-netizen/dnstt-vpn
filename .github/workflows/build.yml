@@ -1,11 +1,11 @@
-# ETUZA v593: DNS connection-pool Booster + QUIC fallback + usage + SuperDNS + self-update
+# ETUZA TUNNEL PLUS v664: DNSTT + SSH and Slipstream + SSH
 name: Build DNSTT VPN APK
 
 on:
   pull_request:
     branches: [ main, master, tune/dnstt-fallback-and-rust-performance ]
   push:
-    branches: [ main, master, feature/slowdns-vless-xray ]
+    branches: [ main, master ]
     tags: [ 'v*' ]
   workflow_dispatch:
 
@@ -128,11 +128,6 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
 
           cd "$DNSTT_SRC/go_src"
-
-          # Add Xray-core to the same Go Mobile package as DNSTT. A single AAR
-          # avoids packaging two different libgojni.so runtimes into one APK.
-          cp "$GITHUB_WORKSPACE/scripts/xray_mobile_bridge.go" "$DNSTT_SRC/go_src/mobile/xray_mobile_bridge.go"
-          go get github.com/2dust/AndroidLibXrayLite@v0.0.0-20261209014803-2588aa7d8eb8
 
           GO_MOBILE_VERSION="v0.0.0-20261117202452-47699113848a"
           go install "golang.org/x/mobile/cmd/gomobile@$GO_MOBILE_VERSION"
