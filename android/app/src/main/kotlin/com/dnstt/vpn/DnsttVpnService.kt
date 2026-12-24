@@ -644,9 +644,17 @@ class DnsttVpnService : VpnService() {
             emitLog("WARN", "Could not read Android active-network DNS: ${e.message}")
         }
 
-        // Public fallback resolvers are tried only after the active network DNS.
-        // Do not re-add the retired 169.255.187.58 app default for AUTO profiles.
-        listOf("8.8.8.8", "1.1.1.1").forEach { resolvers.add(it) }
+        // Keep the DNSTT + SSH fallback sequence unchanged. Slow DNS + VLESS
+        // AUTO profiles use public DNS only after trying the active network DNS.
+        val fallbackResolvers = if (
+            tunnelType.equals("slowdns_vless", ignoreCase = true) ||
+            tunnelType.equals("vless", ignoreCase = true)
+        ) {
+            listOf("8.8.8.8", "1.1.1.1")
+        } else {
+            listOf("169.255.187.58", "1.1.1.1")
+        }
+        fallbackResolvers.forEach { resolvers.add(it) }
         return resolvers.toList()
     }
 
