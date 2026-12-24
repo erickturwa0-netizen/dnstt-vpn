@@ -290,7 +290,7 @@ class ServerProvider extends ChangeNotifier {
         _error = 'No enabled server profiles were found on the ETUZA website. Enable a DNSTT + SSH, Slipstream + SSH, or Slow DNS + VLESS profile in the admin website, then try again.';
       } else if (serverRows.any((item) =>
           (item['tunnel_type'] as String? ?? '').toLowerCase().contains('slowdns') ||
-          (item['tunnel_type'] as String? ?? '').toLowerCase() == 'vless') {
+          (item['tunnel_type'] as String? ?? '').toLowerCase() == 'vless')) {
         _error = 'Slow DNS + VLESS profile was received but is incomplete. Check the DNSTT domain, public key, VLESS UUID, local port, WebSocket path, and UDP resolver.';
       } else if (serverRows.any((item) =>
           (item['tunnel_type'] as String? ?? '').toLowerCase().contains('slipstream'))) {
