@@ -1,6 +1,5 @@
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -30,30 +29,13 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     text: (widget.edit?.sshPort ?? 22).toString(),
   );
   late final _dns = TextEditingController(
-    text: widget.edit == null
-        ? '169.255.187.58:53'
-        : widget.edit!.type == 'slowdns_vless' &&
-                (widget.edit!.nameserver.trim() == '169.255.187.58' ||
-                 widget.edit!.nameserver.trim() == '169.255.187.58:53')
-            ? 'auto'
-            : widget.edit!.nameserver,
+    text: widget.edit?.nameserver ?? '169.255.187.58:53',
   );
   late final _keepAlive = TextEditingController(
     text: '5000',
   );
   late final _socksUser = TextEditingController(text: widget.edit?.slipstreamSocksUsername ?? '');
   late final _socksPass = TextEditingController(text: widget.edit?.slipstreamSocksPassword ?? '');
-  late final _vlessAddress = TextEditingController(text: widget.edit?.vlessServerAddress ?? '127.0.0.1');
-  late final _vlessPort = TextEditingController(text: (widget.edit?.vlessServerPort ?? 10086).toString());
-  late final _vlessUuid = TextEditingController(text: widget.edit?.vlessUuid ?? '');
-  late final _vlessPath = TextEditingController(text: widget.edit?.vlessWsPath ?? '/vless');
-  late final _vlessSni = TextEditingController(text: widget.edit?.vlessSni ?? '');
-  late final _vlessJson = TextEditingController();
-  bool _vlessTls = false;
-  bool _importedConfigLocked = false;
-  DateTime? _importedExpiresAt;
-  String? _importedConfigNote;
-
   bool _obscure = true;
   bool _slipstreamAuthoritativeMode = false;
   bool _slipstreamGso = false;
@@ -73,12 +55,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   void initState() {
     super.initState();
     _sshAuthMode = widget.edit?.sshAuthMode ?? 'password';
-    _tunnelType = widget.edit?.type == 'slipstream'
-        ? 'slipstream'
-        : widget.edit?.type == 'slowdns_vless'
-            ? 'slowdns_vless'
-            : 'dnstt';
-    _vlessTls = widget.edit?.vlessTls ?? false;
+    _tunnelType = widget.edit?.type == 'slipstream' ? 'slipstream' : 'dnstt';
     _slipstreamAuthoritativeMode = widget.edit?.authoritativeMode ?? false;
     _congestionControl = 'auto';
     _slipstreamGso = widget.edit?.slipstreamGso ?? false;
@@ -98,12 +75,6 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     _keepAlive.dispose();
     _socksUser.dispose();
     _socksPass.dispose();
-    _vlessAddress.dispose();
-    _vlessPort.dispose();
-    _vlessUuid.dispose();
-    _vlessPath.dispose();
-    _vlessSni.dispose();
-    _vlessJson.dispose();
     super.dispose();
   }
 
@@ -114,24 +85,20 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       _name.text.trim().isNotEmpty &&
       _domain.text.trim().isNotEmpty &&
       (_tunnelType == 'slipstream' || _pubkey.text.trim().isNotEmpty) &&
-      (_tunnelType == 'slowdns_vless' ||
-          (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks') ||
+      (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ||
           (_user.text.trim().isNotEmpty && _pass.text.trim().isNotEmpty)) &&
-      (_tunnelType == 'slowdns_vless' ||
-          (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks') ||
-          ((int.tryParse(_sshPort.text) ?? 0) > 0 && (int.tryParse(_sshPort.text) ?? 65536) <= 65535)) &&
+      (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ||
+          ((int.tryParse(_sshPort.text) ?? 0) > 0 &&
+           (int.tryParse(_sshPort.text) ?? 65536) <= 65535)) &&
       (_tunnelType != 'dnstt' || _pubkey.text.trim().isNotEmpty) &&
-      (_tunnelType != 'slowdns_vless' ||
-          ((_vlessAddress.text.trim() == '127.0.0.1' || _vlessAddress.text.trim() == 'localhost') &&
-           (int.tryParse(_vlessPort.text) ?? 0) >= 1024 &&
-           (int.tryParse(_vlessPort.text) ?? 65536) <= 65535 &&
-           _vlessUuid.text.trim().isNotEmpty &&
-           _vlessPath.text.trim().startsWith('/'))) &&
       (_tunnelType != 'slipstream' || _slipstreamConnectionMethod != 'socks' ||
           ((_socksUser.text.trim().isEmpty && _socksPass.text.isEmpty) ||
-           (_socksUser.text.trim().isNotEmpty && _socksPass.text.isNotEmpty && _socksUser.text.length <= 255 && _socksPass.text.length <= 255))) &&
+           (_socksUser.text.trim().isNotEmpty && _socksPass.text.trim().isNotEmpty &&
+            _socksUser.text.length <= 255 && _socksPass.text.length <= 255))) &&
       DnsValidator.isValid(_dns.text) &&
-      (_tunnelType != 'slipstream' || ((int.tryParse(_keepAlive.text) ?? 0) >= 1 && (int.tryParse(_keepAlive.text) ?? 65536) <= 65535));
+      (_tunnelType != 'slipstream' ||
+          ((int.tryParse(_keepAlive.text) ?? 0) >= 1 &&
+           (int.tryParse(_keepAlive.text) ?? 65536) <= 65535));
 
   InputDecoration _decoration(
     String label, {
@@ -289,77 +256,26 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     }
   }
 
-  void _importVlessJson() {
-    try {
-      final decoded = jsonDecode(_vlessJson.text.trim());
-      final dynamic source = decoded is List
-          ? decoded.firstWhere((item) => item is Map, orElse: () => null)
-          : decoded;
-      if (source is! Map) {
-        throw const FormatException('JSON must contain one V2Ray DNS profile object or an array of profiles.');
-      }
-      final profile = Map<String, dynamic>.from(source);
-      final resolvers = profile['dnsResolvers'];
-      setState(() {
-        _tunnelType = 'slowdns_vless';
-        _name.text = (profile['name'] as String? ?? 'Slow DNS - VLESS').trim();
-        _domain.text = (profile['nsDomain'] as String? ?? profile['domain'] as String? ?? '').trim();
-        _pubkey.text = (profile['publicKey'] as String? ?? profile['pubkey'] as String? ?? '').trim();
-        _dns.text = resolvers is List && resolvers.isNotEmpty ? resolvers.first.toString() : 'auto';
-        _vlessAddress.text = (profile['serverAddress'] as String? ?? '127.0.0.1').trim();
-        _vlessPort.text = ((profile['serverPort'] as num?)?.toInt() ?? 10086).toString();
-        _vlessUuid.text = (profile['uuid'] as String? ?? '').trim();
-        _vlessPath.text = (profile['wsPath'] as String? ?? '/vless').trim();
-        _vlessTls = profile['tls'] == true;
-        _vlessSni.text = (profile['sni'] as String? ?? '').trim();
-        _importedConfigLocked = profile['locked'] == true;
-        final expiry = profile['expiresAtMillis'];
-        final expiryMillis = expiry is num ? expiry.toInt() : int.tryParse(expiry?.toString() ?? '');
-        _importedExpiresAt = expiryMillis == null || expiryMillis <= 0
-            ? null
-            : DateTime.fromMillisecondsSinceEpoch(expiryMillis);
-        _importedConfigNote = profile['_notice'] as String?;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('V2Ray DNS profile imported. Check the DNS domain, resolver and VLESS endpoint before saving.')),
-      );
-    } catch (error) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not import V2Ray DNS JSON: $error')),
-      );
-    }
-  }
-
   Future<void> _save() async {
     if (!_canSave) return;
     final normalizedDns = DnsValidator.normalize(_dns.text);
-    final sshHost = _tunnelType == 'slowdns_vless'
-        ? ''
-        : _sshHost.text.trim().isEmpty
-            ? _domain.text.trim()
-            : _sshHost.text.trim();
+    final sshHost = _sshHost.text.trim().isEmpty
+        ? _domain.text.trim()
+        : _sshHost.text.trim();
 
     final server = Server(
       name: _name.text.trim(),
       domain: _domain.text.trim(),
       pubkey: _tunnelType == 'slipstream' ? '' : _pubkey.text.trim(),
       type: _tunnelType,
-      vlessServerAddress: _vlessAddress.text.trim(),
-      vlessServerPort: int.tryParse(_vlessPort.text) ?? 10086,
-      vlessUuid: _vlessUuid.text.trim(),
-      vlessNetwork: 'ws',
-      vlessWsPath: _vlessPath.text.trim(),
-      vlessSecurity: _vlessTls ? 'tls' : 'none',
-      vlessTls: _vlessTls,
-      vlessSni: _vlessSni.text.trim(),
       nameserver: normalizedDns,
       transport: 'udp',
       authoritativeMode: _tunnelType == 'slipstream' ? _slipstreamAuthoritativeMode : true,
       slipstreamKeepAliveInterval: 5000,
       slipstreamCongestionControl: 'auto',
       slipstreamGso: _tunnelType == 'slipstream' && _slipstreamGso,
-      sshUser: _tunnelType == 'slowdns_vless' || (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks') ? '' : _user.text.trim(),
-      sshPass: _tunnelType == 'slowdns_vless' || (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks') ? '' : _pass.text,
+      sshUser: _tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ? '' : _user.text.trim(),
+      sshPass: _tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ? '' : _pass.text,
       sshAuthMode: _sshAuthMode,
       sshHost: sshHost,
       sshPort: int.tryParse(_sshPort.text) ?? 22,
@@ -368,10 +284,10 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       slipstreamSocksPassword: _tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' && _socksPass.text.isNotEmpty ? _socksPass.text : null,
       isCustom: true,
       id: widget.edit?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
-      configLocked: widget.edit?.configLocked ?? _importedConfigLocked,
+      configLocked: widget.edit?.configLocked ?? false,
       configHwid: widget.edit?.configHwid,
-      configExpiresAt: widget.edit?.configExpiresAt ?? _importedExpiresAt,
-      configNote: widget.edit?.configNote ?? _importedConfigNote,
+      configExpiresAt: widget.edit?.configExpiresAt,
+      configNote: widget.edit?.configNote,
     );
 
     final provider = context.read<ServerProvider>();
@@ -431,34 +347,6 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             ),
           _field(_name, 'Profile Name'),
           const SizedBox(height: 10),
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            collapsedIconColor: _accent,
-            iconColor: _accent,
-            title: const Text('Import V2Ray DNS profile JSON', style: TextStyle(color: Colors.white)),
-            subtitle: const Text('Paste the profile JSON exported by V2Ray DNS.', style: TextStyle(color: _muted, fontSize: 12)),
-            children: [
-              TextField(
-                enabled: !_readOnly,
-                controller: _vlessJson,
-                minLines: 3,
-                maxLines: 7,
-                autocorrect: false,
-                enableSuggestions: false,
-                style: const TextStyle(color: Colors.white, fontSize: 13),
-                decoration: _decoration('V2Ray DNS JSON'),
-              ),
-              const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: _readOnly ? null : _importVlessJson,
-                  icon: const Icon(Icons.file_download_outlined),
-                  label: const Text('Import profile fields'),
-                ),
-              ),
-            ],
-          ),
           const SizedBox(height: 18),
           DropdownButtonFormField<String>(
             value: _tunnelType,
@@ -468,21 +356,9 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             items: const [
               DropdownMenuItem(value: 'dnstt', child: Text('DNSTT + SSH')),
               DropdownMenuItem(value: 'slipstream', child: Text('Slipstream + SSH')),
-              DropdownMenuItem(value: 'slowdns_vless', child: Text('Slow DNS + VLESS')),
             ],
             onChanged: _readOnly ? null : (value) => setState(() {
-              final previousType = _tunnelType;
               _tunnelType = value ?? 'dnstt';
-              if (_tunnelType == 'slowdns_vless' &&
-                  (_dns.text.trim().isEmpty ||
-                   _dns.text.trim() == '169.255.187.58' ||
-                   _dns.text.trim() == '169.255.187.58:53')) {
-                _dns.text = 'auto';
-              } else if (previousType == 'slowdns_vless' &&
-                  _tunnelType != 'slowdns_vless' &&
-                  _dns.text.trim().toLowerCase() == 'auto') {
-                _dns.text = '169.255.187.58:53';
-              }
               if (_tunnelType == 'slipstream') _slipstreamAuthoritativeMode = false;
             }),
           ),
@@ -492,9 +368,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
             'Tunnel Domain',
             helper: _tunnelType == 'slipstream'
                 ? 'Slipstream server domain'
-                : _tunnelType == 'slowdns_vless'
-                    ? 'Slow DNS domain (nsDomain from the imported profile)'
-                    : 'DNSTT tunnel domain',
+                : 'DNSTT tunnel domain',
             suggestions: false,
           ),
           if (_tunnelType != 'slipstream') ...[
@@ -534,9 +408,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
                   child: Text(
                     _tunnelType == 'slipstream'
                         ? 'Slipstream uses QUIC over DNS/UDP. SSH connects through the local Slipstream endpoint.'
-                        : _tunnelType == 'slowdns_vless'
-                            ? 'Slow DNS carries the TCP stream over DNS/UDP. Xray then runs VLESS over WebSocket and exposes a local SOCKS5 proxy.'
-                            : 'DNSTT uses DNS over UDP. SuperDNS settings are managed from the Home screen.',
+                        : 'DNSTT uses DNS over UDP. SuperDNS settings are managed from the Home screen.',
                     style: TextStyle(color: Colors.white),
                   ),
                 ),
@@ -548,53 +420,19 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           _field(
             _dns,
             'DNS Resolver',
-            helper: _tunnelType == 'slowdns_vless'
-                ? 'Use auto to select the active mobile-network DNS, or enter a resolver IPv4 address.'
-                : 'IPv4/hostname, host:53 or udp://IP (UDP port 53)',
+            helper: 'IPv4/hostname, host:53 or udp://IP (UDP port 53)',
             keyboardType: TextInputType.url,
             suggestions: false,
             errorText: _dnsError,
             suffixIcon: TextButton(
               onPressed: _readOnly ? null : () {
-                _dns.text = _tunnelType == 'slowdns_vless' ? 'auto' : '169.255.187.58:53';
+                _dns.text = '169.255.187.58:53';
                 setState(() => _dnsError = null);
               },
               child: const Text('Default', style: TextStyle(color: _accent)),
             ),
           ),
-          if (_tunnelType == 'slowdns_vless') ...[
-            _sectionTitle('VLESS + WebSocket'),
-            _field(
-              _vlessAddress,
-              'VLESS Local Server Address',
-              helper: 'Must remain 127.0.0.1 because DNSTT forwards the remote service here.',
-              suggestions: false,
-            ),
-            const SizedBox(height: 18),
-            _field(
-              _vlessPort,
-              'VLESS Local Server Port',
-              keyboardType: TextInputType.number,
-              suggestions: false,
-              formatters: [FilteringTextInputFormatter.digitsOnly],
-            ),
-            const SizedBox(height: 18),
-            _field(_vlessUuid, 'VLESS UUID', suggestions: false),
-            const SizedBox(height: 18),
-            _field(_vlessPath, 'WebSocket Path', suggestions: false),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              activeColor: _accent,
-              title: const Text('TLS', style: TextStyle(color: Colors.white)),
-              subtitle: const Text('Off for the supplied Slow DNS profile (security: none).', style: TextStyle(color: _muted, fontSize: 12)),
-              value: _vlessTls,
-              onChanged: _readOnly ? null : (value) => setState(() => _vlessTls = value),
-            ),
-            if (_vlessTls) ...[
-              const SizedBox(height: 8),
-              _field(_vlessSni, 'TLS SNI (optional)', suggestions: false),
-            ],
-          ] else if (_tunnelType == 'slipstream') ...[
+          if (_tunnelType == 'slipstream') ...[
             const SizedBox(height: 18),
             SizedBox(
               width: double.infinity,
