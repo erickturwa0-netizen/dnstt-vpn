@@ -30,6 +30,7 @@ From this directory:
 
 ```powershell
 npm install
+npm run tauri -- icon app-icon.svg --output src-tauri/icons
 rustup target add i686-pc-windows-msvc x86_64-pc-windows-msvc aarch64-pc-windows-msvc
 npm run tauri -- build --target x86_64-pc-windows-msvc
 ```
@@ -42,6 +43,7 @@ Choose the other target triple to build x86 or ARM64.
 - [x] Shared platform-neutral tunnel configuration types and validation
 - [x] Shared IPv4/IPv6 UDP destination-port parser with fragment and extension-header checks
 - [x] Shared asynchronous SOCKS5 CONNECT transport for IPv4/IPv6 targets
+- [x] ETUZA SVG source icon and CI generation of Windows icon assets
 - [x] Android TCP relay and DNS-over-TCP paths now use the shared SOCKS5 transport
 - [x] Android Slipstream QUIC fallback classification now uses the shared packet parser
 - [x] Android JNI adapter uses the shared configuration validator
