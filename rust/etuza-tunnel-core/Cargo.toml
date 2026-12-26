@@ -7,3 +7,6 @@ description = "Platform-neutral configuration and validation shared by ETUZA Tun
 [lib]
 name = "etuza_tunnel_core"
 path = "src/lib.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["net", "io-util"] }
