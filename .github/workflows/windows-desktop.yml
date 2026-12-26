@@ -50,6 +50,10 @@ jobs:
         working-directory: desktop/windows
         run: npm install
 
+      - name: Generate ETUZA application icons
+        working-directory: desktop/windows
+        run: npm run tauri -- icon app-icon.svg --output src-tauri/icons
+
       - name: Build Windows installer
         working-directory: desktop/windows
         run: npm run tauri -- build --target ${{ matrix.target }}
