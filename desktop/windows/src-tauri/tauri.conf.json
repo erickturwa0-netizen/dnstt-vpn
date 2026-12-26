@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ETUZA TUNNEL PLUS",
+  "version": "0.1.0",
+  "identifier": "com.etuza.tunnelplus.windows",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "ETUZA TUNNEL PLUS",
+        "width": 1000,
+        "height": 720,
+        "minWidth": 360,
+        "minHeight": 560,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "shortDescription": "ETUZA Tunnel Plus Windows client",
+    "category": "Network"
+  }
+}
