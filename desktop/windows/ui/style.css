@@ -1,0 +1,23 @@
+* { box-sizing: border-box; }
+:root { color-scheme: dark; font-family: Inter, "Segoe UI", sans-serif; background: #0b1220; color: #edf3ff; }
+body { margin: 0; min-width: 320px; min-height: 100vh; background: radial-gradient(circle at 50% 35%, #1a3151 0, #0b1220 55%); }
+.shell { width: min(920px, 100%); margin: 0 auto; padding: 34px 26px; }
+.topbar { display: flex; align-items: center; gap: 14px; }
+.brand-mark { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 14px; background: #1d78d5; font-size: 25px; font-weight: 800; }
+.eyebrow, .label { margin: 0 0 4px; color: #77b8f4; font-size: 10px; letter-spacing: .16em; }
+h1 { margin: 0; font-size: 18px; letter-spacing: .04em; }
+.platform { margin-left: auto; color: #9fb0c8; font-size: 10px; letter-spacing: .12em; }
+.connection-card { margin: 58px auto 28px; max-width: 590px; padding: 34px; text-align: center; border: 1px solid #29415e; border-radius: 24px; background: #101d30dd; box-shadow: 0 24px 80px #0005; }
+.status-line { display: flex; justify-content: center; align-items: center; gap: 9px; color: #a9bad0; font-size: 12px; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: #e5b34f; }
+.connection-orb { display: flex; flex-direction: column; justify-content: center; align-items: center; width: 166px; height: 166px; margin: 34px auto 25px; border: 1px solid #327fc0; border-radius: 50%; background: radial-gradient(circle, #1d4c79, #10243c 70%); box-shadow: 0 0 45px #1677c544, inset 0 0 25px #58b5ff22; font-weight: 800; letter-spacing: .1em; }
+.connection-orb small { margin-top: 5px; color: #8ebbe3; font-size: 8px; letter-spacing: .18em; }
+h2 { margin: 0 0 8px; font-size: 22px; }
+.muted { max-width: 410px; margin: 0 auto 22px; color: #94a8c2; font-size: 13px; line-height: 1.6; }
+button { width: 100%; max-width: 340px; padding: 15px; border: 0; border-radius: 12px; background: #245b8c; color: #c7d7e9; font-weight: 800; letter-spacing: .08em; }
+button:disabled { opacity: .65; cursor: not-allowed; }
+.details { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.details article { padding: 17px; border: 1px solid #233750; border-radius: 14px; background: #101d30bb; }
+.details strong { display: block; margin-top: 7px; font-size: 14px; }
+footer { margin-top: 30px; color: #6f849e; text-align: center; font-size: 11px; }
+@media (max-width: 560px) { .shell { padding: 24px 15px; } .platform { display: none; } .connection-card { margin-top: 35px; padding: 25px 18px; } }
