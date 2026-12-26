@@ -5,6 +5,7 @@
 //! acquiring and owning their native packet interfaces.
 
 pub mod packet;
+pub mod socks5;
 
 use std::fmt;
 
