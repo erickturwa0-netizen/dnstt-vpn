@@ -41,12 +41,14 @@ Choose the other target triple to build x86 or ARM64.
 - [x] Tauri 2 Windows desktop shell
 - [x] Shared platform-neutral tunnel configuration types and validation
 - [x] Shared IPv4/IPv6 UDP destination-port parser with fragment and extension-header checks
+- [x] Shared asynchronous SOCKS5 CONNECT transport for IPv4/IPv6 targets
+- [x] Android TCP relay and DNS-over-TCP paths now use the shared SOCKS5 transport
 - [x] Android Slipstream QUIC fallback classification now uses the shared packet parser
 - [x] Android JNI adapter uses the shared configuration validator
 - [x] Windows backend exposes the shared configuration validator
 - [x] CI matrix configured for x86, x64 and ARM64
 - [x] CI triggers when the shared core or Android Rust adapter changes
-- [ ] Shared core transport relay and complete packet-processing engine (only packet classification is shared so far)
+- [ ] Shared core TCP relay/copy engine and complete packet-processing pipeline (SOCKS5 handshake and UDP classification are shared so far)
 - [ ] CI artifact builds verified on GitHub Actions
 - [ ] Shared website profile client
 - [ ] Secure Windows credential storage
