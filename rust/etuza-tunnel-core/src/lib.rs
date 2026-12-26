@@ -4,6 +4,8 @@
 //! Android JNI and future Windows/Linux/iOS adapters remain responsible for
 //! acquiring and owning their native packet interfaces.
 
+pub mod packet;
+
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
