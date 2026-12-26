@@ -35,8 +35,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: desktop/windows/package.json
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
