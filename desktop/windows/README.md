@@ -1,6 +1,12 @@
 # ETUZA Tunnel Plus — Windows
 
-This is the first Windows desktop shell in the existing `dnstt-vpn` repository. It uses Tauri 2 + Rust and does not replace or modify the Android client.
+This is the first Windows desktop client in the existing `dnstt-vpn` repository. It uses Tauri 2 + Rust and does not replace the Android client.
+
+## Shared Rust foundation
+
+The platform-neutral crate is `rust/etuza-tunnel-core`. It defines the supported tunnel modes (`dnstt_ssh` and `slipstream_ssh`) and validates the local SOCKS5 endpoint, port and MTU. The Android JNI adapter now validates its settings through this crate, and the Windows Tauri backend exposes the same validation contract.
+
+This is the first extraction step, not yet the shared packet/tunnel engine. Android continues to own its JNI boundary and TUN file descriptor. Windows still needs a native TUN adapter and integration with the actual DNSTT/Slipstream transports.
 
 ## Build targets
 
@@ -8,7 +14,7 @@ This is the first Windows desktop shell in the existing `dnstt-vpn` repository. 
 - `x86_64-pc-windows-msvc` — Windows 64-bit (x64)
 - `aarch64-pc-windows-msvc` — Windows ARM64
 
-The official Tauri Windows installer documentation describes these targets. ARM64 builds require the Visual Studio C++ ARM64 build tools on the runner.
+These are configured CI targets; do not treat an architecture as released until its GitHub Actions build and runtime tests pass. ARM64 builds require the Visual Studio C++ ARM64 build tools on the runner.
 
 ## Local prerequisites
 
@@ -33,16 +39,20 @@ Choose the other target triple to build x86 or ARM64.
 ## Current implementation status
 
 - [x] Tauri 2 Windows desktop shell
-- [x] Separate target triples for x86, x64 and ARM64
+- [x] Shared platform-neutral tunnel configuration types and validation
+- [x] Android JNI adapter uses the shared configuration validator
+- [x] Windows backend exposes the shared configuration validator
+- [x] CI matrix configured for x86, x64 and ARM64
+- [x] CI triggers when the shared core or Android Rust adapter changes
+- [ ] Shared core transport and packet-processing engine
 - [ ] CI artifact builds verified on GitHub Actions
 - [ ] Shared website profile client
 - [ ] Secure Windows credential storage
 - [ ] Windows TUN adapter lifecycle and privilege handling
-- [ ] Shared Rust tunnel engine integration
-- [ ] DNSTT + SSH connection tests
-- [ ] Slipstream + SSH connection tests
+- [ ] DNSTT + SSH Windows connection tests
+- [ ] Slipstream + SSH Windows connection tests
 - [ ] Traffic counters and reconnect handling
 
-**Important:** the current screen is a UI scaffold only. It deliberately does not claim to establish a VPN connection. The Android Rust crate currently exposes an Android JNI entry point and uses an Android-owned TUN file descriptor; Windows needs a platform-neutral core API and a Windows TUN adapter before the tunnel can be marked functional. Preserve the existing Android JNI boundary while extracting shared transport and packet-processing logic.
+**Important:** the current screen is still a shell, not a working VPN. The shared crate currently validates configuration only; it does not create a tunnel. The Android Rust crate uses an Android-owned TUN file descriptor, so Windows needs its own adapter before the packet engine can run there.
 
 The current TCP/SOCKS5 Slipstream path is TCP-only; do not advertise general UDP forwarding until implemented and tested.
