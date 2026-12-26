@@ -933,7 +933,7 @@ async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Resul
     for attempt in 0..2 {
         let mut slot = pool.connections[slot_index].lock().await;
         if slot.is_none() {
-            match socks5_connect(proxy, target).await {
+            match etuza_tunnel_core::socks5_connect(&proxy.host, proxy.port, target, proxy.persistent_dns_pool).await {
                 Ok(stream) => {
                     info!("DNS worker connected to {target} (slot {})", slot_index + 1);
                     *slot = Some(stream);
