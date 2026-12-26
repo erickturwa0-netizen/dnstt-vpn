@@ -471,7 +471,9 @@ async fn run_tun2socks(
                 // QUIC/HTTP3 uses UDP/443. This TCP-only tunnel cannot relay it,
                 // so return an explicit ICMP Port Unreachable instead of silently
                 // black-holing the packet. Compatible clients can then retry HTTPS/TCP.
-                if quic_fallback_enabled {
+                if quic_fallback_enabled
+                    && etuza_tunnel_core::packet::udp_destination_port(packet) == Some(443)
+                {
                     if let Some(rejection) = build_quic_udp_rejection(packet) {
                         let count = QUIC_UDP_REJECTIONS.fetch_add(1, Ordering::Relaxed) + 1;
                         if count == 1 || count % 256 == 0 {
