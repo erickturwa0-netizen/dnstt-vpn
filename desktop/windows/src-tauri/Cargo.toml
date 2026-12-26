@@ -9,6 +9,7 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+etuza-tunnel-core = { path = "../../../rust/etuza-tunnel-core" }
 tauri = { version = "2", features = [] }
 
 [profile.release]
