@@ -564,7 +564,7 @@ async fn relay_tcp_stream(
     proxy: ProxyConfig,
     copy_buffer_size: usize,
 ) {
-    match socks5_connect(&proxy, remote_addr).await {
+    match etuza_tunnel_core::socks5_connect(&proxy.host, proxy.port, remote_addr, proxy.persistent_dns_pool).await {
         Ok(mut upstream) => {
             info!("SOCKS5 CONNECT {local_addr} -> {remote_addr}");
             // Count each direction while bytes are actually flowing. The
@@ -893,7 +893,7 @@ async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Resul
         // Preserve the original one-shot DNS TCP connection for DNSTT and every
         // non-Slipstream mode. Persistent workers are Slipstream+SSH-only.
         let target = SocketAddr::new(IpAddr::V4(dns.destination_ip), 53);
-        let mut stream = socks5_connect(proxy, target).await?;
+        let mut stream = etuza_tunnel_core::socks5_connect(&proxy.host, proxy.port, target, proxy.persistent_dns_pool).await?;
         let length = u16::try_from(dns.payload.len())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "DNS packet too large"))?;
         stream.write_all(&length.to_be_bytes()).await?;
@@ -984,70 +984,6 @@ async fn forward_dns_over_tcp(proxy: &ProxyConfig, dns: &DnsPacket) -> io::Resul
         "No persistent DNS worker connection became available",
     )))
 }
-
-async fn socks5_connect(proxy: &ProxyConfig, target: SocketAddr) -> io::Result<TcpStream> {
-    let mut stream = TcpStream::connect((proxy.host.as_str(), proxy.port)).await?;
-    // Avoid Nagle delays only on Slipstream+SSH's local loopback relay.
-    // DNSTT retains the original Tokio TCP socket defaults.
-    if proxy.persistent_dns_pool {
-        stream.set_nodelay(true)?;
-    }
-    stream.write_all(&[0x05, 0x01, 0x00]).await?;
-    let mut greeting = [0u8; 2];
-    stream.read_exact(&mut greeting).await?;
-    if greeting != [0x05, 0x00] {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "SOCKS5 no-auth rejected"));
-    }
-
-    let mut request = Vec::with_capacity(22);
-    request.extend_from_slice(&[0x05, 0x01, 0x00]);
-    match target.ip() {
-        IpAddr::V4(address) => {
-            request.push(0x01);
-            request.extend_from_slice(&address.octets());
-        }
-        IpAddr::V6(address) => {
-            request.push(0x04);
-            request.extend_from_slice(&address.octets());
-        }
-    }
-    request.extend_from_slice(&target.port().to_be_bytes());
-    stream.write_all(&request).await?;
-
-    let mut response = [0u8; 4];
-    stream.read_exact(&mut response).await?;
-    if response[0] != 0x05 || response[1] != 0x00 {
-        return Err(io::Error::new(
-            io::ErrorKind::ConnectionRefused,
-            format!("SOCKS5 CONNECT rejected with status {}", response[1]),
-        ));
-    }
-
-    match response[3] {
-        0x01 => {
-            let mut rest = [0u8; 6];
-            stream.read_exact(&mut rest).await?;
-        }
-        0x03 => {
-            let mut length = [0u8; 1];
-            stream.read_exact(&mut length).await?;
-            let mut rest = vec![0u8; length[0] as usize + 2];
-            stream.read_exact(&mut rest).await?;
-        }
-        0x04 => {
-            let mut rest = [0u8; 18];
-            stream.read_exact(&mut rest).await?;
-        }
-        value => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("SOCKS5 returned unknown address type {value}"),
-            ));
-        }
-    }
-    Ok(stream)
-}
-
 
 fn build_quic_udp_rejection(packet: &[u8]) -> Option<Vec<u8>> {
     match packet.first().copied()? >> 4 {
