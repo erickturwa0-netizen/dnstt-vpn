@@ -1,0 +1,9 @@
+[package]
+name = "etuza-tunnel-core"
+version = "0.1.0"
+edition = "2021"
+description = "Platform-neutral configuration and validation shared by ETUZA Tunnel Plus clients"
+
+[lib]
+name = "etuza_tunnel_core"
+path = "src/lib.rs"
