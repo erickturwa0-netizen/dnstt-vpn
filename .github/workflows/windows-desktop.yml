@@ -7,6 +7,8 @@ on:
       - feature/windows-desktop-tauri
     paths:
       - "desktop/windows/**"
+      - "rust/etuza-tunnel-core/**"
+      - "android/app/src/main/rust/etuza-tun2socks/**"
       - ".github/workflows/windows-desktop.yml"
 
 permissions:
@@ -40,6 +42,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+
+      - name: Test shared Rust core
+        run: cargo test --manifest-path rust/etuza-tunnel-core/Cargo.toml
 
       - name: Install frontend dependencies
         working-directory: desktop/windows
