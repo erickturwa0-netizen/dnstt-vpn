@@ -5,6 +5,8 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::panic::AssertUnwindSafe;
 use std::sync::OnceLock;
 
+use etuza_tunnel_core::{TunnelConfig, TunnelProtocol};
+
 mod tun2socks;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -50,11 +52,8 @@ pub extern "system" fn Java_com_dnstt_vpn_RustTunEngine_nativeStart(
         // Take ownership immediately so every later early-return closes the duplicated fd.
         let owned_fd = unsafe { OwnedFd::from_raw_fd(tun_fd) };
         let host = read_jstring(&mut env, proxy_host)?;
-        if host.is_empty() || proxy_port <= 0 || proxy_port > 65535 {
+        if proxy_port <= 0 || proxy_port > 65535 {
             return Err("Invalid local SOCKS5 endpoint".to_string());
-        }
-        if !(576..=1500).contains(&mtu) {
-            return Err("Invalid TUN MTU".to_string());
         }
         if dns_over_https != 0 && dns_over_https != 1 {
             return Err("Invalid DNS forwarding mode".to_string());
@@ -62,8 +61,30 @@ pub extern "system" fn Java_com_dnstt_vpn_RustTunEngine_nativeStart(
         if slipstream_ssh != 0 && slipstream_ssh != 1 {
             return Err("Invalid Slipstream SSH mode".to_string());
         }
+
+        let config = TunnelConfig {
+            protocol: if slipstream_ssh == 1 {
+                TunnelProtocol::SlipstreamSsh
+            } else {
+                TunnelProtocol::DnsttSsh
+            },
+            local_socks5_host: host.clone(),
+            local_socks5_port: proxy_port as u16,
+            mtu: u16::try_from(mtu).map_err(|_| "Invalid TUN MTU".to_string())?,
+            dns_over_https: dns_over_https == 1,
+        };
+        config.validate().map_err(|error| error.to_string())?;
+
         let rt = runtime()?;
-        tun2socks::start(rt, owned_fd, mtu as usize, host, proxy_port as u16, dns_over_https == 1, slipstream_ssh == 1)
+        tun2socks::start(
+            rt,
+            owned_fd,
+            usize::from(config.mtu),
+            config.local_socks5_host,
+            config.local_socks5_port,
+            config.dns_over_https,
+            config.protocol == TunnelProtocol::SlipstreamSsh,
+        )
     }));
 
     match result {
