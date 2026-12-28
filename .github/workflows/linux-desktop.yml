@@ -1,0 +1,77 @@
+name: ETUZA Tunnel Plus — Linux Desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/windows-desktop-tauri
+      - feature/linux-desktop-validation
+    paths:
+      - "desktop/linux/**"
+      - "rust/etuza-tunnel-core/**"
+      - ".github/workflows/linux-desktop.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: etuza-linux-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Linux x64 Desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Tauri Linux prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y             build-essential curl wget file             libssl-dev libxdo-dev libayatana-appindicator3-dev             librsvg2-dev patchelf libwebkit2gtk-4.1-dev
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/linux/package.json
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Test shared Rust core
+        run: cargo test --manifest-path rust/etuza-tunnel-core/Cargo.toml
+
+      - name: Install frontend dependencies
+        working-directory: desktop/linux
+        run: npm install
+
+      - name: Generate ETUZA Linux application icons
+        working-directory: desktop/linux
+        run: npm run tauri -- icon app-icon.svg --output src-tauri/icons
+
+      - name: Build Linux packages
+        working-directory: desktop/linux
+        run: npm run tauri -- build
+
+      - name: Upload Debian package
+        uses: actions/upload-artifact@v4
+        with:
+          name: etuza-tunnel-plus-linux-x64-deb
+          path: desktop/linux/src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: etuza-tunnel-plus-linux-x64-appimage
+          path: desktop/linux/src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+          retention-days: 14
