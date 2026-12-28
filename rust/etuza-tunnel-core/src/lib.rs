@@ -5,13 +5,17 @@
 //! acquiring and owning their native packet interfaces.
 
 pub mod packet;
+pub mod profile;
 pub mod socks5;
 
 use std::fmt;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TunnelProtocol {
+    #[serde(rename = "dnstt_ssh")]
     DnsttSsh,
+    #[serde(rename = "slipstream_ssh")]
     SlipstreamSsh,
 }
 

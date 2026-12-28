@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use etuza_tunnel_core::{TunnelConfig, TunnelProtocol};
+use std::fs;
+use tauri::Manager;
+use etuza_tunnel_core::{profile::EtuzaProfileFile, TunnelConfig, TunnelProtocol};
 
 #[tauri::command]
 fn validate_tunnel_config(
@@ -21,9 +23,41 @@ fn validate_tunnel_config(
     Ok(format!("{} configuration is valid", config.protocol.as_str()))
 }
 
+/// Import and store a clean .etuza profile. The shared codec removes secrets
+/// before the file is written into this user's application data directory.
+#[tauri::command]
+fn import_etuza_profile(app: tauri::AppHandle, json: String) -> Result<String, String> {
+    let profile = EtuzaProfileFile::parse_json(&json)?;
+    let clean_json = profile.to_json()?;
+    let mut safe_name: String = profile
+        .profile
+        .name
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || *character == '-' || *character == '_')
+        .collect();
+    if safe_name.is_empty() {
+        safe_name = "etuza-profile".to_owned();
+    }
+
+    let profile_directory = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Could not resolve ETUZA app data folder: {error}"))?
+        .join("profiles");
+    fs::create_dir_all(&profile_directory)
+        .map_err(|error| format!("Could not create profile folder: {error}"))?;
+    fs::write(profile_directory.join(format!("{safe_name}.etuza")), &clean_json)
+        .map_err(|error| format!("Could not save ETUZA profile: {error}"))?;
+
+    Ok(clean_json)
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![validate_tunnel_config])
+        .invoke_handler(tauri::generate_handler![
+            validate_tunnel_config,
+            import_etuza_profile
+        ])
         .run(tauri::generate_context!())
         .expect("error while running ETUZA Tunnel Plus");
 }

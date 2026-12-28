@@ -21,3 +21,23 @@ button:disabled { opacity: .65; cursor: not-allowed; }
 .details strong { display: block; margin-top: 7px; font-size: 14px; }
 footer { margin-top: 30px; color: #6f849e; text-align: center; font-size: 11px; }
 @media (max-width: 560px) { .shell { padding: 24px 15px; } .platform { display: none; } .connection-card { margin-top: 35px; padding: 25px 18px; } }
+
+.profile-card {
+  display: grid;
+  gap: 12px;
+  max-width: 590px;
+  margin: 0 auto 26px;
+  padding: 22px;
+  border: 1px solid #29415e;
+  border-radius: 18px;
+  background: #101d30dd;
+}
+.profile-card h2 { margin: 0 0 6px; font-size: 18px; }
+.profile-card .muted { margin: 0; max-width: none; }
+.profile-card button {
+  max-width: none;
+  background: #1769aa;
+  color: #f0f7ff;
+}
+.profile-card button:disabled { opacity: .45; }
+.profile-status { margin: 0; color: #a9bad0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }

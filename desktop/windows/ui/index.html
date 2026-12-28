@@ -26,6 +26,18 @@
         <button id="connect" type="button" disabled>CONNECT · COMING SOON</button>
       </section>
 
+      <section class="profile-card">
+        <div>
+          <p class="eyebrow">PORTABLE CONFIGURATION</p>
+          <h2>ETUZA Custom Config</h2>
+          <p class="muted">Import a .etuza profile created on Android or another ETUZA device. Passwords are removed before local storage.</p>
+        </div>
+        <input id="etuza-file" type="file" accept=".etuza,application/json" hidden />
+        <button id="import-etuza" type="button">IMPORT .ETUZA PROFILE</button>
+        <p id="profile-status" class="profile-status" role="status">No custom profile imported.</p>
+        <button id="export-etuza" type="button" disabled>EXPORT CLEAN .ETUZA FILE</button>
+      </section>
+
       <section class="details">
         <article><span class="label">SERVER</span><strong id="server">Not synced</strong></article>
         <article><span class="label">DOWNLOAD</span><strong>—</strong></article>
