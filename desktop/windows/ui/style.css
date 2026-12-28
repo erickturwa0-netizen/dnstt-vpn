@@ -41,3 +41,8 @@ footer { margin-top: 30px; color: #6f849e; text-align: center; font-size: 11px; 
 }
 .profile-card button:disabled { opacity: .45; }
 .profile-status { margin: 0; color: #a9bad0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+
+.adapter-card { border-color: #365a79; }
+.adapter-card button { max-width: none; background: #215f85; color: #f0f7ff; }
+.adapter-card button:disabled { opacity: .45; }
+#stop-wintun { background: #354457; }

@@ -4,6 +4,7 @@
 //! Android JNI and future Windows/Linux/iOS adapters remain responsible for
 //! acquiring and owning their native packet interfaces.
 
+pub mod device;
 pub mod packet;
 pub mod profile;
 pub mod socks5;

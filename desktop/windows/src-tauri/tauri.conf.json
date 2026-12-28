@@ -24,6 +24,10 @@
   },
   "bundle": {
     "active": true,
+    "resources": [
+      "wintun.dll",
+      "wintun-LICENSE.txt"
+    ],
     "targets": [
       "nsis"
     ],

@@ -7,7 +7,9 @@ on:
       - feature/windows-desktop-tauri
     paths:
       - "desktop/windows/**"
+      - "scripts/fetch-wintun.ps1"
       - "rust/etuza-tunnel-core/**"
+      - "desktop/windows/src-tauri/wintun.dll"
       - "android/app/src/main/rust/etuza-tun2socks/**"
       - ".github/workflows/windows-desktop.yml"
 
@@ -53,6 +55,10 @@ jobs:
       - name: Install frontend dependencies
         working-directory: desktop/windows
         run: npm install
+
+      - name: Download and verify signed Wintun DLL
+        shell: pwsh
+        run: ./scripts/fetch-wintun.ps1 -Target ${{ matrix.target }}
 
       - name: Generate ETUZA application icons
         working-directory: desktop/windows

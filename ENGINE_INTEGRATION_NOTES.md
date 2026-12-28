@@ -34,3 +34,17 @@ The second layer does not change the outer DNSTT transport.
 ## DNS concurrency tuning
 
 The Rust app-DNS forwarding engine uses 20 concurrent DNS workers and a bounded DNS work channel capacity of 50. These settings apply to app DNS packets inside the Android TUN; they do not alter the separate Go Mobile DNSTT client's outer DNS/UDP transport.
+
+
+## Windows packet adapter status
+
+- The Windows desktop target loads the official signed Wintun DLL from the application's bundled resources.
+- The runtime can open or create the ETUZA adapter, set MTU, start/stop a Wintun session, and expose non-blocking receive plus packet-send methods through the shared PacketDevice contract.
+- Adapter creation may require an elevated Windows process. The UI surfaces this requirement rather than claiming that a normal-user session has elevated rights.
+- The current preparation command deliberately does not set adapter IP addresses, DNS, gateways or routes. That prevents a partially integrated packet engine from taking over or interrupting the host's normal internet route.
+- Wintun packet I/O is not yet connected to a Windows TCP stack, the shared SOCKS5 relay, DNSTT + SSH, or Slipstream + SSH. The app must keep Connect disabled until this full path and route rollback are implemented and runtime-tested.
+- Windows CI must use the official Wintun 0.14.1 archive, verify its upstream SHA-256 digest, and bundle only the target-specific x86, AMD64 or ARM64 signed DLL with its license.
+
+## Cross-platform packet-device contract
+
+The shared Rust core now defines a synchronous Layer-3 PacketDevice trait with send, non-blocking receive and shutdown operations. Windows implements this contract using Wintun. Linux will implement it with /dev/net/tun; iOS will adapt the NetworkExtension NEPacketTunnelFlow packet read/write APIs. The trait itself does not configure routes, DNS or platform permissions.

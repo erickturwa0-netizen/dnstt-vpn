@@ -12,6 +12,9 @@ tauri-build = { version = "2", features = [] }
 etuza-tunnel-core = { path = "../../../rust/etuza-tunnel-core" }
 tauri = { version = "2", features = [] }
 
+[target.'cfg(windows)'.dependencies]
+wintun = "0.5.1"
+
 [profile.release]
 lto = true
 codegen-units = 1
