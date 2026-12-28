@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feature/macos-desktop-validation
+      - feature/windows-desktop-tauri
     paths:
       - "desktop/macos/**"
       - "rust/etuza-tunnel-core/**"
