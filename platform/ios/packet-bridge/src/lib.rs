@@ -364,15 +364,20 @@ pub unsafe extern "C" fn etuza_ios_engine_stop(handle: *mut EtuzaIosEngineHandle
             return;
         }
         let handle = Box::from_raw(handle);
-        if let Ok(mut shutdown) = handle.shutdown.lock() {
-            if let Some(sender) = shutdown.take() {
-                let _ = sender.send(());
-            }
+        let shutdown_sender = match handle.shutdown.lock() {
+            Ok(mut shutdown) => shutdown.take(),
+            Err(_) => None,
+        };
+        if let Some(sender) = shutdown_sender {
+            let _ = sender.send(());
         }
-        if let Ok(mut worker) = handle.worker.lock() {
-            if let Some(worker) = worker.take() {
-                let _ = worker.join();
-            }
+
+        let worker_thread = match handle.worker.lock() {
+            Ok(mut worker) => worker.take(),
+            Err(_) => None,
+        };
+        if let Some(worker) = worker_thread {
+            let _ = worker.join();
         }
     }));
 }
