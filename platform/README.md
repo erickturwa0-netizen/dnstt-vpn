@@ -9,10 +9,23 @@ provides different tunnel permissions and packet I/O APIs.
 | Android | Android `VpnService` + JNI TUN FD | Existing implementation preserved |
 | Windows | Wintun | Adapter/session foundation; route setup and transport bootstrap remain |
 | Linux | `/dev/net/tun` via Rust `tun` crate | Adapter foundation; route setup and transport bootstrap remain |
+| macOS | `utun` via Rust `tun` crate | Adapter foundation; route setup and transport bootstrap remain |
 | iOS | Network Extension `NEPacketTunnelFlow` | Swift provider + Rust C ABI bridge scaffold |
 
 The shared `.etuza` profile is independent of these native adapters. It
 describes public tunnel settings and deliberately omits SSH/SOCKS passwords.
+
+## macOS desktop
+
+The macOS desktop project builds a universal Tauri application for Intel
+(`x86_64`) and Apple Silicon (`aarch64`) Macs. Its TUN adapter uses macOS
+`utun` through the Rust `tun` crate. The current adapter only opens and
+closes the virtual interface; it does not assign IP addresses, DNS, gateways
+or routes and it does not redirect internet traffic.
+
+The GitHub Actions validation artifact is an unsigned universal `.dmg`.
+A production distribution still needs Apple signing/notarization and an
+end-to-end tested connection manager.
 
 ## iOS requirements
 
