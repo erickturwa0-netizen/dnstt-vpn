@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#101827" />
+    <title>ETUZA TUNNEL PLUS</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div class="brand-mark">E</div>
+        <div>
+          <p class="eyebrow">ETUZA NETWORK</p>
+          <h1>ETUZA TUNNEL PLUS</h1>
+        </div>
+        <span class="platform">LINUX DESKTOP</span>
+      </header>
+
+      <section class="connection-card">
+        <div class="status-line"><span class="status-dot"></span><span id="status">Linux desktop ready · tunnel engine not connected</span></div>
+        <div class="connection-orb"><span>ETUZA</span><small>SECURE TUNNEL</small></div>
+        <h2>Connect your network</h2>
+        <p class="muted">The Linux packet adapter is available for preparation. The website profile client and DNSTT/SSH or Slipstream/SSH transport service are still being integrated.</p>
+        <button id="connect" type="button" disabled>CONNECT · ENGINE NOT READY</button>
+      </section>
+
+      <section class="profile-card">
+        <div>
+          <p class="eyebrow">PORTABLE CONFIGURATION</p>
+          <h2>ETUZA Custom Config</h2>
+          <p class="muted">Import or export the same .etuza profile used by Android, iPhone and Windows. Passwords are not included in shared files.</p>
+        </div>
+        <input id="etuza-file" type="file" accept=".etuza,application/json" hidden />
+        <button id="import-etuza" type="button">IMPORT .ETUZA PROFILE</button>
+        <p id="profile-status" class="profile-status" role="status">No custom profile imported.</p>
+        <button id="export-etuza" type="button" disabled>EXPORT CLEAN .ETUZA FILE</button>
+      </section>
+
+      <section class="profile-card adapter-card">
+        <div>
+          <p class="eyebrow">LINUX NETWORK DEVICE</p>
+          <h2>TUN Interface</h2>
+          <p class="muted">Prepare the L3 etuza0 interface. Root or CAP_NET_ADMIN is required. This step does not install IP addresses, DNS servers, gateways or routes.</p>
+        </div>
+        <button id="prepare-tun" type="button">PREPARE LINUX TUN</button>
+        <button id="stop-tun" type="button" disabled>STOP TUN INTERFACE</button>
+        <p id="tun-status" class="profile-status" role="status">Linux TUN interface not started.</p>
+      </section>
+
+      <section class="details">
+        <article><span class="label">SERVER</span><strong id="server">Not synced</strong></article>
+        <article><span class="label">DOWNLOAD</span><strong>—</strong></article>
+        <article><span class="label">UPLOAD</span><strong>—</strong></article>
+      </section>
+      <footer>Linux x86 · x64 · ARMv7 · ARM64 core targets · ETUZA Tunnel Plus</footer>
+    </main>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
