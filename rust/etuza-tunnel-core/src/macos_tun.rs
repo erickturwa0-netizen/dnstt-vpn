@@ -41,7 +41,7 @@ impl MacOsTunDevice {
 
         let device = tun::create(&config).map_err(|error| {
             format!(
-                "Could not create a macOS utun interface. macOS may require an                  approved Network Extension or elevated permission for this                  operation: {error}"
+                "Could not create a macOS utun interface. macOS may require an approved Network Extension or elevated permission: {error}"
             )
         })?;
 
