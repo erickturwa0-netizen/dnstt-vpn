@@ -1,0 +1,69 @@
+name: ETUZA Tunnel Plus — macOS Desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/macos-desktop-validation
+    paths:
+      - "desktop/macos/**"
+      - "rust/etuza-tunnel-core/**"
+      - "docs/MACOS_TUN_ADAPTER.md"
+      - "platform/README.md"
+      - ".github/workflows/macos-desktop.yml"
+  pull_request:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: etuza-macos-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Universal macOS (Intel + Apple Silicon)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Rust targets for both Mac architectures
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Test shared Rust core and native macOS adapter
+        run: cargo test --manifest-path rust/etuza-tunnel-core/Cargo.toml
+
+      - name: Cross-check Intel Mac target
+        run: cargo check --manifest-path rust/etuza-tunnel-core/Cargo.toml --target x86_64-apple-darwin
+
+      - name: Install frontend dependencies
+        working-directory: desktop/macos
+        run: npm install
+
+      - name: Generate ETUZA macOS application icons
+        working-directory: desktop/macos
+        run: npm run tauri -- icon app-icon.svg --output src-tauri/icons
+
+      - name: Build universal Intel + Apple Silicon DMG
+        working-directory: desktop/macos
+        run: npm run tauri -- build --target universal-apple-darwin --bundles dmg
+
+      - name: Upload unsigned universal macOS installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: etuza-tunnel-plus-macos-universal
+          path: desktop/macos/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
