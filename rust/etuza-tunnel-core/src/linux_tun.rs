@@ -47,12 +47,14 @@ impl LinuxTunDevice {
             .up();
 
         let device = tun::create(&config).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::PermissionDenied {
+            let detail = error.to_string();
+            let lower = detail.to_ascii_lowercase();
+            if lower.contains("permission denied") || lower.contains("operation not permitted") {
                 format!(
-                    "Could not create the Linux TUN interface. Run ETUZA with root privileges or CAP_NET_ADMIN: {error}"
+                    "Could not create the Linux TUN interface. Run ETUZA with root privileges or CAP_NET_ADMIN: {detail}"
                 )
             } else {
-                format!("Could not create Linux TUN interface {name}: {error}")
+                format!("Could not create Linux TUN interface {name}: {detail}")
             }
         })?;
 

@@ -305,7 +305,7 @@ async fn relay_tcp_stream(
     copy_buffer_size: usize,
     stats: Arc<PacketEngineStats>,
 ) {
-    let mut upstream = match socks5_connect(&proxy_host, proxy_port, remote_addr, true).await {
+    let upstream = match socks5_connect(&proxy_host, proxy_port, remote_addr, true).await {
         Ok(stream) => stream,
         Err(error) => {
             stats.tcp_failures.fetch_add(1, Ordering::Relaxed);
