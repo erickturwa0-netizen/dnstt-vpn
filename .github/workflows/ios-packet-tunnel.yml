@@ -1,0 +1,55 @@
+name: ETUZA iOS Packet Tunnel bridge
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/windows-desktop-tauri
+    paths:
+      - "platform/ios/**"
+      - "rust/etuza-tunnel-core/**"
+      - ".github/workflows/ios-packet-tunnel.yml"
+  pull_request:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: etuza-ios-packet-tunnel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-rust-bridge:
+    name: iOS Rust bridge ${{ matrix.label }}
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: iPhone / iPad (ARM64)
+            target: aarch64-apple-ios
+          - label: iOS Simulator (Apple Silicon)
+            target: aarch64-apple-ios-sim
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build iOS static packet bridge
+        run: cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target ${{ matrix.target }}
+
+      - name: Upload Rust static library
+        uses: actions/upload-artifact@v4
+        with:
+          name: etuza-ios-rust-bridge-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/libetuza_ios_packet_bridge.a
+          if-no-files-found: error
+          retention-days: 14
