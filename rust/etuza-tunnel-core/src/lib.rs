@@ -1,14 +1,16 @@
 //! Platform-neutral types shared by ETUZA Tunnel Plus platform adapters.
 //!
-//! This crate deliberately contains no operating-system TUN implementation.
-//! Android JNI and future Windows/Linux/iOS adapters remain responsible for
-//! acquiring and owning their native packet interfaces.
+//! This crate deliberately keeps operating-system TUN implementations in
+//! separate modules. Android JNI and native Windows/Linux/macOS/iOS adapters
+//! remain responsible for acquiring and owning their native packet interfaces.
 
 pub mod device;
 pub mod packet;
 pub mod packet_engine;
 #[cfg(target_os = "linux")]
 pub mod linux_tun;
+#[cfg(target_os = "macos")]
+pub mod macos_tun;
 pub mod profile;
 pub mod socks5;
 
