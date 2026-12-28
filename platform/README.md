@@ -1,5 +1,29 @@
 # ETUZA cross-platform packet devices
 
+ETUZA uses **one repository, one shared Rust packet core and one portable
+`.etuza` profile format**, with a native application and packet interface
+for each supported operating system. A single installer cannot run on every
+OS; GitHub Actions builds a separate package for each OS and CPU architecture.
+
+## Operating-system and tablet coverage
+
+| Device / OS | ETUZA app and packet interface | Architectures / status |
+| --- | --- | --- |
+| Android phones and Android tablets | Same Android APK; Android `VpnService` + JNI TUN FD | ARMv7, ARM64 and x86_64 build targets; existing Android client preserved |
+| Windows PCs and Windows tablets | Same Windows desktop app; Wintun | x86 (32-bit), x64 and ARM64 installer targets |
+| Linux PCs and Linux-based tablets | Same Linux desktop app; `/dev/net/tun` | x86, x64, ARMv7 and ARM64 validation targets |
+| macOS computers | macOS desktop app; `utun` | Universal Intel x86_64 + Apple Silicon ARM64 `.dmg` validation target |
+| iPhone and iPad (iOS/iPadOS) | Apple Packet Tunnel Provider + Rust C ABI bridge | iOS device ARM64 and Apple Silicon simulator bridge targets; host app/Xcode project and signing still needed |
+| ChromeOS tablets / Chromebooks | Android APK or Linux environment may be available depending on device policy | Not independently validated; do not advertise as supported yet |
+| Fire OS tablets | Android-derived platform, but Amazon-specific compatibility has not been tested | Not independently validated |
+
+Android tablets use the same Android application as Android phones; there is
+no separate "Android tablet OS" build. Likewise Windows tablets use the Windows
+build. iPads run iPadOS and need Apple's Packet Tunnel integration; they do
+not install the macOS `.dmg`.
+
+## Shared core
+
 The shared Rust core defines the `PacketDevice` contract and TCP/DNS packet
 engine. Native adapters are kept separate because each operating system
 provides different tunnel permissions and packet I/O APIs.
@@ -10,10 +34,11 @@ provides different tunnel permissions and packet I/O APIs.
 | Windows | Wintun | Adapter/session foundation; route setup and transport bootstrap remain |
 | Linux | `/dev/net/tun` via Rust `tun` crate | Adapter foundation; route setup and transport bootstrap remain |
 | macOS | `utun` via Rust `tun` crate | Adapter foundation; route setup and transport bootstrap remain |
-| iOS | Network Extension `NEPacketTunnelFlow` | Swift provider + Rust C ABI bridge scaffold |
+| iOS/iPadOS | Network Extension `NEPacketTunnelFlow` | Swift provider + Rust C ABI bridge scaffold |
 
 The shared `.etuza` profile is independent of these native adapters. It
 describes public tunnel settings and deliberately omits SSH/SOCKS passwords.
+The only supported tunnel modes remain `dnstt_ssh` and `slipstream_ssh`.
 
 ## macOS desktop
 
@@ -27,12 +52,12 @@ The GitHub Actions validation artifact is an unsigned universal `.dmg`.
 A production distribution still needs Apple signing/notarization and an
 end-to-end tested connection manager.
 
-## iOS requirements
+## iOS / iPadOS requirements
 
 Apple requires a separate Packet Tunnel Provider app-extension target and
 the Network Extension entitlement. The extension uses
 `NEPacketTunnelFlow.readPackets` and `writePackets`; Android's raw TUN file
-descriptor is not reused on iOS.
+descriptor is not reused on iOS or iPadOS.
 
 The Rust C ABI bridge is built on macOS CI for ARM64 iPhone/iPad and Apple
 Silicon simulator targets. The generated static libraries are CI artifacts.
