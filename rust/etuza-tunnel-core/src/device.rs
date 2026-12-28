@@ -4,9 +4,10 @@
 //! routes, DNS, interface addresses or system proxy settings; those are
 //! platform-specific operations coordinated by the app's connection manager.
 
-/// Minimal synchronous packet interface shared by Windows, Linux and iOS
-/// native adapters. Blocking receives should be performed on a dedicated
-/// worker thread, never on the UI thread.
+/// Minimal synchronous packet interface shared by native Windows, Linux and
+/// macOS adapters, with an equivalent bridge contract for iOS. Blocking
+/// receives should be performed on a dedicated worker thread, never on the UI
+/// thread.
 pub trait PacketDevice: Send + Sync {
     /// Write one complete IPv4 or IPv6 packet into the operating-system TUN.
     fn send_packet(&self, packet: &[u8]) -> Result<(), String>;
