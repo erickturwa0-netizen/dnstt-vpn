@@ -6,7 +6,7 @@ This is the Windows desktop client in the existing dnstt-vpn repository. It uses
 
 The platform-neutral crate is rust/etuza-tunnel-core. It defines the supported tunnel modes (dnstt_ssh and slipstream_ssh), validates tunnel configuration and implements shared IPv4/IPv6 packet inspection and SOCKS5 CONNECT transport.
 
-The shared PacketDevice trait defines the minimal Layer-3 packet I/O contract. Android continues to own its JNI boundary and TUN file descriptor. Windows uses its own Wintun adapter. Linux and iOS still need native adapters.
+The shared PacketDevice trait defines the minimal Layer-3 packet I/O contract. The shared packet_engine module now uses netstack-smoltcp to accept IPv4/IPv6 TCP flows from any PacketDevice, relay them through an existing local SOCKS5 endpoint, and forward IPv4 DNS/53 using DNS-over-TCP. Android continues to own its JNI boundary and TUN file descriptor and still uses its existing, separately tuned engine. Windows uses its own Wintun adapter. Linux and iOS still need native adapters.
 
 ## Build targets
 
@@ -57,8 +57,10 @@ Choose i686-pc-windows-msvc or aarch64-pc-windows-msvc for the other targets.
 - [x] Official Wintun DLL download, SHA-256 verification and installer resource packaging in CI
 - [x] Windows adapter open/create, MTU setup and packet-session lifecycle
 - [x] Windows TUN packet send/receive adapter methods
+- [x] Shared smoltcp TCP packet engine and local SOCKS5 relay
+- [x] Shared IPv4 DNS/53 interception and DNS-over-TCP forwarding
 - [x] CI matrix configured for x86, x64 and ARM64
-- [ ] Full shared TCP relay and packet-processing data plane
+- [ ] Wire the shared packet engine into a Windows local DNSTT/Slipstream SOCKS5 transport service
 - [ ] Website server-profile client and secure Windows credential storage
 - [ ] Safe interface address, DNS and route configuration with route rollback
 - [ ] DNSTT + SSH Windows connection tests
@@ -67,6 +69,6 @@ Choose i686-pc-windows-msvc or aarch64-pc-windows-msvc for the other targets.
 - [ ] Linux TUN adapter
 - [ ] iOS Network Extension / Packet Tunnel provider
 
-**Important:** the current screen is not an internet-ready VPN. Preparing Wintun only proves that a virtual interface and packet session can be created. The Windows packet engine must still consume packets and forward them through DNSTT/SSH or Slipstream/SSH before the Connect action can be enabled.
+**Important:** the current screen is not an internet-ready VPN. Preparing Wintun only proves that a virtual interface and packet session can be created. The shared TCP packet engine is implemented as a reusable core module, but the Windows app does not yet start it from a complete Windows DNSTT/SSH or Slipstream/SSH transport service. The Connect action must stay disabled until that transport, DNS policy, route lifecycle and runtime tests are complete.
 
 The existing Slipstream SOCKS5-over-QUIC path is TCP-only; do not advertise general UDP forwarding until implemented and tested.

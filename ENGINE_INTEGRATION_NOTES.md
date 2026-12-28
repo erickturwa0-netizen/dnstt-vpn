@@ -48,3 +48,17 @@ The Rust app-DNS forwarding engine uses 20 concurrent DNS workers and a bounded 
 ## Cross-platform packet-device contract
 
 The shared Rust core now defines a synchronous Layer-3 PacketDevice trait with send, non-blocking receive and shutdown operations. Windows implements this contract using Wintun. Linux will implement it with /dev/net/tun; iOS will adapt the NetworkExtension NEPacketTunnelFlow packet read/write APIs. The trait itself does not configure routes, DNS or platform permissions.
+
+
+## Shared smoltcp packet engine
+
+A new `rust/etuza-tunnel-core/src/packet_engine.rs` module contains a platform-neutral userspace TCP packet engine built on the same netstack-smoltcp crate already used by Android.
+
+- Accepts a generic `PacketDevice` implementation; the engine itself does not own or configure an OS TUN.
+- Parses IPv4 UDP/53 packets and forwards their DNS payload over TCP/53 through the caller-provided local SOCKS5 endpoint, then returns a correctly checksummed IPv4 UDP reply packet.
+- Feeds other TCP packets into the smoltcp stack and relays accepted TCP streams through SOCKS5 CONNECT.
+- Deliberately does not forward non-DNS UDP; general UDP forwarding is unsupported by the current TCP-only transport.
+- Tracks upload/download bytes and TCP/DNS failure counters.
+- The Android JNI entry point and its existing DNSTT/Slipstream-specific engine remain unchanged. This shared module is an additional reusable core path and must be integrated/tested per-platform before use.
+
+The Windows UI is not yet starting this engine: Windows still lacks its own DNSTT/SSH and Slipstream/SSH transport service that creates the local SOCKS5 endpoint. Do not enable Connect or install a default route until that service, DNS configuration, route rollback and end-to-end tests exist.

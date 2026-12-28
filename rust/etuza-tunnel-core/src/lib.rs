@@ -6,6 +6,7 @@
 
 pub mod device;
 pub mod packet;
+pub mod packet_engine;
 pub mod profile;
 pub mod socks5;
 
