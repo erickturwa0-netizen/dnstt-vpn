@@ -83,7 +83,7 @@ impl LinuxTunDevice {
     }
 }
 
-impl etuza_tunnel_core::device::PacketDevice for LinuxTunDevice {
+impl crate::device::PacketDevice for LinuxTunDevice {
     fn send_packet(&self, packet: &[u8]) -> Result<(), String> {
         if packet.is_empty() || packet.len() > usize::from(self.mtu) || packet.len() > u16::MAX as usize {
             return Err("IP packet length is outside the configured Linux TUN MTU.".to_owned());
