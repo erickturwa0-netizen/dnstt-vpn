@@ -7,6 +7,8 @@
 pub mod device;
 pub mod packet;
 pub mod packet_engine;
+#[cfg(target_os = "linux")]
+pub mod linux_tun;
 pub mod profile;
 pub mod socks5;
 

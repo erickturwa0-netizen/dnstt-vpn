@@ -62,3 +62,17 @@ A new `rust/etuza-tunnel-core/src/packet_engine.rs` module contains a platform-n
 - The Android JNI entry point and its existing DNSTT/Slipstream-specific engine remain unchanged. This shared module is an additional reusable core path and must be integrated/tested per-platform before use.
 
 The Windows UI is not yet starting this engine: Windows still lacks its own DNSTT/SSH and Slipstream/SSH transport service that creates the local SOCKS5 endpoint. Do not enable Connect or install a default route until that service, DNS configuration, route rollback and end-to-end tests exist.
+
+
+## Linux TUN adapter
+
+- `rust/etuza-tunnel-core/src/linux_tun.rs` implements the shared PacketDevice trait using the Rust `tun` crate.
+- It creates a non-persistent L3 interface, sets only the MTU and link-up state, and exposes packet send / non-blocking receive.
+- It does not assign addresses, DNS servers, gateways or routes. Linux device creation requires root privileges or CAP_NET_ADMIN.
+- Dropping the interface closes the device descriptor; runtime removal still needs testing on a real Linux host.
+- CI checks x86, x64, ARMv7 and ARM64; x64 runs unit tests, cross-architecture jobs run compile checks.
+- The shared packet engine remains separate from per-platform transport bootstrapping. Linux still needs its DNSTT/SSH and Slipstream/SSH local SOCKS5 services, secure credential storage, route lifecycle and end-to-end tests.
+
+## iOS Network Extension boundary
+
+Apple's Packet Tunnel Provider must implement the iOS VPN extension and use NEPacketTunnelFlow read/write packet APIs; the Swift extension cannot assume access to a raw file descriptor. It also requires the Network Extension entitlement and a separate packet-tunnel app extension target. Keep this as an iOS-specific adapter and do not reuse the Android JNI FD mechanism.
