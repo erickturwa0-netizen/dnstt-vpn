@@ -9,9 +9,9 @@ OS; GitHub Actions builds a separate package for each OS and CPU architecture.
 
 | Device / OS | ETUZA app and packet interface | Architectures / status |
 | --- | --- | --- |
-| Android phones and Android tablets | Same Android APK; Android `VpnService` + JNI TUN FD | ARMv7, ARM64 and x86_64 build targets; existing Android client preserved |
+| Android phones and Android tablets | Same Android APK; Android `VpnService` + JNI TUN FD | ARMv7, ARM64 and x86_64 targets; universal APK build still needs a passing full CI run |
 | Windows PCs and Windows tablets | Same Windows desktop app; Wintun | x86 (32-bit), x64 and ARM64 installer targets |
-| Linux PCs and Linux-based tablets | Same Linux desktop app; `/dev/net/tun` | x86, x64, ARMv7 and ARM64 validation targets |
+| Linux PCs and Linux-based tablets | Same Linux desktop app; `/dev/net/tun` | x64 `.deb`/AppImage desktop build; x86, ARMv7 and ARM64 currently have core cross-checks only |
 | macOS computers | macOS desktop app; `utun` | Universal Intel x86_64 + Apple Silicon ARM64 `.dmg` validation target |
 | iPhone and iPad (iOS/iPadOS) | Apple Packet Tunnel Provider + Rust C ABI bridge | iOS device ARM64 and Apple Silicon simulator bridge targets; host app/Xcode project and signing still needed |
 | ChromeOS tablets / Chromebooks | Android APK or Linux environment may be available depending on device policy | Not independently validated; do not advertise as supported yet |
