@@ -1,8 +1,9 @@
 # ETUZA Tunnel Plus — macOS Desktop
 
-This is the macOS desktop client in the existing dnstt-vpn repository. It uses
-Tauri 2 + Rust and shares the versioned `.etuza` profile format and the
-platform-neutral Rust core with Android, Windows and Linux.
+This is the macOS desktop client in the same ETUZA development branch as the
+Android, Windows and Linux clients. It uses Tauri 2 + Rust and shares the
+versioned `.etuza` profile format and platform-neutral Rust core. The
+integrated desktop branch is `feature/windows-desktop-tauri`.
 
 ## Build architecture
 
