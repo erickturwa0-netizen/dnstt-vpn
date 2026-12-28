@@ -1,7 +1,9 @@
 # ETUZA iOS Packet Tunnel bridge
 
-This directory contains the iOS-specific bridge between Apple's Network
-Extension APIs and the shared Rust packet engine.
+This directory contains the Apple mobile bridge for iPhone (iOS) and iPad
+iPadOS, using Network Extension APIs and the shared Rust packet engine.
+The same iOS-family Packet Tunnel extension model is used on both devices;
+the iPad does not use the macOS desktop `.dmg`.
 
 ## Components
 
@@ -46,7 +48,7 @@ The Xcode project must link the Rust static library produced from
 Apple provisioning profiles must include the Network Extension entitlement.
 This repository currently has no Xcode project, Apple team provisioning
 profile, or signing identity, so the source scaffold is not yet an installable
-IPA and is not a verified iPhone VPN.
+IPA for iPhone or iPad and is not a verified Apple mobile VPN.
 
 Do not set `transport_ready=true` until the matching local DNSTT/SSH or
 Slipstream/SSH service has been implemented, started, and checked. Do not
