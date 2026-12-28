@@ -15,10 +15,11 @@ const ADAPTER_TYPE: &str = "ETUZA";
 const RING_CAPACITY: u32 = 0x4_0000; // 256 KiB, power of two and above Wintun minimum.
 
 pub struct WindowsTunDevice {
-    // Keep the dynamically loaded DLL alive for every object backed by it.
-    _wintun: Wintun,
-    adapter: Arc<Adapter>,
+    // Rust drops fields in declaration order. Keep the DLL last so the
+    // session and adapter are destroyed before the dynamically loaded code.
     session: Arc<Session>,
+    adapter: Arc<Adapter>,
+    _wintun: Wintun,
     mtu: u16,
     adapter_index: u32,
     driver_version: String,
