@@ -168,11 +168,19 @@ pub fn parse_resolver_ips(raw: &str) -> Result<Vec<IpAddr>, String> {
 /// host route through the physical network; normal device DNS must instead
 /// match the TUN split routes and be forwarded by the packet engine over SSH.
 pub fn select_tunnel_dns_servers(underlay_resolvers: &[IpAddr]) -> Result<Vec<IpAddr>, String> {
-    let candidates = [
-        "1.1.1.1", "8.8.8.8", "9.9.9.9", "208.67.222.222",
-        "149.112.112.112", "94.140.14.14",
-    ];
-    let selected = candidates
+    let use_ipv6 = !underlay_resolvers.is_empty()
+        && underlay_resolvers.iter().all(IpAddr::is_ipv6);
+    let candidate_values: &[&str] = if use_ipv6 {
+        &[
+            "2606:4700:4700::1111",
+            "2001:4860:4860::8888",
+            "2620:fe::fe",
+        ]
+    } else {
+        &["1.1.1.1", "8.8.8.8", "9.9.9.9", "208.67.222.222"]
+    };
+
+    let selected = candidate_values
         .iter()
         .filter_map(|value| value.parse::<IpAddr>().ok())
         .filter(|candidate| !underlay_resolvers.contains(candidate))
@@ -229,6 +237,15 @@ mod tests {
         let selected = select_tunnel_dns_servers(&underlay).unwrap();
         assert!(selected.iter().all(|ip| !underlay.contains(ip)));
         assert!(selected.contains(&"9.9.9.9".parse::<IpAddr>().unwrap()));
+    }
+
+    #[test]
+    fn system_dns_preserves_ipv6_on_ipv6_only_underlay() {
+        let underlay = vec!["2001:4860:4860::8888".parse::<IpAddr>().unwrap()];
+        let selected = select_tunnel_dns_servers(&underlay).unwrap();
+        assert!(selected.iter().all(IpAddr::is_ipv6));
+        assert!(!selected.contains(&underlay[0]));
+        assert!(selected.contains(&"2606:4700:4700::1111".parse::<IpAddr>().unwrap()));
     }
 
 }
