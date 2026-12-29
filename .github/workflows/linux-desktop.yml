@@ -11,6 +11,7 @@ on:
       - "desktop/linux/**"
       - "rust/etuza-tunnel-core/**"
       - "rust/etuza-server-sync/**"
+      - "platform/README.md"
       - ".github/workflows/linux-desktop.yml"
 
 permissions:
