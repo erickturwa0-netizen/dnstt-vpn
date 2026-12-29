@@ -13,7 +13,7 @@ OS; GitHub Actions builds a separate package for each OS and CPU architecture.
 | Windows PCs and Windows tablets | Same Windows desktop app; Wintun | x86 (32-bit), x64 and ARM64 installer targets |
 | Linux PCs and Linux-based tablets | Same Linux desktop app; `/dev/net/tun` | x64 `.deb`/AppImage desktop build; x86, ARMv7 and ARM64 currently have core cross-checks only |
 | macOS computers | macOS desktop app; `utun` | Universal Intel x86_64 + Apple Silicon ARM64 `.dmg` validation target |
-| iPhone and iPad (iOS/iPadOS) | Apple Packet Tunnel Provider + Rust C ABI bridge | iOS device ARM64 and Apple Silicon simulator bridge targets; host app/Xcode project and signing still needed |
+| iPhone and iPad (iOS/iPadOS) | SwiftUI host app + Packet Tunnel Provider + Rust C ABI bridge | Host app and extension project are generated with XcodeGen; unsigned simulator build is validated in CI; Apple signing/provisioning and live tunnel transport remain |
 | ChromeOS tablets / Chromebooks | Android APK or Linux environment may be available depending on device policy | Not independently validated; do not advertise as supported yet |
 | Fire OS tablets | Android-derived platform, but Amazon-specific compatibility has not been tested | Not independently validated |
 
