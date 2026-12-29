@@ -206,19 +206,15 @@ jobs:
           if (!(Test-Path (Join-Path $opensslInclude "openssl/ssl.h")) -or !$sslLibrary -or !$cryptoLibrary) {
             throw "Staged OpenSSL headers or static libraries are incomplete for $env:VCPKG_TRIPLET."
           }
-          $env:OPENSSL_NO_VENDOR = "1"
-          $env:OPENSSL_DIR = $opensslStage
-          $env:OPENSSL_ROOT_DIR = $opensslStage
-          $env:OPENSSL_INCLUDE_DIR = $opensslInclude
-          $env:OPENSSL_LIB_DIR = $opensslLib
-          $env:OPENSSL_SSL_LIBRARY = $sslLibrary.FullName
-          $env:OPENSSL_CRYPTO_LIBRARY = $cryptoLibrary.FullName
-          $env:OPENSSL_LIBS = "$($sslLibrary.BaseName):$($cryptoLibrary.BaseName)"
+          # Picoquic itself is built against the staged vcpkg OpenSSL above.
+          # Let the Rust OpenSSL crate provide its own target-native static
+          # OpenSSL so Picoquic references resolve on x86/x64/ARM64.
+          Remove-Item Env:OPENSSL_NO_VENDOR, Env:OPENSSL_DIR, Env:OPENSSL_ROOT_DIR, Env:OPENSSL_INCLUDE_DIR, Env:OPENSSL_LIB_DIR, Env:OPENSSL_SSL_LIBRARY, Env:OPENSSL_CRYPTO_LIBRARY, Env:OPENSSL_LIBS -ErrorAction SilentlyContinue
           $env:OPENSSL_STATIC = "1"
           $env:OPENSSL_USE_STATIC_LIBS = "TRUE"
 
           Push-Location $slipstreamSrc
-          cargo build --release --locked --target ${{ matrix.target }} -p slipstream-client --features openssl-static,picoquic-minimal-build
+          cargo build --release --locked --target ${{ matrix.target }} -p slipstream-client --features openssl-vendored,picoquic-minimal-build
           if ($LASTEXITCODE -ne 0) { throw "Slipstream client build failed for $env:VCPKG_PLATFORM." }
           Pop-Location
 
