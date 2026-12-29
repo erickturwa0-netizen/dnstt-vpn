@@ -116,6 +116,35 @@ jobs:
           test -s platform/ios/build/iphoneos/libetuza_ios_dnstt.a
           file platform/ios/build/iphoneos/libetuza_ios_dnstt.a
 
+      - name: Build embedded DNSTT client for iPhone and iPad
+        shell: bash
+        run: |
+          set -euo pipefail
+          DNSTT_SRC="$RUNNER_TEMP/etuza-dnstt-ios"
+          git init "$DNSTT_SRC"
+          git -C "$DNSTT_SRC" remote add origin https://github.com/dnstt-xyz/dnstt_xyz_app.git
+          git -C "$DNSTT_SRC" fetch --depth 1 origin 8155cde0353433646aceacca1414913fc9a304a7
+          git -C "$DNSTT_SRC" checkout --detach FETCH_HEAD
+
+          mkdir -p "$DNSTT_SRC/go_src/etuza-ios-bridge"
+          cp platform/ios/dnstt-bridge/main.go "$DNSTT_SRC/go_src/etuza-ios-bridge/main.go"
+          mkdir -p platform/ios/build/iphoneos
+          IOS_SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export GOOS=ios
+          export GOARCH=arm64
+          export CGO_ENABLED=1
+          export CC="$(xcrun --sdk iphoneos --find clang)"
+          export CXX="$(xcrun --sdk iphoneos --find clang++)"
+          export CGO_CFLAGS="-isysroot $IOS_SDKROOT -arch arm64 -miphoneos-version-min=16.0"
+          export CGO_LDFLAGS="-isysroot $IOS_SDKROOT -arch arm64 -miphoneos-version-min=16.0"
+          (
+            cd "$DNSTT_SRC/go_src/etuza-ios-bridge"
+            go build -trimpath -buildmode=c-archive -ldflags="-s -w" \
+              -o "$GITHUB_WORKSPACE/platform/ios/build/iphoneos/libetuza_ios_dnstt.a" .
+          )
+          test -s platform/ios/build/iphoneos/libetuza_ios_dnstt.a
+          file platform/ios/build/iphoneos/libetuza_ios_dnstt.a
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
