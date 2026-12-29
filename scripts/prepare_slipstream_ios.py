@@ -8,21 +8,12 @@ if len(sys.argv) != 2:
 root = Path(sys.argv[1])
 client = root / "crates/slipstream-client/src"
 
-# macOS runners use Bash 3.2, which does not support the Bash 4 ${var,,} lowercase expansion.
-# Patch the pinned Picoquic build helper to normalize the Cargo feature via POSIX tr.
-build_script = root / "scripts/build_picoquic.sh"
-build_text = build_script.read_text(encoding="utf-8")
-old_feature_case = 'case "${CARGO_FEATURE_PICOQUIC_MINIMAL_BUILD,,}" in'
-new_feature_case = (
-    'PICOQUIC_MINIMAL_BUILD="$(printf \'%s\' "${CARGO_FEATURE_PICOQUIC_MINIMAL_BUILD:-}" '
-    '| tr \'[:upper:]\' \'[:lower:]\')"\n'
-    '  case "${PICOQUIC_MINIMAL_BUILD}" in'
+# Patch the upstream Picoquic script for the macOS runner's Bash 3.2.
+import subprocess
+subprocess.run(
+    [sys.executable, str(Path(__file__).with_name("patch_picoquic_bash.py")), str(root)],
+    check=True,
 )
-if old_feature_case in build_text:
-    build_text = build_text.replace(old_feature_case, new_feature_case)
-elif 'case "${PICOQUIC_MINIMAL_BUILD}" in' not in build_text:
-    raise SystemExit("Pinned Picoquic script changed; cannot apply Bash 3.2 compatibility patch.")
-build_script.write_text(build_text, encoding="utf-8")
 
 # Expose the binary crate's modules as a linkable Rust library.
 lib_rs = """pub mod dns;
