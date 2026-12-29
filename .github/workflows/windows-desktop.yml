@@ -117,8 +117,17 @@ jobs:
           if (!(Test-Path $vcpkgExe)) {
             throw "vcpkg.exe was not found at $vcpkgExe."
           }
-          & $vcpkgExe install "openssl:$env:VCPKG_TRIPLET"
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg OpenSSL install failed for $env:VCPKG_TRIPLET." }
+          & $vcpkgExe install "openssl:$env:VCPKG_TRIPLET" "pkgconf:x64-windows"
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg OpenSSL/pkgconf install failed for $env:VCPKG_TRIPLET." }
+
+          # Picoquic's CMake dependency checks call pkg-config from picotls.
+          $pkgconfExe = Join-Path $vcpkgRoot "installed/x64-windows/tools/pkgconf/pkgconf.exe"
+          if (!(Test-Path $pkgconfExe)) {
+            throw "pkgconf.exe was not found at $pkgconfExe."
+          }
+          $env:PKG_CONFIG = $pkgconfExe
+          $env:PKG_CONFIG_EXECUTABLE = $pkgconfExe
+          $env:PATH = (Split-Path $pkgconfExe) + ";" + $env:PATH
 
           $slipstreamSrc = Join-Path $env:RUNNER_TEMP "etuza-slipstream"
           git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git $slipstreamSrc
