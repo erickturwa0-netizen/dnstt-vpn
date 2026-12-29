@@ -200,7 +200,7 @@ fn macos_tun_status(state: State<'_, MacOsTunState>) -> Result<Option<MacOsTunSt
         .0
         .lock()
         .map_err(|_| "macOS TUN state is unavailable.".to_owned())?;
-    Ok(guard.as_ref().map(MacOsTunDevice::status))
+    Ok(guard.as_ref().map(|device| device.status()))
 }
 
 
