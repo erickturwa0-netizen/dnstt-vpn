@@ -12,6 +12,7 @@ tauri-build = { version = "2", features = [] }
 etuza-server-sync = { path = "../../../rust/etuza-server-sync" }
 etuza-tunnel-core = { path = "../../../rust/etuza-tunnel-core" }
 etuza-tunnel-transport = { path = "../../../rust/etuza-tunnel-transport" }
+etuza-route-manager = { path = "../../../rust/etuza-route-manager" }
 log = "0.4"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
