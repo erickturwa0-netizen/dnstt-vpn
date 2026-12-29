@@ -10,4 +10,5 @@ crate-type = ["staticlib"]
 
 [dependencies]
 etuza-tunnel-core = { path = "../../../rust/etuza-tunnel-core" }
+etuza-tunnel-transport = { path = "../../../rust/etuza-tunnel-transport" }
 tokio = { version = "1", features = ["full"] }
