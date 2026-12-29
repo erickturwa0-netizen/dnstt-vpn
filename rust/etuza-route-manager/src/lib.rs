@@ -434,12 +434,15 @@ mod macos {
         ) {
             let _ = lease.rollback(); return Err(error);
         }
-        let _ = lease.apply(
+        if let Err(error) = lease.apply(
             "/sbin/ifconfig",
             &strings(&[&interface, "inet6", "fd00:6574:757a::1", "prefixlen", "64", "up"]),
             "/sbin/ifconfig",
             &strings(&[&interface, "inet6", "delete"]),
-        );
+        ) {
+            let _ = lease.rollback();
+            return Err(format!("Could not configure the macOS IPv6 TUN address: {error}"));
+        }
 
         let service = match network_service_for_device(&device) {
             Ok(value) => value,
