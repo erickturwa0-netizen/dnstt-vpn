@@ -5,9 +5,9 @@ import os.log
 
 /// Apple Packet Tunnel Provider bridge for the shared ETUZA Rust packet engine.
 ///
-/// The companion app must start its DNSTT/SSH or Slipstream/SSH transport
-/// service first, expose its local SOCKS5 endpoint, and pass transport_ready=true.
-/// The provider never falls back to direct internet if that prerequisite fails.
+/// Starts the native DNSTT underlay, pinned SSH/SOCKS5 and shared Rust packet
+/// engine inside the Packet Tunnel extension. DNS resolver routes are excluded
+/// from the tunnel to prevent the outer DNS transport from looping into itself.
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let logger = Logger(subsystem: "com.etuza.tunnelplus.packet-tunnel", category: "provider")
     private var engine: OpaquePointer?
@@ -55,6 +55,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             ))
             return
         }
+
+        mtu = configuration["mtu"] as? Int ?? 1400
+        guard (576...1500).contains(mtu) else {
+            completionHandler(providerError(code: 3, message: "The VPN interface MTU is invalid."))
+            return
+        }
+
+        let dnsServer = normalizedResolverAddress(profile.dnsResolver)
 
         // The Packet Tunnel extension owns the entire underlay/SSH/data path.
         // No child process is launched from iOS.
@@ -105,15 +113,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
-        mtu = configuration["mtu"] as? Int ?? 1400
-        guard (576...1500).contains(mtu),
-              (1...65535).contains(proxyPort),
-              !proxyHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
-            completionHandler(providerError(code: 3, message: "The local SOCKS5 endpoint or MTU is invalid."))
-            return
-        }
-
         let handle: OpaquePointer? = sshUsername.withCString { usernamePointer in
             sshPassword.withCString { passwordPointer in
                 fingerprint.withCString { fingerprintPointer in
@@ -129,6 +128,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         }
         guard let handle else {
+            stopEngine()
             completionHandler(providerError(
                 code: 4,
                 message: "The in-process SSH/SOCKS5 and shared ETUZA packet engine could not start. Check the DNSTT server, SSH credentials and verified host-key fingerprint."
@@ -163,7 +163,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         settings.ipv6Settings = ipv6
 
-        let dnsServer = normalizedResolverAddress(profile.dnsResolver)
         let dns = NEDNSSettings(servers: [dnsServer])
         dns.matchDomains = [""]
         settings.dnsSettings = dns
