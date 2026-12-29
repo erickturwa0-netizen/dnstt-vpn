@@ -2,8 +2,8 @@
 //!
 //! The engine owns no platform TUN handle. Platform adapters provide a
 //! PacketDevice implementation and retain responsibility for routes, DNS,
-//! interface addresses and their cleanup. UDP other than IPv4 DNS/53 is not
-//! forwarded by this TCP-only engine.
+//! interface addresses and their cleanup. TCP and IPv4/IPv6 DNS/53 are
+//! forwarded; other UDP is not supported by this TCP-focused engine.
 
 use crate::{device::PacketDevice, packet::udp_destination_port, socks5::socks5_connect, TunnelProtocol};
 use futures::{SinkExt, StreamExt};
@@ -93,8 +93,8 @@ impl PacketEngineStats {
 
 #[derive(Clone)]
 struct DnsPacket {
-    source_ip: Ipv4Addr,
-    destination_ip: Ipv4Addr,
+    source_ip: IpAddr,
+    destination_ip: IpAddr,
     source_port: u16,
     payload: Vec<u8>,
 }
@@ -226,7 +226,7 @@ where
         loop {
             match device_reader.try_receive_packet() {
                 Ok(Some(packet)) => {
-                    if let Some(dns) = parse_ipv4_dns_packet(&packet) {
+                    if let Some(dns) = parse_dns_packet(&packet) {
                         if dns_tx.try_send(dns).is_err() {
                             reader_stats.dns_failures.fetch_add(1, Ordering::Relaxed);
                             log::warn!("Shared DNS work queue is full; DNS query dropped");
@@ -267,7 +267,7 @@ where
     });
 
     log::info!(
-        "Shared ETUZA packet engine ready: protocol={}, MTU={}, TCP via SOCKS5, IPv4 DNS via DNS-over-TCP; other UDP is unsupported",
+        "Shared ETUZA packet engine ready: protocol={}, MTU={}, TCP via SOCKS5, IPv4/IPv6 DNS via DNS-over-TCP; other UDP is unsupported",
         config.protocol.as_str(),
         config.mtu
     );
@@ -367,7 +367,7 @@ async fn forward_dns_over_tcp(
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "DNS query length is invalid"));
     }
 
-    let target = SocketAddr::new(IpAddr::V4(dns.destination_ip), 53);
+    let target = SocketAddr::new(dns.destination_ip, 53);
     let mut stream = socks5_connect(proxy_host, proxy_port, target, true).await?;
     let length = dns.payload.len() as u16;
 
@@ -387,6 +387,14 @@ async fn forward_dns_over_tcp(
     stats.uploaded_bytes.fetch_add(dns.payload.len() as u64, Ordering::Relaxed);
     stats.downloaded_bytes.fetch_add(response.len() as u64, Ordering::Relaxed);
     Ok(response)
+}
+
+fn parse_dns_packet(packet: &[u8]) -> Option<DnsPacket> {
+    match packet.first().copied()? >> 4 {
+        4 => parse_ipv4_dns_packet(packet),
+        6 => parse_ipv6_dns_packet(packet),
+        _ => None,
+    }
 }
 
 fn parse_ipv4_dns_packet(packet: &[u8]) -> Option<DnsPacket> {
@@ -420,8 +428,95 @@ fn parse_ipv4_dns_packet(packet: &[u8]) -> Option<DnsPacket> {
         return None;
     }
     Some(DnsPacket {
-        source_ip: Ipv4Addr::new(packet[12], packet[13], packet[14], packet[15]),
-        destination_ip: Ipv4Addr::new(packet[16], packet[17], packet[18], packet[19]),
+        source_ip: IpAddr::V4(Ipv4Addr::new(packet[12], packet[13], packet[14], packet[15])),
+        destination_ip: IpAddr::V4(Ipv4Addr::new(packet[16], packet[17], packet[18], packet[19])),
+        source_port,
+        payload: packet[payload_start..payload_end].to_vec(),
+    })
+}
+
+/// Parse IPv6 UDP DNS packets, including the common Hop-by-Hop, Routing,
+/// Destination Options, Fragment and AH extension headers. Fragmented DNS
+/// datagrams are rejected rather than forwarding incomplete queries.
+fn parse_ipv6_dns_packet(packet: &[u8]) -> Option<DnsPacket> {
+    if packet.len() < 48 || packet[0] >> 4 != 6 {
+        return None;
+    }
+    let payload_length = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+    let total_length = 40usize.checked_add(payload_length)?;
+    if total_length > packet.len() || payload_length < 8 {
+        return None;
+    }
+
+    let source_ip = IpAddr::V6(std::net::Ipv6Addr::from(<[u8; 16]>::try_from(&packet[8..24]).ok()?));
+    let destination_ip = IpAddr::V6(std::net::Ipv6Addr::from(<[u8; 16]>::try_from(&packet[24..40]).ok()?));
+
+    let mut next_header = packet[6];
+    let mut offset = 40usize;
+    // A bounded walk prevents malformed extension chains from consuming CPU.
+    for _ in 0..8 {
+        match next_header {
+            17 => break,
+            // Hop-by-Hop, Routing, Destination Options.
+            0 | 43 | 60 => {
+                if offset + 2 > total_length {
+                    return None;
+                }
+                let following = packet[offset];
+                let length = (usize::from(packet[offset + 1]) + 1).checked_mul(8)?;
+                if length < 8 || offset.checked_add(length)? > total_length {
+                    return None;
+                }
+                next_header = following;
+                offset += length;
+            }
+            // Fragment header. Only atomic fragments are accepted.
+            44 => {
+                if offset + 8 > total_length {
+                    return None;
+                }
+                let fragment_field = u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]);
+                if fragment_field & 0xfff9 != 0 {
+                    return None;
+                }
+                next_header = packet[offset];
+                offset += 8;
+            }
+            // Authentication Header.
+            51 => {
+                if offset + 2 > total_length {
+                    return None;
+                }
+                let following = packet[offset];
+                let length = (usize::from(packet[offset + 1]) + 2).checked_mul(4)?;
+                if length < 8 || offset.checked_add(length)? > total_length {
+                    return None;
+                }
+                next_header = following;
+                offset += length;
+            }
+            _ => return None,
+        }
+    }
+    if next_header != 17 || offset + 8 > total_length {
+        return None;
+    }
+
+    let source_port = u16::from_be_bytes([packet[offset], packet[offset + 1]]);
+    let destination_port = u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]);
+    let udp_length = u16::from_be_bytes([packet[offset + 4], packet[offset + 5]]) as usize;
+    if destination_port != 53 || udp_length < 8 || offset.checked_add(udp_length)? > total_length {
+        return None;
+    }
+    let payload_start = offset + 8;
+    let payload_end = offset + udp_length;
+    if payload_end <= payload_start {
+        return None;
+    }
+
+    Some(DnsPacket {
+        source_ip,
+        destination_ip,
         source_port,
         payload: packet[payload_start..payload_end].to_vec(),
     })
@@ -436,6 +531,18 @@ fn is_udp_packet(packet: &[u8]) -> bool {
 }
 
 fn build_dns_reply(query: &DnsPacket, payload: &[u8]) -> Vec<u8> {
+    match (query.source_ip, query.destination_ip) {
+        (IpAddr::V4(source), IpAddr::V4(destination)) => {
+            build_ipv4_dns_reply(source, destination, query.source_port, payload)
+        }
+        (IpAddr::V6(source), IpAddr::V6(destination)) => {
+            build_ipv6_dns_reply(source, destination, query.source_port, payload)
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn build_ipv4_dns_reply(source: Ipv4Addr, destination: Ipv4Addr, source_port: u16, payload: &[u8]) -> Vec<u8> {
     let udp_length = 8 + payload.len();
     let total_length = 20 + udp_length;
     if total_length > u16::MAX as usize {
@@ -447,15 +554,62 @@ fn build_dns_reply(query: &DnsPacket, payload: &[u8]) -> Vec<u8> {
     packet[6..8].copy_from_slice(&0x4000u16.to_be_bytes());
     packet[8] = 64;
     packet[9] = 17;
-    packet[12..16].copy_from_slice(&query.destination_ip.octets());
-    packet[16..20].copy_from_slice(&query.source_ip.octets());
+    packet[12..16].copy_from_slice(&destination.octets());
+    packet[16..20].copy_from_slice(&source.octets());
     let checksum = ipv4_checksum(&packet[..20]);
     packet[10..12].copy_from_slice(&checksum.to_be_bytes());
     packet[20..22].copy_from_slice(&53u16.to_be_bytes());
-    packet[22..24].copy_from_slice(&query.source_port.to_be_bytes());
+    packet[22..24].copy_from_slice(&source_port.to_be_bytes());
     packet[24..26].copy_from_slice(&(udp_length as u16).to_be_bytes());
     packet[28..].copy_from_slice(payload);
     packet
+}
+
+fn build_ipv6_dns_reply(source: std::net::Ipv6Addr, destination: std::net::Ipv6Addr, source_port: u16, payload: &[u8]) -> Vec<u8> {
+    let udp_length = 8 + payload.len();
+    if udp_length > u16::MAX as usize {
+        return Vec::new();
+    }
+    let mut packet = vec![0u8; 40 + udp_length];
+    packet[0] = 0x60;
+    packet[4..6].copy_from_slice(&(udp_length as u16).to_be_bytes());
+    packet[6] = 17;
+    packet[7] = 64;
+    packet[8..24].copy_from_slice(&destination.octets());
+    packet[24..40].copy_from_slice(&source.octets());
+    packet[40..42].copy_from_slice(&53u16.to_be_bytes());
+    packet[42..44].copy_from_slice(&source_port.to_be_bytes());
+    packet[44..46].copy_from_slice(&(udp_length as u16).to_be_bytes());
+    packet[48..].copy_from_slice(payload);
+
+    let checksum = ipv6_udp_checksum(
+        &destination.octets(),
+        &source.octets(),
+        &packet[40..],
+    );
+    packet[46..48].copy_from_slice(&checksum.to_be_bytes());
+    packet
+}
+
+fn ipv6_udp_checksum(source: &[u8; 16], destination: &[u8; 16], udp_packet: &[u8]) -> u16 {
+    let mut sum = 0u64;
+    for chunk in source.chunks_exact(2).chain(destination.chunks_exact(2)).chain(udp_packet.chunks(2)) {
+        let word = if chunk.len() == 2 {
+            u16::from_be_bytes([chunk[0], chunk[1]]) as u64
+        } else {
+            (u16::from(chunk[0]) << 8) as u64
+        };
+        sum += word;
+    }
+    let length = (udp_packet.len() as u32).to_be_bytes();
+    sum += u16::from_be_bytes([length[0], length[1]]) as u64;
+    sum += u16::from_be_bytes([length[2], length[3]]) as u64;
+    sum += 17; // Next Header = UDP.
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    let checksum = !(sum as u16);
+    if checksum == 0 { 0xffff } else { checksum }
 }
 
 fn ipv4_checksum(header: &[u8]) -> u16 {
