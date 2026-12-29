@@ -244,7 +244,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: etuza-tunnel-plus-ios-device-unsigned
-          path: "$RUNNER_TEMP/etuza-ios-device-derived/Build/Products/Release-iphoneos/ETUZA Tunnel Plus.app"
+          path: "${{ runner.temp }}/etuza-ios-device-derived/Build/Products/Release-iphoneos/ETUZA Tunnel Plus.app"
           if-no-files-found: error
           retention-days: 14
 
@@ -252,6 +252,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: etuza-tunnel-plus-ios-simulator-unsigned
-          path: "$RUNNER_TEMP/etuza-ios-derived/Build/Products/Release-iphonesimulator/ETUZA Tunnel Plus.app"
+          path: "${{ runner.temp }}/etuza-ios-derived/Build/Products/Release-iphonesimulator/ETUZA Tunnel Plus.app"
           if-no-files-found: error
           retention-days: 14
