@@ -40,6 +40,8 @@ targets:
           - Info.plist
           - "*.entitlements"
           - "*Bridging-Header.h"
+      - path: App/ETUZAServerProfile.swift
+      - path: App/ETUZASecureStore.swift
     dependencies:
       - sdk: NetworkExtension.framework
       - sdk: Foundation.framework
