@@ -6,4 +6,5 @@ description = "Shared ETUZA DNSTT/Slipstream-over-SSH local SOCKS5 transport"
 
 [dependencies]
 russh = { version = "0.64.1", default-features = false, features = ["ring", "rsa", "flate2"] }
+log = "0.4"
 tokio = { version = "1", features = ["full"] }
