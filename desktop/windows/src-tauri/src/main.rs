@@ -296,7 +296,7 @@ async fn disconnect_windows_tunnel(
     let mut tun = tun_state.0.lock()
         .map_err(|_| "windows TUN state is unavailable.")?;
     if let Some(device) = tun.take() {
-        if let Err(error) = device.shutdown(); {
+        if let Err(error) = device.shutdown() {
             cleanup_errors.push(format!("TUN shutdown: {error}"));
         }
     }
