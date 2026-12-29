@@ -42,6 +42,52 @@ pub struct OuterTunnelConfig {
     pub kind: OuterTunnelKind,
 }
 
+fn normalize_dnstt_resolver(raw: &str) -> Result<String, String> {
+    let mut value = raw.trim();
+    if let Some(rest) = value.strip_prefix("udp://").or_else(|| value.strip_prefix("UDP://")) {
+        value = rest.trim();
+    }
+    if value.is_empty() {
+        return Err("DNSTT DNS resolver address is empty.".to_owned());
+    }
+
+    if let Ok(socket) = value.parse::<std::net::SocketAddr>() {
+        return Ok(socket.to_string());
+    }
+    if let Ok(ip) = value.parse::<std::net::IpAddr>() {
+        return Ok(match ip {
+            std::net::IpAddr::V4(address) => format!("{address}:53"),
+            std::net::IpAddr::V6(address) => format!("[{address}]:53"),
+        });
+    }
+
+    if value.starts_with('[') {
+        if value.contains("]:") {
+            let (host, port) = value.rsplit_once(':').ok_or_else(|| "DNSTT resolver endpoint is malformed.".to_owned())?;
+            let port = port.parse::<u16>().map_err(|_| "DNSTT resolver port must be between 1 and 65535.".to_owned())?;
+            if port == 0 || !host.ends_with(']') {
+                return Err("DNSTT resolver endpoint is malformed.".to_owned());
+            }
+            return Ok(format!("{host}:{port}"));
+        }
+        if value.ends_with(']') {
+            return Ok(format!("{value}:53"));
+        }
+        return Err("DNSTT IPv6 resolver endpoint is malformed.".to_owned());
+    }
+
+    if let Some((host, port)) = value.rsplit_once(':') {
+        let port = port.parse::<u16>()
+            .map_err(|_| "DNSTT resolver must be an IP address or hostname with a numeric port.".to_owned())?;
+        if host.is_empty() || port == 0 {
+            return Err("DNSTT resolver host and port must be valid.".to_owned());
+        }
+        return Ok(format!("{host}:{port}"));
+    }
+
+    Ok(format!("{value}:53"))
+}
+
 impl OuterTunnelConfig {
     pub fn validate(&self) -> Result<(), String> {
         if self.binary_path.as_os_str().is_empty() {
@@ -106,6 +152,7 @@ impl OuterTunnelProcess {
                 public_key_hex,
                 domain,
             } => {
+                let resolver = normalize_dnstt_resolver(resolver)?;
                 command
                     .arg("-udp")
                     .arg(resolver)
@@ -207,5 +254,28 @@ impl OuterTunnelProcess {
             .await
             .map_err(|error| format!("Could not reap DNS tunnel client: {error}"))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod resolver_tests {
+    use super::normalize_dnstt_resolver;
+
+    #[test]
+    fn adds_default_port_to_ipv4_and_ipv6_resolvers() {
+        assert_eq!(normalize_dnstt_resolver("8.8.8.8").unwrap(), "8.8.8.8:53");
+        assert_eq!(normalize_dnstt_resolver("2001:4860:4860::8888").unwrap(), "[2001:4860:4860::8888]:53");
+    }
+
+    #[test]
+    fn preserves_explicit_udp_resolver_ports() {
+        assert_eq!(normalize_dnstt_resolver("udp://8.8.8.8:5353").unwrap(), "8.8.8.8:5353");
+        assert_eq!(normalize_dnstt_resolver("[2001:4860:4860::8888]:5353").unwrap(), "[2001:4860:4860::8888]:5353");
+    }
+
+    #[test]
+    fn rejects_invalid_resolver_ports() {
+        assert!(normalize_dnstt_resolver("8.8.8.8:0").is_err());
+        assert!(normalize_dnstt_resolver("resolver.example:not-a-port").is_err());
     }
 }
