@@ -158,18 +158,15 @@ pub async fn fetch_enabled_profiles(
         .build()
         .map_err(|error| format!("Could not initialize ETUZA network client: {error}"))?;
 
+    // Reuse the saved anonymous session where possible. If it has expired,
+    // start a new anonymous session; this account can only read enabled VPN profiles.
     let mut session = match cached_refresh_token.filter(|token| !token.trim().is_empty()) {
-        Some(token) => refresh_anonymous_session(&client, token).await
-            .or_else(|_| Err("refresh_failed".to_owned()))
-            .and_then(|_| unreachable!()),
-        None => Err("no_cached_session".to_owned()),
+        Some(token) => match refresh_anonymous_session(&client, token).await {
+            Ok(session) => session,
+            Err(_) => sign_in_anonymously(&client).await?,
+        },
+        None => sign_in_anonymously(&client).await?,
     };
-
-    // An expired or missing anonymous session is replaced with a fresh one.
-    if session.is_err() {
-        session = sign_in_anonymously(&client).await;
-    }
-    let mut session = session?;
 
     let mut response = fetch_with_access_token(&client, &session.access_token).await?;
     if response.status() == StatusCode::UNAUTHORIZED {
