@@ -26,7 +26,9 @@
     "active": true,
     "resources": [
       "wintun.dll",
-      "wintun-LICENSE.txt"
+      "wintun-LICENSE.txt",
+      "binaries/dnstt-client.exe",
+      "binaries/slipstream-client.exe"
     ],
     "targets": [
       "nsis"
