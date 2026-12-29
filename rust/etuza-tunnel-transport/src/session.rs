@@ -247,26 +247,61 @@ impl<D: PacketDevice + 'static> DesktopTunnelSession<D> {
         self.stats.snapshot()
     }
 
-    /// Stop in reverse startup order. Caller must remove routes before or
-    /// immediately after this completes, then drop its TUN adapter.
+    /// Stop in reverse startup order. The packet worker is joined or aborted
+    /// before SSH and the DNS underlay are stopped; host route rollback happens
+    /// in the platform command only after this method returns.
     pub async fn stop(mut self) -> Result<(), String> {
+        let mut errors = Vec::new();
+
         if let Some(sender) = self.shutdown.take() {
             let _ = sender.send(());
         }
-        if let Some(task) = self.packet_engine.take() {
-            match tokio::time::timeout(Duration::from_secs(5), task).await {
+
+        if let Some(mut task) = self.packet_engine.take() {
+            match tokio::time::timeout(Duration::from_secs(5), &mut task).await {
                 Ok(Ok(Ok(()))) => {}
-                Ok(Ok(Err(error))) => log::warn!("ETUZA packet engine stopped: {error}"),
-                Ok(Err(error)) => log::warn!("ETUZA packet engine task join failed: {error}"),
-                Err(_) => log::warn!("ETUZA packet engine did not stop within five seconds"),
+                Ok(Ok(Err(error))) => errors.push(format!("Packet engine: {error}")),
+                Ok(Err(error)) => errors.push(format!("Packet engine task join: {error}")),
+                Err(_) => {
+                    task.abort();
+                    let _ = task.await;
+                    errors.push("Packet engine did not stop within five seconds and was aborted.".to_owned());
+                }
             }
         }
+
         if let Some(ssh) = self.ssh_socks.take() {
             ssh.stop().await;
         }
+
         if let Some(outer) = self.outer.take() {
-            outer.stop().await?;
+            if let Err(error) = outer.stop().await {
+                errors.push(format!("DNS underlay shutdown: {error}"));
+            }
         }
-        Ok(())
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("ETUZA transport stopped with warnings: {}", errors.join("; ")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slipstream_keepalive_milliseconds_are_converted_to_seconds() {
+        assert_eq!(slipstream_keepalive_seconds(5000).unwrap(), 5);
+        assert_eq!(slipstream_keepalive_seconds(1500).unwrap(), 2);
+        assert_eq!(slipstream_keepalive_seconds(1).unwrap(), 1);
+        assert_eq!(slipstream_keepalive_seconds(0).unwrap(), 1);
+    }
+
+    #[test]
+    fn rejects_keepalive_values_outside_cli_range() {
+        assert!(slipstream_keepalive_seconds(u32::MAX).is_err());
     }
 }
