@@ -11,6 +11,8 @@ on:
     paths:
       - "desktop/macos/**"
       - "rust/etuza-tunnel-core/**"
+      - "rust/etuza-tunnel-transport/**"
+      - "rust/etuza-route-manager/**"
       - "rust/etuza-server-sync/**"
       - "docs/MACOS_TUN_ADAPTER.md"
       - "platform/README.md"
@@ -51,6 +53,12 @@ jobs:
 
       - name: Cross-check Intel Mac target
         run: cargo check --manifest-path rust/etuza-tunnel-core/Cargo.toml --target x86_64-apple-darwin
+
+      - name: Test transactional route manager
+        run: cargo test --manifest-path rust/etuza-route-manager/Cargo.toml
+
+      - name: Test shared SSH and SOCKS5 transport
+        run: cargo test --manifest-path rust/etuza-tunnel-transport/Cargo.toml
 
       - name: Install frontend dependencies
         working-directory: desktop/macos
