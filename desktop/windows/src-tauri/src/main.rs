@@ -6,7 +6,24 @@ use tauri::{Manager, State};
 use etuza_tunnel_core::{profile::EtuzaProfileFile, TunnelConfig, TunnelProtocol};
 use etuza_route_manager::{RouteConfig, RouteLease};
 use etuza_server_sync::StoredServerProfile;
-use etuza_tunnel_transport::{DesktopTunnelConfig, DesktopTunnelSession};
+use etuza_tunnel_transport::{DesktopTunnelConfig, DesktopTunnelProfile, DesktopTunnelSession};
+
+fn to_desktop_tunnel_profile(profile: &StoredServerProfile) -> DesktopTunnelProfile {
+    DesktopTunnelProfile {
+        tunnel_type: profile.tunnel_type.clone(),
+        domain: profile.domain.clone(),
+        public_key: profile.public_key.clone(),
+        ssh_host_fingerprint: profile.ssh_host_fingerprint.clone(),
+        dns_resolver: profile.dns_resolver.clone(),
+        ssh_username: profile.ssh_username.clone(),
+        ssh_password: profile.ssh_password.clone(),
+        slipstream_connection_method: profile.slipstream_connection_method.clone(),
+        authoritative_mode: profile.authoritative_mode,
+        slipstream_keep_alive_interval_ms: profile.slipstream_keep_alive_interval,
+        slipstream_congestion_control: profile.slipstream_congestion_control.clone(),
+    }
+}
+
 
 #[cfg(windows)]
 mod windows_tun;
@@ -248,7 +265,7 @@ async fn connect_windows_tunnel(
 
     let resource_dir = app.path().resource_dir()
         .map_err(|error| format!("Could not resolve ETUZA resource directory: {error}"))?;
-    let (config, protocol) = DesktopTunnelConfig::from_stored_profile(&profile, &resource_dir)?;
+    let (config, protocol) = DesktopTunnelConfig::from_profile(&to_desktop_tunnel_profile(&profile), &resource_dir)?;
     let session = DesktopTunnelSession::start(config, device.clone(), protocol).await?;
 
     let status = device.status();
