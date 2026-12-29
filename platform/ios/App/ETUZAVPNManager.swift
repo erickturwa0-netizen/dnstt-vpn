@@ -80,6 +80,19 @@ final class ETUZAVPNManager: ObservableObject {
         isConfiguring = true
         defer { isConfiguring = false }
 
+        guard profile.enabled,
+              profile.tunnelType == "dnstt_ssh" || profile.tunnelType == "slipstream_ssh",
+              let username = profile.sshUsername, !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let password = profile.sshPassword, !password.isEmpty,
+              let fingerprint = profile.sshHostFingerprint,
+              fingerprint.range(of: #"^SHA256:[A-Za-z0-9+/]{43}=?$"#, options: .regularExpression) != nil,
+              let domain = profile.domain, !domain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              profile.dnsResolver?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        else {
+            statusMessage = "This server profile is incomplete. It needs an enabled DNSTT/SSH or Slipstream/SSH type, DNS resolver, domain, SSH credentials and a verified SHA256 SSH host-key fingerprint."
+            return
+        }
+
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
             let existing = managers.first {
@@ -90,9 +103,15 @@ final class ETUZAVPNManager: ObservableObject {
             }
 
             let manager = existing ?? NETunnelProviderManager()
+            if manager.connection.status != .invalid &&
+                manager.connection.status != .disconnected &&
+                installedProfileID != profile.id {
+                statusMessage = "Disconnect ETUZA VPN before changing to another server profile."
+                return
+            }
             let tunnelProtocol = NETunnelProviderProtocol()
             tunnelProtocol.providerBundleIdentifier = Self.providerBundleIdentifier
-            tunnelProtocol.serverAddress = profile.name
+            tunnelProtocol.serverAddress = profile.host
 
             // The extension loads credentials from the shared Keychain using this ID.
             // SSH passwords and SOCKS credentials are never copied into preferences.
