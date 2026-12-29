@@ -178,6 +178,25 @@ jobs:
           & pwsh -NoProfile -File $picoquicScript -RepoRoot $slipstreamSrc -PicoquicDir (Join-Path $slipstreamSrc "vendor/picoquic") -StageDir $picoquicStage -OpenSslStageDir $opensslStage -Configuration Release -Platform $env:VCPKG_PLATFORM
           if ($LASTEXITCODE -ne 0) { throw "Picoquic Windows build failed for $env:VCPKG_PLATFORM." }
 
+          # The helper writes these paths to GITHUB_ENV for later steps. Cargo
+          # runs in this same step, so also export them into this PowerShell
+          # process before invoking the Slipstream FFI build script.
+          $picoquicBuildDir = Join-Path (Split-Path -Parent $picoquicStage) "cmake"
+          $picoquicIncludeDir = Join-Path $slipstreamSrc "vendor/picoquic/picoquic"
+          $picotlsIncludeDir = Join-Path $picoquicBuildDir "_deps/picotls-src/include"
+          if (!(Test-Path (Join-Path $picoquicIncludeDir "picoquic_internal.h"))) {
+            throw "Picoquic headers were not staged for $env:VCPKG_PLATFORM."
+          }
+          if (!(Test-Path (Join-Path $picotlsIncludeDir "picotls.h"))) {
+            throw "Picotls headers were not staged for $env:VCPKG_PLATFORM."
+          }
+          if (!(Test-Path $picoquicStage)) {
+            throw "Picoquic libraries were not staged for $env:VCPKG_PLATFORM."
+          }
+          $env:PICOQUIC_INCLUDE_DIR = $picoquicIncludeDir
+          $env:PICOQUIC_LIB_DIR = $picoquicStage
+          $env:PICOTLS_INCLUDE_DIR = $picotlsIncludeDir
+
           # Point openssl-sys and Slipstream's C FFI build script at the
           # same per-architecture static OpenSSL staged for Picoquic.
           $opensslInclude = Join-Path $opensslStage "include"
