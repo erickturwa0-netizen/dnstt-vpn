@@ -54,7 +54,7 @@ jobs:
           python3 scripts/prepare_slipstream_ios.py platform/ios/slipstream-rust
 
       - name: Install iOS native transport build tools
-        run: brew install cmake ninja pkg-config nasm
+        run: brew install cmake ninja pkg-config nasm openssl@3
 
       - name: Install Rust target
         uses: dtolnay/rust-toolchain@stable
@@ -80,6 +80,12 @@ jobs:
             export CFLAGS_aarch64_apple_ios_sim="-isysroot $SIMULATOR_SDKROOT -arch arm64 -mios-simulator-version-min=16.0"
           fi
           export PICOQUIC_BUILD_DIR="$RUNNER_TEMP/picoquic-build-${{ matrix.target }}"
+          export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          export OPENSSL_INCLUDE_DIR="$OPENSSL_ROOT_DIR/include"
+          export OPENSSL_LIB_DIR="$OPENSSL_ROOT_DIR/lib"
+          export OPENSSL_STATIC=1
+          export OPENSSL_USE_STATIC_LIBS=TRUE
+          export CMAKE_PREFIX_PATH="$OPENSSL_ROOT_DIR"
           cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target ${{ matrix.target }}
 
       - name: Upload Rust static library
@@ -112,7 +118,7 @@ jobs:
           python3 scripts/prepare_slipstream_ios.py platform/ios/slipstream-rust
 
       - name: Install iOS native transport build tools
-        run: brew install cmake ninja pkg-config nasm
+        run: brew install cmake ninja pkg-config nasm openssl@3
 
       - name: Install Rust targets
         uses: dtolnay/rust-toolchain@stable
@@ -132,6 +138,12 @@ jobs:
           export CC_aarch64_apple_ios_sim="$(xcrun --sdk iphonesimulator --find clang)"
           export AR_aarch64_apple_ios_sim="$(xcrun --sdk iphonesimulator --find ar)"
           export CFLAGS_aarch64_apple_ios_sim="-isysroot $(xcrun --sdk iphonesimulator --show-sdk-path) -arch arm64 -mios-simulator-version-min=16.0"
+          export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          export OPENSSL_INCLUDE_DIR="$OPENSSL_ROOT_DIR/include"
+          export OPENSSL_LIB_DIR="$OPENSSL_ROOT_DIR/lib"
+          export OPENSSL_STATIC=1
+          export OPENSSL_USE_STATIC_LIBS=TRUE
+          export CMAKE_PREFIX_PATH="$OPENSSL_ROOT_DIR"
           PICOQUIC_BUILD_DIR="$RUNNER_TEMP/picoquic-build-aarch64-apple-ios" cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios
           PICOQUIC_BUILD_DIR="$RUNNER_TEMP/picoquic-build-aarch64-apple-ios-sim" cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios-sim
           mkdir -p platform/ios/build/iphoneos platform/ios/build/iphonesimulator
