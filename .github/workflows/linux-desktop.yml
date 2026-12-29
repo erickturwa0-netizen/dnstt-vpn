@@ -37,7 +37,7 @@ jobs:
       - name: Install Tauri Linux prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y             build-essential curl wget file             libssl-dev libdbus-1-dev libxdo-dev libayatana-appindicator3-dev             librsvg2-dev patchelf libwebkit2gtk-4.1-dev
+          sudo apt-get install -y             build-essential curl wget file             libssl-dev cmake ninja-build pkg-config perl nasm libdbus-1-dev libxdo-dev libayatana-appindicator3-dev             librsvg2-dev patchelf libwebkit2gtk-4.1-dev
 
       - name: Install Node.js
         uses: actions/setup-node@v4
@@ -45,6 +45,11 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: desktop/linux/package.json
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.0"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -63,6 +68,36 @@ jobs:
       - name: Install frontend dependencies
         working-directory: desktop/linux
         run: npm install
+
+      - name: Build DNSTT and Slipstream desktop transport binaries
+        env:
+          PICOQUIC_AUTO_BUILD: "1"
+          BUILD_TYPE: Release
+        run: |
+          set -euo pipefail
+          mkdir -p desktop/linux/src-tauri/binaries
+          DNSTT_SRC="$RUNNER_TEMP/etuza-dnstt"
+          git init "$DNSTT_SRC"
+          git -C "$DNSTT_SRC" remote add origin https://github.com/dnstt-xyz/dnstt_xyz_app.git
+          git -C "$DNSTT_SRC" fetch --depth 1 origin 8155cde0353433646aceacca1414913fc9a304a7
+          git -C "$DNSTT_SRC" checkout --detach FETCH_HEAD
+          (
+            cd "$DNSTT_SRC/go_src"
+            CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$GITHUB_WORKSPACE/desktop/linux/src-tauri/binaries/dnstt-client" ./dnstt-client
+          )
+
+          SLIPSTREAM_SRC="$RUNNER_TEMP/etuza-slipstream"
+          git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git "$SLIPSTREAM_SRC"
+          git -C "$SLIPSTREAM_SRC" fetch --depth 1 origin 7de506b222c83ae97a19a618e33fe26899af1bd5
+          git -C "$SLIPSTREAM_SRC" checkout --detach 7de506b222c83ae97a19a618e33fe26899af1bd5
+          (
+            cd "$SLIPSTREAM_SRC"
+            cargo build --release --locked -p slipstream-client --features openssl-vendored,picoquic-minimal-build
+          )
+          install -m 755 "$SLIPSTREAM_SRC/target/release/slipstream-client" desktop/linux/src-tauri/binaries/slipstream-client
+          chmod 755 desktop/linux/src-tauri/binaries/dnstt-client
+          test -x desktop/linux/src-tauri/binaries/dnstt-client
+          test -x desktop/linux/src-tauri/binaries/slipstream-client
 
       - name: Generate ETUZA Linux application icons
         working-directory: desktop/linux
