@@ -85,7 +85,7 @@ jobs:
         run: brew install xcodegen
 
       - name: Generate Xcode project
-        run: xcodegen generate --spec platform/ios/project.yml --project platform/ios/ETUZATunnelPlus.xcodeproj
+        run: xcodegen generate --spec platform/ios/project.yml
 
       - name: Build unsigned iOS Simulator app and Packet Tunnel extension
         run: |
