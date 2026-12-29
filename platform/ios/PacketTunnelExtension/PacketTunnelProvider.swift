@@ -11,6 +11,7 @@ import os.log
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let logger = Logger(subsystem: "com.etuza.tunnelplus.packet-tunnel", category: "provider")
     private var engine: OpaquePointer?
+    private var dnsttHandle: EtuzaDnsttHandle = 0
     private var packetPollTimer: DispatchSourceTimer?
     private var isStopping = false
     private var mtu: Int = 1400
@@ -34,31 +35,73 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
-        guard configuration["transport_ready"] as? Bool == true else {
-            completionHandler(providerError(
-                code: 2,
-                message: "The selected server profile is saved, but its in-extension DNSTT/SSH or Slipstream/SSH transport is not ready. The VPN has not changed system routes."
-            ))
+        let protocolName = profile.tunnelType
+        guard protocolName == "dnstt_ssh" || protocolName == "slipstream_ssh" else {
+            completionHandler(providerError(code: 2, message: "Unsupported ETUZA tunnel protocol."))
             return
         }
 
         guard
-            let proxyHost = configuration["proxy_host"] as? String,
-            let proxyPort = configuration["proxy_port"] as? Int
+            let sshUsername = profile.sshUsername,
+            !sshUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            let sshPassword = profile.sshPassword,
+            !sshPassword.isEmpty,
+            let fingerprint = profile.sshHostFingerprint,
+            fingerprint.hasPrefix("SHA256:")
         else {
-            completionHandler(providerError(code: 3, message: "The local SOCKS5 endpoint is missing from the VPN configuration."))
+            completionHandler(providerError(
+                code: 3,
+                message: "The server profile needs an SSH username, password and verified SHA256 host-key fingerprint."
+            ))
             return
         }
 
-        let protocolName = profile.tunnelType
+        // The Packet Tunnel extension owns the entire underlay/SSH/data path.
+        // No child process is launched from iOS.
+        let transportPort: UInt16
         let selectedProtocol: UInt8
         switch protocolName {
         case "dnstt_ssh":
+            guard
+                let domain = profile.domain,
+                !domain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                let publicKey = profile.publicKey,
+                !publicKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else {
+                completionHandler(providerError(code: 4, message: "The DNSTT profile is missing its domain or public key."))
+                return
+            }
+
+            let resolver = normalizedResolverAddress(profile.dnsResolver)
+            let startedHandle: EtuzaDnsttHandle = resolver.withCString { resolverPointer in
+                domain.withCString { domainPointer in
+                    publicKey.withCString { keyPointer in
+                        EtuzaDnsttStart(resolverPointer, domainPointer, keyPointer, 2222)
+                    }
+                }
+            }
+            guard startedHandle != 0 else {
+                let errorPointer = EtuzaDnsttCopyLastError()
+                let detail = errorPointer.map { String(cString: $0) } ?? "Unknown DNSTT startup error."
+                if let errorPointer {
+                    EtuzaDnsttFreeCString(errorPointer)
+                }
+                completionHandler(providerError(code: 5, message: "Could not start the in-process DNSTT client: \(detail)"))
+                return
+            }
+            dnsttHandle = startedHandle
+            transportPort = 2222
             selectedProtocol = 0
+
         case "slipstream_ssh":
-            selectedProtocol = 1
+            completionHandler(providerError(
+                code: 6,
+                message: "Slipstream iOS native runtime is not available in this build yet. DNSTT + SSH is the only iOS transport currently wired to an in-process client."
+            ))
+            return
+
         default:
-            completionHandler(providerError(code: 4, message: "Unsupported ETUZA tunnel protocol."))
+            completionHandler(providerError(code: 2, message: "Unsupported ETUZA tunnel protocol."))
             return
         }
 
@@ -71,13 +114,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
-        let handle: OpaquePointer? = proxyHost.withCString { host in
-            etuza_ios_engine_start(host, UInt16(proxyPort), UInt16(mtu), selectedProtocol)
+        let handle: OpaquePointer? = sshUsername.withCString { usernamePointer in
+            sshPassword.withCString { passwordPointer in
+                fingerprint.withCString { fingerprintPointer in
+                    etuza_ios_engine_start_ssh(
+                        transportPort,
+                        usernamePointer,
+                        passwordPointer,
+                        fingerprintPointer,
+                        UInt16(mtu),
+                        selectedProtocol
+                    )
+                }
+            }
         }
         guard let handle else {
             completionHandler(providerError(
                 code: 4,
-                message: "The shared ETUZA packet engine could not start. Check the local SOCKS5 transport service."
+                message: "The in-process SSH/SOCKS5 and shared ETUZA packet engine could not start. Check the DNSTT server, SSH credentials and verified host-key fingerprint."
             ))
             return
         }
@@ -90,6 +144,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             subnetMasks: ["255.255.0.0"]
         )
         ipv4.includedRoutes = [NEIPv4Route.default()]
+        if dnsServer.contains(".") {
+            ipv4.excludedRoutes = [
+                NEIPv4Route(destinationAddress: dnsServer, subnetMask: "255.255.255.255")
+            ]
+        }
         settings.ipv4Settings = ipv4
 
         let ipv6 = NEIPv6Settings(
@@ -97,6 +156,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             networkPrefixLengths: [64]
         )
         ipv6.includedRoutes = [NEIPv6Route.default()]
+        if dnsServer.contains(":") {
+            ipv6.excludedRoutes = [
+                NEIPv6Route(destinationAddress: dnsServer, networkPrefixLength: 128)
+            ]
+        }
         settings.ipv6Settings = ipv6
 
         let dnsServer = normalizedResolverAddress(profile.dnsResolver)
@@ -222,9 +286,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func stopEngine() {
-        guard let handle = engine else { return }
-        engine = nil
-        etuza_ios_engine_stop(handle)
+        if let handle = engine {
+            engine = nil
+            etuza_ios_engine_stop(handle)
+        }
+        if dnsttHandle != 0 {
+            EtuzaDnsttStop(dnsttHandle)
+            dnsttHandle = 0
+        }
     }
 
     private func normalizedResolverAddress(_ rawValue: String?) -> String {
