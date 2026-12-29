@@ -52,6 +52,9 @@ fn normalize_dnstt_resolver(raw: &str) -> Result<String, String> {
     }
 
     if let Ok(socket) = value.parse::<std::net::SocketAddr>() {
+        if socket.port() == 0 {
+            return Err("DNSTT resolver port must be between 1 and 65535.".to_owned());
+        }
         return Ok(socket.to_string());
     }
     if let Ok(ip) = value.parse::<std::net::IpAddr>() {
