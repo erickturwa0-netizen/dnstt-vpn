@@ -1,0 +1,13 @@
+[package]
+name = "etuza-ios-packet-bridge"
+version = "0.1.0"
+edition = "2021"
+description = "iOS Network Extension C ABI bridge for ETUZA Tunnel Plus"
+
+[lib]
+name = "etuza_ios_packet_bridge"
+crate-type = ["staticlib"]
+
+[dependencies]
+etuza-tunnel-core = { path = "../../../rust/etuza-tunnel-core" }
+tokio = { version = "1", features = ["full"] }

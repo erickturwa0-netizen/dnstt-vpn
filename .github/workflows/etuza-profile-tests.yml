@@ -1,0 +1,40 @@
+name: ETUZA universal profile tests
+
+on:
+  push:
+    branches:
+      - feature/windows-desktop-tauri
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: etuza-profile-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flutter-profile-tests:
+    name: Validate Android/iOS shared profile codec
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+
+      - name: Resolve Flutter dependencies
+        run: flutter pub get
+
+      - name: Run .etuza codec tests
+        run: flutter test test/etuza_profile_codec_test.dart

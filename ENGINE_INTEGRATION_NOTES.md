@@ -34,3 +34,45 @@ The second layer does not change the outer DNSTT transport.
 ## DNS concurrency tuning
 
 The Rust app-DNS forwarding engine uses 20 concurrent DNS workers and a bounded DNS work channel capacity of 50. These settings apply to app DNS packets inside the Android TUN; they do not alter the separate Go Mobile DNSTT client's outer DNS/UDP transport.
+
+
+## Windows packet adapter status
+
+- The Windows desktop target loads the official signed Wintun DLL from the application's bundled resources.
+- The runtime can open or create the ETUZA adapter, set MTU, start/stop a Wintun session, and expose non-blocking receive plus packet-send methods through the shared PacketDevice contract.
+- Adapter creation may require an elevated Windows process. The UI surfaces this requirement rather than claiming that a normal-user session has elevated rights.
+- The current preparation command deliberately does not set adapter IP addresses, DNS, gateways or routes. That prevents a partially integrated packet engine from taking over or interrupting the host's normal internet route.
+- Wintun packet I/O is not yet connected to a Windows TCP stack, the shared SOCKS5 relay, DNSTT + SSH, or Slipstream + SSH. The app must keep Connect disabled until this full path and route rollback are implemented and runtime-tested.
+- Windows CI must use the official Wintun 0.14.1 archive, verify its upstream SHA-256 digest, and bundle only the target-specific x86, AMD64 or ARM64 signed DLL with its license.
+
+## Cross-platform packet-device contract
+
+The shared Rust core now defines a synchronous Layer-3 PacketDevice trait with send, non-blocking receive and shutdown operations. Windows implements this contract using Wintun. Linux will implement it with /dev/net/tun; iOS will adapt the NetworkExtension NEPacketTunnelFlow packet read/write APIs. The trait itself does not configure routes, DNS or platform permissions.
+
+
+## Shared smoltcp packet engine
+
+A new `rust/etuza-tunnel-core/src/packet_engine.rs` module contains a platform-neutral userspace TCP packet engine built on the same netstack-smoltcp crate already used by Android.
+
+- Accepts a generic `PacketDevice` implementation; the engine itself does not own or configure an OS TUN.
+- Parses IPv4 UDP/53 packets and forwards their DNS payload over TCP/53 through the caller-provided local SOCKS5 endpoint, then returns a correctly checksummed IPv4 UDP reply packet.
+- Feeds other TCP packets into the smoltcp stack and relays accepted TCP streams through SOCKS5 CONNECT.
+- Deliberately does not forward non-DNS UDP; general UDP forwarding is unsupported by the current TCP-only transport.
+- Tracks upload/download bytes and TCP/DNS failure counters.
+- The Android JNI entry point and its existing DNSTT/Slipstream-specific engine remain unchanged. This shared module is an additional reusable core path and must be integrated/tested per-platform before use.
+
+The Windows UI is not yet starting this engine: Windows still lacks its own DNSTT/SSH and Slipstream/SSH transport service that creates the local SOCKS5 endpoint. Do not enable Connect or install a default route until that service, DNS configuration, route rollback and end-to-end tests exist.
+
+
+## Linux TUN adapter
+
+- `rust/etuza-tunnel-core/src/linux_tun.rs` implements the shared PacketDevice trait using the Rust `tun` crate.
+- It creates a non-persistent L3 interface, sets only the MTU and link-up state, and exposes packet send / non-blocking receive.
+- It does not assign addresses, DNS servers, gateways or routes. Linux device creation requires root privileges or CAP_NET_ADMIN.
+- Dropping the interface closes the device descriptor; runtime removal still needs testing on a real Linux host.
+- CI checks x86, x64, ARMv7 and ARM64; x64 runs unit tests, cross-architecture jobs run compile checks.
+- The shared packet engine remains separate from per-platform transport bootstrapping. Linux still needs its DNSTT/SSH and Slipstream/SSH local SOCKS5 services, secure credential storage, route lifecycle and end-to-end tests.
+
+## iOS Network Extension boundary
+
+Apple's Packet Tunnel Provider must implement the iOS VPN extension and use NEPacketTunnelFlow read/write packet APIs; the Swift extension cannot assume access to a raw file descriptor. It also requires the Network Extension entitlement and a separate packet-tunnel app extension target. Keep this as an iOS-specific adapter and do not reuse the Android JNI FD mechanism.

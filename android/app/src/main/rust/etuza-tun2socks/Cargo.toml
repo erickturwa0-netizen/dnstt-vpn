@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 android_logger = "0.14"
+etuza-tunnel-core = { path = "../../../../../../rust/etuza-tunnel-core" }
 futures = "0.3"
 jni = "0.21"
 libc = "0.2"

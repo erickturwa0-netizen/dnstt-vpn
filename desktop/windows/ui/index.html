@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#101827" />
+    <title>ETUZA TUNNEL PLUS</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div class="brand-mark">E</div>
+        <div>
+          <p class="eyebrow">ETUZA NETWORK</p>
+          <h1>ETUZA TUNNEL PLUS</h1>
+        </div>
+        <span class="platform">WINDOWS DESKTOP</span>
+      </header>
+
+      <section class="connection-card">
+        <div class="status-line"><span class="status-dot"></span><span id="status">Desktop shell ready · tunnel engine not connected</span></div>
+        <div class="connection-orb"><span>ETUZA</span><small>SECURE TUNNEL</small></div>
+        <h2>Connect your network</h2>
+        <p class="muted">The Windows packet engine and website server connection are still being integrated. This application will not report a VPN connection until traffic is actually forwarded.</p>
+        <button id="connect" type="button" disabled>CONNECT · ENGINE NOT READY</button>
+      </section>
+
+      <section class="profile-card">
+        <div>
+          <p class="eyebrow">PORTABLE CONFIGURATION</p>
+          <h2>ETUZA Custom Config</h2>
+          <p class="muted">Import a .etuza profile created on Android or another ETUZA device. Passwords are removed before local storage.</p>
+        </div>
+        <input id="etuza-file" type="file" accept=".etuza,application/json" hidden />
+        <button id="import-etuza" type="button">IMPORT .ETUZA PROFILE</button>
+        <p id="profile-status" class="profile-status" role="status">No custom profile imported.</p>
+        <button id="export-etuza" type="button" disabled>EXPORT CLEAN .ETUZA FILE</button>
+      </section>
+
+      <section class="profile-card adapter-card">
+        <div>
+          <p class="eyebrow">WINDOWS NETWORK DRIVER</p>
+          <h2>Wintun TUN Adapter</h2>
+          <p class="muted">Prepare the official signed virtual network adapter. Administrator permission may be required. This step does not add routes or redirect your internet traffic.</p>
+        </div>
+        <button id="prepare-wintun" type="button">PREPARE WINTUN ADAPTER</button>
+        <button id="stop-wintun" type="button" disabled>STOP WINTUN SESSION</button>
+        <p id="wintun-status" class="profile-status" role="status">Wintun session not started.</p>
+      </section>
+
+      <section class="details">
+        <article><span class="label">SERVER</span><strong id="server">Not synced</strong></article>
+        <article><span class="label">DOWNLOAD</span><strong>—</strong></article>
+        <article><span class="label">UPLOAD</span><strong>—</strong></article>
+      </section>
+      <footer>Windows x86 · x64 · ARM64 · ETUZA Tunnel Plus</footer>
+    </main>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

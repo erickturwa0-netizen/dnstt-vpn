@@ -1,0 +1,37 @@
+{
+  "format": "etuza",
+  "version": 1,
+  "profile": {
+    "name": "Example Slipstream profile",
+    "protocol": "slipstream_ssh",
+    "tunnel": {
+      "domain": "replace-with-slipstream-domain.example",
+      "public_key": "",
+      "transport": "udp",
+      "dns_query_size": 100,
+      "authoritative_mode": false,
+      "auto_tune": true
+    },
+    "resolver": {
+      "host": "8.8.8.8",
+      "port": 53,
+      "transport": "udp"
+    },
+    "ssh": {
+      "host": "replace-with-ssh-host.example",
+      "port": 22,
+      "username": "replace-with-ssh-username",
+      "auth_mode": "password"
+    },
+    "slipstream": {
+      "keep_alive_interval_ms": 5000,
+      "congestion_control": "auto",
+      "gso": false,
+      "connection_method": "ssh",
+      "socks_username": ""
+    },
+    "network": {
+      "mtu": 1400
+    }
+  }
+}
