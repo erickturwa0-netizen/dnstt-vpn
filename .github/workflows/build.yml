@@ -326,7 +326,7 @@ jobs:
           test -x "$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
           test -x "$JNI_LIBS/x86_64/libslipstream_client.so"
 
-      - name: Rust Booster and QUIC fallback unit tests
+      - name: Rust TUN-to-SOCKS5 unit tests
         run: cargo test --manifest-path android/app/src/main/rust/etuza-tun2socks/Cargo.toml --lib
 
       - name: Build Rust TUN-to-SOCKS5 engine (ARMv7 + ARM64 + x86_64)
