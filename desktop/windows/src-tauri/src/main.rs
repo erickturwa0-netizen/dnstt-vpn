@@ -279,12 +279,19 @@ async fn disconnect_windows_tunnel(
         .map_err(|_| "Windows tunnel state is unavailable.")?
         .take();
     if let Some(active) = active {
-        let route_result = active.routes.stop();
+        // Stop packet forwarding and the SSH/DNS underlay while traffic
+        // is still directed into the TUN. Restore host routes and DNS last.
         let session_result = active.session.stop().await;
+        let route_result = active.routes.stop();
+        if let Err(error) = session_result {
+            if let Err(route_error) = route_result {
+                return Err(format!("Tunnel stop failed: {error}; route rollback also failed: {route_error}"));
+            }
+            return Err(format!("Tunnel stop reported: {error}"));
+        }
         if let Err(error) = route_result {
             return Err(format!("Tunnel stopped, but route rollback reported: {error}"));
         }
-        session_result?;
     }
     let mut tun = tun_state.0.lock().map_err(|_| "Windows TUN state is unavailable.")?;
     if let Some(device) = tun.take() {
