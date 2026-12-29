@@ -649,6 +649,45 @@ mod tests {
         packet
     }
 
+    fn ipv6_dns_packet() -> Vec<u8> {
+        let payload = vec![0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+        let mut packet = vec![0u8; 40 + 8 + payload.len()];
+        packet[0] = 0x60;
+        packet[4..6].copy_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+        packet[6] = 17;
+        packet[7] = 64;
+        packet[8..24].copy_from_slice(&"2001:db8::2".parse::<std::net::Ipv6Addr>().unwrap().octets());
+        packet[24..40].copy_from_slice(&"2001:4860:4860::8888".parse::<std::net::Ipv6Addr>().unwrap().octets());
+        packet[40..42].copy_from_slice(&53000u16.to_be_bytes());
+        packet[42..44].copy_from_slice(&53u16.to_be_bytes());
+        packet[44..46].copy_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+        packet[48..].copy_from_slice(&payload);
+        packet
+    }
+
+    #[test]
+    fn intercepts_ipv6_dns_and_builds_a_valid_udp_response() {
+        let query = parse_dns_packet(&ipv6_dns_packet()).expect("IPv6 DNS packet");
+        assert_eq!(query.source_ip, "2001:db8::2".parse::<IpAddr>().unwrap());
+        assert_eq!(query.destination_ip, "2001:4860:4860::8888".parse::<IpAddr>().unwrap());
+
+        let response = vec![0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0];
+        let packet = build_dns_reply(&query, &response);
+        assert_eq!(packet[0] >> 4, 6);
+        assert_eq!(&packet[8..24], &"2001:4860:4860::8888".parse::<std::net::Ipv6Addr>().unwrap().octets());
+        assert_eq!(&packet[24..40], &"2001:db8::2".parse::<std::net::Ipv6Addr>().unwrap().octets());
+        assert_eq!(u16::from_be_bytes([packet[40], packet[41]]), 53);
+        assert_eq!(u16::from_be_bytes([packet[42], packet[43]]), 53000);
+        assert_ne!(u16::from_be_bytes([packet[46], packet[47]]), 0);
+    }
+
+    #[test]
+    fn rejects_non_dns_ipv6_udp_packets() {
+        let mut packet = ipv6_dns_packet();
+        packet[42..44].copy_from_slice(&443u16.to_be_bytes());
+        assert!(parse_dns_packet(&packet).is_none());
+    }
+
     #[test]
     fn intercepts_only_valid_ipv4_dns_queries() {
         let packet = ipv4_dns_packet();
