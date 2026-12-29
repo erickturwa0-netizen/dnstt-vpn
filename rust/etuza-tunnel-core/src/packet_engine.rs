@@ -7,6 +7,7 @@
 
 use crate::{device::PacketDevice, packet::udp_destination_port, socks5::socks5_connect, TunnelProtocol};
 use futures::{SinkExt, StreamExt};
+use serde::Serialize;
 use netstack_smoltcp::StackBuilder;
 use std::{
     io,
@@ -66,7 +67,7 @@ pub struct PacketEngineStats {
     unsupported_udp_packets: AtomicU64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct PacketEngineStatsSnapshot {
     pub uploaded_bytes: u64,
     pub downloaded_bytes: u64,
