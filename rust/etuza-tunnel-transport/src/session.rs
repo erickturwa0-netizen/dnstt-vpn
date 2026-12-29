@@ -26,6 +26,98 @@ pub struct DesktopTunnelConfig {
     pub keepalive_interval: Duration,
 }
 
+impl DesktopTunnelConfig {
+    /// Build a transport configuration from a profile already loaded from the
+    /// native credential vault. SSH host-key pinning is mandatory.
+    pub fn from_stored_profile(
+        profile: &etuza_server_sync::StoredServerProfile,
+        resource_directory: &std::path::Path,
+    ) -> Result<(Self, TunnelProtocol), String> {
+        if profile.tunnel_type == "slipstream_ssh"
+            && profile.slipstream_connection_method.as_deref().unwrap_or("ssh") != "ssh"
+        {
+            return Err("This desktop transport currently supports Slipstream + SSH, not the separate raw-SOCKS-over-Slipstream profile mode.".to_owned());
+        }
+        let resolver = profile.dns_resolver.as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "The selected server profile has no DNS resolver.".to_owned())?
+            .trim()
+            .to_owned();
+        let domain = profile.domain.as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "The selected server profile has no DNS tunnel domain.".to_owned())?
+            .trim()
+            .to_owned();
+        let fingerprint = profile.ssh_host_fingerprint.as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "This server has no verified SSH host-key fingerprint. Add and verify its SHA256 fingerprint in the ETUZA admin website before connecting.".to_owned())?
+            .trim()
+            .to_owned();
+        let username = profile.ssh_username.as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "SSH username is missing from this server profile.".to_owned())?
+            .to_owned();
+        let password = profile.ssh_password.as_deref()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "SSH password is missing from this server profile.".to_owned())?
+            .to_owned();
+
+        let (protocol, underlay_kind, local_port, binary_name) = match profile.tunnel_type.as_str() {
+            "dnstt_ssh" => {
+                let public_key = profile.public_key.as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| "DNSTT public key is missing from this server profile.".to_owned())?
+                    .trim()
+                    .to_owned();
+                (
+                    TunnelProtocol::DnsttSsh,
+                    crate::process::OuterTunnelKind::Dnstt {
+                        resolver: resolver.clone(),
+                        public_key_hex: public_key,
+                        domain,
+                    },
+                    2222,
+                    if cfg!(target_os = "windows") { "dnstt-client.exe" } else { "dnstt-client" },
+                )
+            }
+            "slipstream_ssh" => {
+                let keepalive = u16::try_from(profile.slipstream_keep_alive_interval.max(1))
+                    .map_err(|_| "Slipstream keepalive interval is outside the supported range.".to_owned())?;
+                (
+                    TunnelProtocol::SlipstreamSsh,
+                    crate::process::OuterTunnelKind::Slipstream {
+                        resolver: resolver.clone(),
+                        domain,
+                        authoritative: profile.authoritative_mode,
+                        keepalive_interval_ms: keepalive,
+                        congestion_control: profile.slipstream_congestion_control.clone().unwrap_or_else(|| "auto".to_owned()),
+                    },
+                    2223,
+                    if cfg!(target_os = "windows") { "slipstream-client.exe" } else { "slipstream-client" },
+                )
+            }
+            _ => return Err(format!("Unsupported ETUZA tunnel type: {}", profile.tunnel_type)),
+        };
+        let binary_path = resource_directory.join("binaries").join(binary_name);
+        let config = Self {
+            outer: OuterTunnelConfig {
+                binary_path,
+                local_listen_host: "127.0.0.1".to_owned(),
+                local_listen_port: local_port,
+                kind: underlay_kind,
+            },
+            ssh_username: username,
+            ssh_password: password,
+            ssh_host_fingerprint: fingerprint,
+            socks_bind: "127.0.0.1:10880".parse()
+                .map_err(|error| format!("Invalid local SOCKS5 endpoint: {error}"))?,
+            mtu: 1400,
+            keepalive_interval: Duration::from_secs(20),
+        };
+        Ok((config, protocol))
+    }
+}
+
 pub struct DesktopTunnelSession<D: PacketDevice + 'static> {
     outer: Option<OuterTunnelProcess>,
     ssh_socks: Option<SshSocksTransport>,
