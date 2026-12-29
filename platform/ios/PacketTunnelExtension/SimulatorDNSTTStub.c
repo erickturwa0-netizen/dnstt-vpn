@@ -1,3 +1,5 @@
+#include <TargetConditionals.h>
+#if TARGET_OS_SIMULATOR
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,3 +37,5 @@ char *EtuzaDnsttCopyLastError(void) {
 void EtuzaDnsttFreeCString(char *value) {
     free(value);
 }
+
+#endif
