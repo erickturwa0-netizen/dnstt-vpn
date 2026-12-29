@@ -73,9 +73,6 @@ async fn update_servers() -> Result<Vec<etuza_server_sync::ServerProfileSummary>
     Ok(result.profiles)
 }
 
-    Ok(result.profiles)
-}
-
 /// Create the L3 TUN interface only. It does not assign addresses, DNS or routes.
 #[tauri::command]
 fn prepare_linux_tun(
