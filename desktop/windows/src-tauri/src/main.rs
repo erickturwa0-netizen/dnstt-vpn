@@ -191,6 +191,7 @@ fn main() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         validate_tunnel_config,
         import_etuza_profile,
+        update_servers,
         prepare_windows_tun,
         stop_windows_tun,
         windows_tun_status
