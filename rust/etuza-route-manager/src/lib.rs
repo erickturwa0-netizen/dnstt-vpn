@@ -459,12 +459,19 @@ mod macos {
 mod windows {
     use super::*;
 
+    fn ps_args(script: &str) -> Vec<String> {
+        vec![
+            "-NoProfile".to_owned(),
+            "-NonInteractive".to_owned(),
+            "-ExecutionPolicy".to_owned(),
+            "Bypass".to_owned(),
+            "-Command".to_owned(),
+            script.to_owned(),
+        ]
+    }
+
     fn ps(script: &str) -> Result<String, String> {
-        run_capture("powershell.exe", &[
-            "-NoProfile".to_owned(), "-NonInteractive".to_owned(),
-            "-ExecutionPolicy".to_owned(), "Bypass".to_owned(),
-            "-Command".to_owned(), script.to_owned(),
-        ])
+        run_capture("powershell.exe", &ps_args(script))
     }
 
     pub fn install(config: RouteConfig, resolvers: Vec<IpAddr>) -> Result<RouteLease, String> {
@@ -516,12 +523,34 @@ mod windows {
             lease.add_cleanup("powershell.exe", &["-NoProfile".into(), "-NonInteractive".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-Command".into(), del]);
         }
 
-        let dns_set = format!("Set-DnsClientServerAddress -InterfaceIndex {index} -ServerAddresses @({dns_list}) -ErrorAction Stop");
-        let dns_reset = format!("Set-DnsClientServerAddress -InterfaceIndex {index} -ResetServerAddresses -ErrorAction SilentlyContinue");
-        if let Err(error) = ps(&dns_set) {
-            let _ = lease.rollback(); return Err(format!("Could not set Windows TUN DNS servers: {error}"));
+        let original_dns = ps(&format!(
+            "$v4 = (Get-DnsClientServerAddress -InterfaceIndex {index} -AddressFamily IPv4 -ErrorAction Stop).ServerAddresses -join ','; $v6 = (Get-DnsClientServerAddress -InterfaceIndex {index} -AddressFamily IPv6 -ErrorAction Stop).ServerAddresses -join ','; Write-Output ($v4 + '|' + $v6)"
+        ))?;
+        let (original_v4, original_v6) = original_dns.trim().split_once('|')
+            .ok_or_else(|| "Could not snapshot the original Windows IPv4/IPv6 DNS server settings.".to_owned())?;
+        let safe_dns_array = |value: &str| -> String {
+            value.split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(|item| format!("'{}'", item.replace('\\'', "''")))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let old_v4 = safe_dns_array(original_v4);
+        let old_v6 = safe_dns_array(original_v6);
+        let restore_dns = format!(
+            "$old4 = @({old_v4}); if ($old4.Count -gt 0) {{ Set-DnsClientServerAddress -InterfaceIndex {index} -AddressFamily IPv4 -ServerAddresses $old4 -ErrorAction Stop }} else {{ Set-DnsClientServerAddress -InterfaceIndex {index} -AddressFamily IPv4 -ResetServerAddresses -ErrorAction Stop }}; $old6 = @({old_v6}); if ($old6.Count -gt 0) {{ Set-DnsClientServerAddress -InterfaceIndex {index} -AddressFamily IPv6 -ServerAddresses $old6 -ErrorAction Stop }} else {{ Set-DnsClientServerAddress -InterfaceIndex {index} -AddressFamily IPv6 -ResetServerAddresses -ErrorAction Stop }}"
+        );
+        let dns_set = format!("Set-DnsClientServerAddress -InterfaceIndex {index} -AddressFamily IPv4 -ServerAddresses @({dns_list}) -ErrorAction Stop");
+        if let Err(error) = lease.apply(
+            "powershell.exe",
+            &ps_args(&dns_set),
+            "powershell.exe",
+            &ps_args(&restore_dns),
+        ) {
+            let _ = lease.rollback();
+            return Err(format!("Could not set Windows tunnel DNS servers: {error}"));
         }
-        lease.add_cleanup("powershell.exe", &["-NoProfile".into(), "-NonInteractive".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-Command".into(), dns_reset]);
 
         for (prefix, next_hop, family) in [
             ("0.0.0.0/1", "0.0.0.0", "IPv4"),
