@@ -108,6 +108,10 @@ jobs:
           chmod 755 desktop/macos/src-tauri/binaries/dnstt-client desktop/macos/src-tauri/binaries/slipstream-client
           file desktop/macos/src-tauri/binaries/dnstt-client desktop/macos/src-tauri/binaries/slipstream-client
 
+      - name: Validate desktop WebView JavaScript
+        working-directory: desktop/macos
+        run: node --check ui/main.js
+
       - name: Generate ETUZA macOS application icons
         working-directory: desktop/macos
         run: npm run tauri -- icon app-icon.svg --output src-tauri/icons
