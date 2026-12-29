@@ -143,6 +143,7 @@ prepareUtunButton.addEventListener("click", async () => {
     utunStatus.textContent =
       result.interface_name + " ready · MTU " + result.mtu +
       ". Packet interface is ready; VPN routing and tunnel forwarding are not enabled.";
+    stopUtunButton.dataset.ready = "true";
     stopUtunButton.disabled = false;
   } catch (error) {
     utunStatus.textContent = "Could not prepare macOS utun: " + String(error);
@@ -156,6 +157,7 @@ stopUtunButton.addEventListener("click", async () => {
   try {
     const result = await nativeInvoke()("stop_macos_tun");
     utunStatus.textContent = result;
+    stopUtunButton.dataset.ready = "false";
   } catch (error) {
     utunStatus.textContent = "Could not stop macOS utun: " + String(error);
     stopUtunButton.disabled = false;
@@ -168,6 +170,14 @@ const disconnectButton = document.querySelector("#disconnect");
 const connectionStatus = document.querySelector("#connection-status");
 const downloadValue = document.querySelector("#download");
 const uploadValue = document.querySelector("#upload");
+const adapterPrepareButton =
+  document.querySelector("#prepare-tun") ||
+  document.querySelector("#prepare-wintun") ||
+  document.querySelector("#prepare-utun");
+const adapterStopButton =
+  document.querySelector("#stop-tun") ||
+  document.querySelector("#stop-wintun") ||
+  document.querySelector("#stop-utun");
 
 function updateConnectionControls() {
   const selected = websiteProfiles.some((profile) => profile.id === websiteServerPicker.value);
@@ -175,12 +185,8 @@ function updateConnectionControls() {
   disconnectButton.disabled = !tunnelConnected || tunnelBusy;
   websiteServerPicker.disabled = websiteProfiles.length === 0 || tunnelConnected || tunnelBusy;
   updateServersButton.disabled = tunnelConnected || tunnelBusy || websiteSyncBusy;
-  if (prepareTunButton) prepareTunButton.disabled = tunnelConnected || tunnelBusy;
-  if (stopTunButton) stopTunButton.disabled = tunnelConnected || tunnelBusy || !stopTunButton.dataset.ready;
-  if (prepareWintunButton) prepareWintunButton.disabled = tunnelConnected || tunnelBusy;
-  if (stopWintunButton) stopWintunButton.disabled = tunnelConnected || tunnelBusy || !stopWintunButton.dataset.ready;
-  if (prepareUtunButton) prepareUtunButton.disabled = tunnelConnected || tunnelBusy;
-  if (stopUtunButton) stopUtunButton.disabled = tunnelConnected || tunnelBusy || !stopUtunButton.dataset.ready;
+  if (adapterPrepareButton) adapterPrepareButton.disabled = tunnelConnected || tunnelBusy;
+  if (adapterStopButton) adapterStopButton.disabled = tunnelConnected || tunnelBusy || adapterStopButton.dataset.ready !== "true";
 }
 
 function formatBytes(value) {
@@ -258,6 +264,7 @@ disconnectButton.addEventListener("click", async () => {
     }
     downloadValue.textContent = "0 B";
     uploadValue.textContent = "0 B";
+    if (adapterStopButton) adapterStopButton.dataset.ready = "false";
   } catch (error) {
     connectionStatus.textContent = "Disconnect needs attention: " + String(error);
     status.textContent = "DISCONNECT WARNING · check route cleanup";
