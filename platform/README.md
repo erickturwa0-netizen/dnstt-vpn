@@ -22,6 +22,28 @@ no separate "Android tablet OS" build. Likewise Windows tablets use the Windows
 build. iPads run iPadOS and need Apple's Packet Tunnel integration; they do
 not install the macOS `.dmg`.
 
+
+## Website server profile synchronization
+
+Android already loads enabled profiles from the ETUZA website API through
+the **Update Servers** action and refreshes the list on app startup. Windows,
+Linux and macOS desktop clients now use the same website endpoint and Supabase
+anonymous app session. Their **Update Servers** control also runs at startup
+and when pressed manually. Only enabled DNSTT + SSH and Slipstream + SSH
+profiles using UDP DNS are listed; disabled or unsupported profile types are
+not shown.
+
+The desktop sync command returns display metadata to the WebView, not SSH or
+SOCKS5 passwords. It retains only the anonymous app refresh token in the
+per-user application-data folder (Unix permissions are restricted to 0600).
+The VPN transport, IP/DNS settings and route management are separate work and
+are not activated by a successful server-list update.
+
+iPhone/iPad still need the containing iOS app, Xcode project and
+NETunnelProviderManager flow. The Packet Tunnel extension cannot provide a
+user-facing Update Servers button by itself; the containing app must fetch
+the chosen profile and pass the approved connection settings to the extension.
+
 ## Shared core
 
 The shared Rust core defines the `PacketDevice` contract and TCP/DNS packet
