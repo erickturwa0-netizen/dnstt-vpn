@@ -86,6 +86,16 @@ jobs:
         shell: pwsh
         run: ./scripts/fetch-wintun.ps1 -Target ${{ matrix.target }}
 
+      - name: Install pkg-config required by Picoquic CMake
+        shell: pwsh
+        run: |
+          choco install pkgconfiglite --no-progress --yes
+          if ($LASTEXITCODE -ne 0) { throw "Could not install pkg-config for the Picoquic build." }
+          $pkgConfig = Get-Command pkg-config -ErrorAction Stop
+          Write-Host "Using pkg-config at $($pkgConfig.Source)"
+          & $pkgConfig.Source --version
+          if ($LASTEXITCODE -ne 0) { throw "pkg-config did not run successfully." }
+
       - name: Build DNSTT and Slipstream desktop transport binaries
         shell: pwsh
         env:
