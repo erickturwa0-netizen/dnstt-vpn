@@ -182,8 +182,8 @@ mod tests {
 
     #[test]
     fn parses_ipv4_and_ipv6_resolver_endpoints() {
-        assert_eq!(parse_resolver_ips("8.8.8.8:53").unwrap(), vec!["8.8.8.8".parse().unwrap()]);
-        assert_eq!(parse_resolver_ips("udp://[2001:4860:4860::8888]:53").unwrap(), vec!["2001:4860:4860::8888".parse().unwrap()]);
+        assert_eq!(parse_resolver_ips("8.8.8.8:53").unwrap(), vec!["8.8.8.8".parse::<IpAddr>().unwrap()]);
+        assert_eq!(parse_resolver_ips("udp://[2001:4860:4860::8888]:53").unwrap(), vec!["2001:4860:4860::8888".parse::<IpAddr>().unwrap()]);
     }
 
     #[test]
