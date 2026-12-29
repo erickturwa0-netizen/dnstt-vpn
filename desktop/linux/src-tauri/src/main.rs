@@ -93,7 +93,7 @@ async fn update_servers() -> Result<Vec<etuza_server_sync::ServerProfileSummary>
         let account = format!("server-profile:{old_id}");
         let entry = keyring::Entry::new("ETUZA Tunnel Plus", &account)
             .map_err(|error| format!("Could not open removed profile credential: {error}"))?;
-        match entry.delete_password() {
+        match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => {}
             Err(error) => return Err(format!("Could not remove disabled server credentials: {error}")),
         }
