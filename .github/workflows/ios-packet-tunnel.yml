@@ -30,7 +30,7 @@ concurrency:
 jobs:
   build-rust-bridge:
     name: iOS Rust bridge ${{ matrix.label }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     strategy:
       fail-fast: false
       matrix:
@@ -103,7 +103,7 @@ jobs:
 
   build-ios-host-app:
     name: iPhone and iPad host app + Packet Tunnel extension
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
