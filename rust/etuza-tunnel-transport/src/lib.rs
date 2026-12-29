@@ -27,6 +27,10 @@ use tokio::{
 
 #[cfg(not(target_os = "ios"))]
 pub mod process;
+#[cfg(not(target_os = "ios"))]
+pub mod session;
+#[cfg(not(target_os = "ios"))]
+pub use session::{DesktopTunnelConfig, DesktopTunnelSession};
 
 const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const SOCKS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
