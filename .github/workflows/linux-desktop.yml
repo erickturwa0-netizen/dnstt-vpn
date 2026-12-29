@@ -11,6 +11,8 @@ on:
     paths:
       - "desktop/linux/**"
       - "rust/etuza-tunnel-core/**"
+      - "rust/etuza-tunnel-transport/**"
+      - "rust/etuza-route-manager/**"
       - "rust/etuza-server-sync/**"
       - "platform/README.md"
       - ".github/workflows/linux-desktop.yml"
@@ -51,6 +53,12 @@ jobs:
 
       - name: Test shared Rust core
         run: cargo test --manifest-path rust/etuza-tunnel-core/Cargo.toml
+
+      - name: Test transactional route manager
+        run: cargo test --manifest-path rust/etuza-route-manager/Cargo.toml
+
+      - name: Test shared SSH and SOCKS5 transport
+        run: cargo test --manifest-path rust/etuza-tunnel-transport/Cargo.toml
 
       - name: Install frontend dependencies
         working-directory: desktop/linux
