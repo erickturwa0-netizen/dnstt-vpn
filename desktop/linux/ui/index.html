@@ -23,7 +23,9 @@
         <div class="connection-orb"><span>ETUZA</span><small>SECURE TUNNEL</small></div>
         <h2>Connect your network</h2>
         <p class="muted">Website-managed server profiles can be loaded below. The Linux packet adapter and DNSTT/SSH or Slipstream/SSH transport service are still being integrated.</p>
-        <button id="connect" type="button" disabled>CONNECT · ENGINE NOT READY</button>
+        <button id="connect" type="button" disabled>CONNECT</button>
+        <button id="disconnect" type="button" disabled>DISCONNECT</button>
+        <p class="profile-status" id="connection-status" role="status">Select an enabled server to connect. The VPN status changes only after the native tunnel and route setup succeed.</p>
       </section>
 
 
@@ -66,8 +68,8 @@
 
       <section class="details">
         <article><span class="label">SERVER</span><strong id="server">Not synced</strong></article>
-        <article><span class="label">DOWNLOAD</span><strong>—</strong></article>
-        <article><span class="label">UPLOAD</span><strong>—</strong></article>
+        <article><span class="label">DOWNLOAD</span><strong id="download">0 B</strong></article>
+        <article><span class="label">UPLOAD</span><strong id="upload">0 B</strong></article>
       </section>
       <footer>Linux x86 · x64 · ARMv7 · ARM64 core targets · ETUZA Tunnel Plus</footer>
     </main>
