@@ -6,9 +6,11 @@ on:
     branches:
       - feature/macos-desktop-validation
       - feature/windows-desktop-tauri
+      - feature/website-server-sync-desktop
     paths:
       - "desktop/macos/**"
       - "rust/etuza-tunnel-core/**"
+      - "rust/etuza-server-sync/**"
       - "docs/MACOS_TUN_ADAPTER.md"
       - "platform/README.md"
       - ".github/workflows/macos-desktop.yml"
