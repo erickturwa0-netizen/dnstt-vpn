@@ -1,0 +1,8 @@
+[package]
+name = "etuza-route-manager"
+version = "0.1.0"
+edition = "2021"
+description = "Transactional per-platform route and DNS setup for ETUZA Tunnel Plus"
+
+[dependencies]
+serde_json = "1"
