@@ -30,7 +30,7 @@ pub mod process;
 #[cfg(not(target_os = "ios"))]
 pub mod session;
 #[cfg(not(target_os = "ios"))]
-pub use session::{DesktopTunnelConfig, DesktopTunnelSession};
+pub use session::{slipstream_keepalive_seconds, DesktopTunnelConfig, DesktopTunnelProfile, DesktopTunnelSession};
 
 const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const SOCKS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
