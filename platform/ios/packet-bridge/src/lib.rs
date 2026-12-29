@@ -23,7 +23,7 @@ use std::{
     },
     thread::{self, JoinHandle},
 };
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use std::time::Duration;
 use etuza_tunnel_transport::{SshSocksTransport, SshTransportConfig};
 
@@ -390,6 +390,299 @@ pub unsafe extern "C" fn etuza_ios_engine_start_ssh(
             }
             Err(std_mpsc::RecvTimeoutError::Disconnected) => {
                 let message = "The iOS transport worker exited before reporting readiness.".to_owned();
+                set_error(&error, &message);
+                let _ = shutdown_tx.send(());
+                let _ = worker.join();
+                ptr::null_mut()
+            }
+        }
+    }))
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Starts the native Slipstream QUIC client, pinned SSH/SOCKS5 transport,
+/// and the shared packet engine as one managed iOS session.
+///
+/// The function returns a handle only after Slipstream DNS/QUIC readiness,
+/// SSH host-key verification, SSH password authentication and packet-engine
+/// startup have succeeded. It never launches a child process or changes routes.
+#[no_mangle]
+pub unsafe extern "C" fn etuza_ios_engine_start_slipstream(
+    resolver_host: *const c_char,
+    resolver_port: u16,
+    domain: *const c_char,
+    keep_alive_interval: u16,
+    congestion_control: *const c_char,
+    authoritative_mode: u8,
+    ssh_username: *const c_char,
+    ssh_password: *const c_char,
+    expected_host_key_sha256: *const c_char,
+    mtu: u16,
+) -> *mut EtuzaIosEngineHandle {
+    catch_unwind(AssertUnwindSafe(|| {
+        if resolver_host.is_null()
+            || domain.is_null()
+            || ssh_username.is_null()
+            || ssh_password.is_null()
+            || expected_host_key_sha256.is_null()
+            || (authoritative_mode != 0 && authoritative_mode != 1)
+            || resolver_port == 0
+            || keep_alive_interval == 0
+            || !(576..=1500).contains(&mtu)
+        {
+            return ptr::null_mut();
+        }
+
+        let resolver_value = match CStr::from_ptr(resolver_host).to_str() {
+            Ok(value) if !value.trim().is_empty() => value.trim().to_owned(),
+            _ => return ptr::null_mut(),
+        };
+        let domain_value = match CStr::from_ptr(domain).to_str() {
+            Ok(value) if !value.trim().is_empty() => value.trim().to_owned(),
+            _ => return ptr::null_mut(),
+        };
+        let username = match CStr::from_ptr(ssh_username).to_str() {
+            Ok(value) if !value.trim().is_empty() => value.to_owned(),
+            _ => return ptr::null_mut(),
+        };
+        let password = match CStr::from_ptr(ssh_password).to_str() {
+            Ok(value) if !value.is_empty() => value.to_owned(),
+            _ => return ptr::null_mut(),
+        };
+        let fingerprint = match CStr::from_ptr(expected_host_key_sha256).to_str() {
+            Ok(value) if value.starts_with("SHA256:") => value.to_owned(),
+            _ => return ptr::null_mut(),
+        };
+        let congestion = if congestion_control.is_null() {
+            String::new()
+        } else {
+            match CStr::from_ptr(congestion_control).to_str() {
+                Ok(value) => value.trim().to_ascii_lowercase(),
+                Err(_) => return ptr::null_mut(),
+            }
+        };
+        if !congestion.is_empty() && !["auto", "bbr", "dcubic"].contains(&congestion.as_str()) {
+            return ptr::null_mut();
+        }
+
+        let resolver = match slipstream_core::parse_host_port(
+            &resolver_value,
+            resolver_port,
+            slipstream_core::AddressKind::Resolver,
+        ) {
+            Ok(value) => value,
+            Err(_) => return ptr::null_mut(),
+        };
+        let resolver_mode = if authoritative_mode == 1 {
+            slipstream_ffi::ResolverMode::Authoritative
+        } else {
+            slipstream_ffi::ResolverMode::Recursive
+        };
+        let resolver_spec = slipstream_ffi::ResolverSpec {
+            resolver,
+            mode: resolver_mode,
+        };
+
+        let (input_tx, input_rx) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
+        let (output_tx, output_rx) = mpsc::sync_channel(OUTPUT_QUEUE_CAPACITY);
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let (ready_tx, ready_rx) = std_mpsc::sync_channel::<Result<(), String>>(1);
+        let stats = Arc::new(PacketEngineStats::default());
+        let error = Arc::new(Mutex::new(None));
+        let device = Arc::new(FfiPacketDevice {
+            input: Mutex::new(input_rx),
+            output: output_tx,
+            mtu: usize::from(mtu),
+            stopped: AtomicBool::new(false),
+        });
+
+        let worker_stats = stats.clone();
+        let worker_error = error.clone();
+        let worker = match thread::Builder::new()
+            .name("etuza-ios-slipstream-ssh-engine".to_owned())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(failure) => {
+                        let message = format!("Could not start iOS Tokio runtime: {failure}");
+                        set_error(&worker_error, &message);
+                        let _ = ready_tx.send(Err(message));
+                        return;
+                    }
+                };
+
+                runtime.block_on(async move {
+                    let resolvers = vec![resolver_spec];
+                    let domain = match slipstream_core::normalize_domain(&domain_value) {
+                        Ok(value) => value,
+                        Err(failure) => {
+                            let message = format!("Invalid Slipstream domain: {failure}");
+                            set_error(&worker_error, &message);
+                            let _ = ready_tx.send(Err(message));
+                            return;
+                        }
+                    };
+                    let congestion_control = if congestion.is_empty() || congestion == "auto" {
+                        None
+                    } else {
+                        Some(congestion.as_str())
+                    };
+                    let slipstream_config = slipstream_ffi::ClientConfig {
+                        tcp_listen_host: "127.0.0.1",
+                        tcp_listen_port: 2223,
+                        resolvers: &resolvers,
+                        domain: &domain,
+                        cert: None,
+                        congestion_control,
+                        gso: false,
+                        keep_alive_interval: usize::from(keep_alive_interval),
+                        debug_poll: false,
+                        debug_streams: false,
+                    };
+
+                    let (slipstream_stop_tx, slipstream_stop_rx) = watch::channel(false);
+                    let (slipstream_ready_tx, slipstream_ready_rx) = oneshot::channel::<()>();
+                    let slipstream_task = tokio::spawn(async move {
+                        slipstream_client::runtime::run_client_with_shutdown(
+                            &slipstream_config,
+                            slipstream_stop_rx,
+                            slipstream_ready_tx,
+                        )
+                        .await
+                    });
+
+                    match tokio::time::timeout(Duration::from_secs(45), slipstream_ready_rx).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => {
+                            let result = slipstream_task.await;
+                            let message = match result {
+                                Ok(Ok(code)) => format!("Slipstream stopped before readiness (exit {code})."),
+                                Ok(Err(failure)) => format!("Slipstream startup failed: {failure}"),
+                                Err(failure) => format!("Slipstream startup task failed: {failure}"),
+                            };
+                            let _ = slipstream_stop_tx.send(true);
+                            set_error(&worker_error, &message);
+                            let _ = ready_tx.send(Err(message));
+                            return;
+                        }
+                        Err(_) => {
+                            let _ = slipstream_stop_tx.send(true);
+                            let result = slipstream_task.await;
+                            let detail = match result {
+                                Ok(Err(failure)) => failure.to_string(),
+                                Ok(Ok(_)) => "Slipstream exited during startup.".to_owned(),
+                                Err(failure) => failure.to_string(),
+                            };
+                            let message = format!("Slipstream DNS/QUIC did not become ready: {detail}");
+                            set_error(&worker_error, &message);
+                            let _ = ready_tx.send(Err(message));
+                            return;
+                        }
+                    }
+
+                    let ssh_config = SshTransportConfig {
+                        transport_host: "127.0.0.1".to_owned(),
+                        transport_port: 2223,
+                        ssh_username: username,
+                        ssh_password: password,
+                        expected_host_key_sha256: fingerprint,
+                        socks_bind: "127.0.0.1:10880"
+                            .parse()
+                            .expect("valid loopback SOCKS5 address"),
+                        keepalive_interval: Duration::from_secs(20),
+                    };
+                    let ssh = match SshSocksTransport::connect(ssh_config).await {
+                        Ok(value) => value,
+                        Err(failure) => {
+                            let _ = slipstream_stop_tx.send(true);
+                            let _ = slipstream_task.await;
+                            set_error(&worker_error, &failure);
+                            let _ = ready_tx.send(Err(failure));
+                            return;
+                        }
+                    };
+
+                    let packet_config = PacketEngineConfig {
+                        protocol: TunnelProtocol::SlipstreamSsh,
+                        proxy_host: "127.0.0.1".to_owned(),
+                        proxy_port: 10880,
+                        mtu,
+                        slipstream_ssh: true,
+                    };
+                    let engine_device = device;
+                    let engine_stats = worker_stats;
+                    let engine_task = tokio::spawn(async move {
+                        run_packet_engine(engine_device, packet_config, engine_stats, shutdown_rx).await
+                    });
+
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    if engine_task.is_finished() {
+                        let message = match engine_task.await {
+                            Ok(Err(failure)) => failure,
+                            Ok(Ok(())) => "The iOS Slipstream packet engine stopped during startup.".to_owned(),
+                            Err(failure) => format!("The iOS Slipstream packet engine task failed: {failure}"),
+                        };
+                        ssh.stop().await;
+                        let _ = slipstream_stop_tx.send(true);
+                        let _ = slipstream_task.await;
+                        set_error(&worker_error, &message);
+                        let _ = ready_tx.send(Err(message));
+                        return;
+                    }
+
+                    let _ = ready_tx.send(Ok(()));
+                    match engine_task.await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(failure)) => set_error(&worker_error, failure),
+                        Err(failure) => set_error(&worker_error, format!("The iOS Slipstream packet engine task failed: {failure}")),
+                    }
+                    ssh.stop().await;
+                    let _ = slipstream_stop_tx.send(true);
+                    match slipstream_task.await {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(failure)) => set_error(&worker_error, format!("Slipstream shutdown reported: {failure}")),
+                        Err(failure) => set_error(&worker_error, format!("Slipstream task join failed: {failure}")),
+                    }
+                });
+            }) {
+            Ok(worker) => worker,
+            Err(failure) => {
+                let message = format!("Could not create iOS Slipstream worker: {failure}");
+                set_error(&error, &message);
+                return ptr::null_mut();
+            }
+        };
+
+        match ready_rx.recv_timeout(Duration::from_secs(75)) {
+            Ok(Ok(())) => Box::into_raw(Box::new(EtuzaIosEngineHandle {
+                input: input_tx,
+                output: Mutex::new(output_rx),
+                pending_output: Mutex::new(None),
+                shutdown: Mutex::new(Some(shutdown_tx)),
+                worker: Mutex::new(Some(worker)),
+                stats,
+                error,
+                mtu: usize::from(mtu),
+            })),
+            Ok(Err(failure)) => {
+                let _ = shutdown_tx.send(());
+                let _ = worker.join();
+                set_error(&error, failure);
+                ptr::null_mut()
+            }
+            Err(std_mpsc::RecvTimeoutError::Timeout) => {
+                let message = "Timed out waiting for iOS Slipstream, SSH/SOCKS5 and packet engine readiness.".to_owned();
+                set_error(&error, &message);
+                let _ = shutdown_tx.send(());
+                let _ = worker.join();
+                ptr::null_mut()
+            }
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                let message = "The iOS Slipstream worker exited before reporting readiness.".to_owned();
                 set_error(&error, &message);
                 let _ = shutdown_tx.send(());
                 let _ = worker.join();
