@@ -167,6 +167,14 @@ pub fn parse_resolver_ips(raw: &str) -> Result<Vec<IpAddr>, String> {
 /// by the outer DNSTT/Slipstream underlay. The underlay resolver receives a
 /// host route through the physical network; normal device DNS must instead
 /// match the TUN split routes and be forwarded by the packet engine over SSH.
+pub fn dns_address_family(addresses: &[IpAddr]) -> &'static str {
+    if !addresses.is_empty() && addresses.iter().all(IpAddr::is_ipv6) {
+        "IPv6"
+    } else {
+        "IPv4"
+    }
+}
+
 pub fn select_tunnel_dns_servers(underlay_resolvers: &[IpAddr]) -> Result<Vec<IpAddr>, String> {
     let use_ipv6 = !underlay_resolvers.is_empty()
         && underlay_resolvers.iter().all(IpAddr::is_ipv6);
@@ -237,6 +245,12 @@ mod tests {
         let selected = select_tunnel_dns_servers(&underlay).unwrap();
         assert!(selected.iter().all(|ip| !underlay.contains(ip)));
         assert!(selected.contains(&"9.9.9.9".parse::<IpAddr>().unwrap()));
+    }
+
+    #[test]
+    fn windows_dns_family_matches_selected_resolver_family() {
+        assert_eq!(dns_address_family(&["1.1.1.1".parse::<IpAddr>().unwrap()]), "IPv4");
+        assert_eq!(dns_address_family(&["2606:4700:4700::1111".parse::<IpAddr>().unwrap()]), "IPv6");
     }
 
     #[test]
@@ -496,6 +510,7 @@ mod windows {
         let index = config.interface_name.parse::<u32>()
             .map_err(|_| "Windows TUN interface index must be numeric.".to_owned())?;
         let dns_values = select_tunnel_dns_servers(&resolvers)?;
+        let dns_family = dns_address_family(&dns_values);
         let dns_list = dns_values.iter().map(|ip| format!("'{}'", ip)).collect::<Vec<_>>().join(",");
 
         for (family, prefix) in [("IPv4", "0.0.0.0/0"), ("IPv6", "::/0")] {
@@ -558,7 +573,7 @@ mod windows {
         let restore_dns = format!(
             "$old4 = @({old_v4}); if ($old4.Count -gt 0) {{ Set-DnsClientServerAddress -InterfaceIndex {index} -AddressFamily IPv4 -ServerAddresses $old4 -ErrorAction Stop }} else {{ Set-DnsClientServerAddress -InterfaceIndex {index} -AddressFamily IPv4 -ResetServerAddresses -ErrorAction Stop }}; $old6 = @({old_v6}); if ($old6.Count -gt 0) {{ Set-DnsClientServerAddress -InterfaceIndex {index} -AddressFamily IPv6 -ServerAddresses $old6 -ErrorAction Stop }} else {{ Set-DnsClientServerAddress -InterfaceIndex {index} -AddressFamily IPv6 -ResetServerAddresses -ErrorAction Stop }}"
         );
-        let dns_set = format!("Set-DnsClientServerAddress -InterfaceIndex {index} -AddressFamily IPv4 -ServerAddresses @({dns_list}) -ErrorAction Stop");
+        let dns_set = format!("Set-DnsClientServerAddress -InterfaceIndex {index} -AddressFamily {dns_family} -ServerAddresses @({dns_list}) -ErrorAction Stop");
         if let Err(error) = lease.apply(
             "powershell.exe",
             &ps_args(&dns_set),
