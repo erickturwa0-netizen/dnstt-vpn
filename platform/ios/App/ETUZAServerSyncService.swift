@@ -12,6 +12,16 @@ final class ETUZAServerSyncService: ObservableObject {
     private let publishableKey = "sb_publishable_t_cOZ0Z0Z9QlIRQF-2YaLA_xJvLHxc8"
     private let profilesURL = URL(string: "https://etuza-tunnel-plus-web.vercel.app/api/server-profiles")!
 
+    init() {
+        if let data = ETUZASecureStore.read("profile-ids"),
+           let ids = try? JSONDecoder().decode([String].self, from: data) {
+            profiles = ids.compactMap { id in
+                guard let stored = ETUZASecureStore.read("profile:\(id)") else { return nil }
+                return try? JSONDecoder().decode(ETUZAServerProfile.self, from: stored)
+            }
+        }
+    }
+
     private struct AuthSession: Decodable {
         let accessToken: String
         let refreshToken: String
