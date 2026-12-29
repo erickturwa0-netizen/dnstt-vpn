@@ -288,6 +288,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             validate_tunnel_config,
             import_etuza_profile,
+            update_servers,
             prepare_linux_tun,
             stop_linux_tun,
             linux_tun_status,
