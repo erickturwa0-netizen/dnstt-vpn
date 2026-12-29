@@ -94,6 +94,7 @@ jobs:
             -scheme ETUZATunnelPlus \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
+            -arch arm64 \
             -derivedDataPath "$RUNNER_TEMP/etuza-ios-derived" \
             CODE_SIGNING_ALLOWED=NO \
             build
