@@ -22,18 +22,35 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         guard
             let tunnelProtocol = protocolConfiguration as? NETunnelProviderProtocol,
             let configuration = tunnelProtocol.providerConfiguration,
-            configuration["transport_ready"] as? Bool == true,
-            let proxyHost = configuration["proxy_host"] as? String,
-            let proxyPort = configuration["proxy_port"] as? Int,
-            let protocolName = configuration["protocol"] as? String
+            let profileID = configuration["profile_id"] as? String,
+            let profileData = ETUZASecureStore.read("profile:\(profileID)"),
+            let profile = try? JSONDecoder().decode(ETUZAServerProfile.self, from: profileData),
+            profile.enabled
         else {
             completionHandler(providerError(
                 code: 1,
-                message: "The ETUZA transport service is not ready. Start DNSTT/SSH or Slipstream/SSH before enabling the iOS tunnel."
+                message: "The selected ETUZA server profile is missing, disabled, or unavailable in the shared Keychain."
             ))
             return
         }
 
+        guard configuration["transport_ready"] as? Bool == true else {
+            completionHandler(providerError(
+                code: 2,
+                message: "The selected server profile is saved, but its in-extension DNSTT/SSH or Slipstream/SSH transport is not ready. The VPN has not changed system routes."
+            ))
+            return
+        }
+
+        guard
+            let proxyHost = configuration["proxy_host"] as? String,
+            let proxyPort = configuration["proxy_port"] as? Int
+        else {
+            completionHandler(providerError(code: 3, message: "The local SOCKS5 endpoint is missing from the VPN configuration."))
+            return
+        }
+
+        let protocolName = profile.tunnelType
         let selectedProtocol: UInt8
         switch protocolName {
         case "dnstt_ssh":
@@ -41,7 +58,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case "slipstream_ssh":
             selectedProtocol = 1
         default:
-            completionHandler(providerError(code: 2, message: "Unsupported ETUZA tunnel protocol."))
+            completionHandler(providerError(code: 4, message: "Unsupported ETUZA tunnel protocol."))
             return
         }
 
@@ -82,7 +99,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         ipv6.includedRoutes = [NEIPv6Route.default()]
         settings.ipv6Settings = ipv6
 
-        let dns = NEDNSSettings(servers: ["8.8.8.8"])
+        let dnsServer = normalizedResolverAddress(profile.dnsResolver)
+        let dns = NEDNSSettings(servers: [dnsServer])
         dns.matchDomains = [""]
         settings.dnsSettings = dns
         settings.mtu = NSNumber(value: mtu)
@@ -119,7 +137,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         packetPollTimer = nil
         stopEngine()
         logger.info("ETUZA Packet Tunnel stopped, reason=\(reason.rawValue)")
-        completionHandler()
+        // Explicitly restore the previous interface, DNS and route settings.
+        setTunnelNetworkSettings(nil) { _ in
+            completionHandler()
+        }
     }
 
     private func startPacketFlow() {
@@ -204,6 +225,31 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         guard let handle = engine else { return }
         engine = nil
         etuza_ios_engine_stop(handle)
+    }
+
+    private func normalizedResolverAddress(_ rawValue: String?) -> String {
+        var value = (rawValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.lowercased().hasPrefix("udp://") {
+            value = String(value.dropFirst(6))
+        }
+        if value.hasPrefix("["), let closing = value.firstIndex(of: "]") {
+            value = String(value[value.index(after: value.startIndex)..<closing])
+        } else if value.filter({ $0 == ":" }).count == 1,
+                  let separator = value.lastIndex(of: ":"),
+                  value[value.index(after: separator)...].allSatisfy(\.isNumber) {
+            value = String(value[..<separator])
+        }
+
+        var ipv4 = in_addr()
+        if value.withCString({ inet_pton(AF_INET, $0, &ipv4) }) == 1 {
+            return value
+        }
+        var ipv6 = in6_addr()
+        if value.withCString({ inet_pton(AF_INET6, $0, &ipv6) }) == 1 {
+            return value
+        }
+        logger.warning("ETUZA DNS resolver is not an IP address; using 8.8.8.8 fallback")
+        return "8.8.8.8"
     }
 
     private func providerError(code: Int, message: String) -> NSError {
