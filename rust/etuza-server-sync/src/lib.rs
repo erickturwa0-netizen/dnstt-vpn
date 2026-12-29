@@ -40,6 +40,57 @@ struct RemoteProfile {
     enabled: bool,
     #[serde(default)]
     access_code_required: bool,
+    public_key: Option<String>,
+    ssh_username: Option<String>,
+    ssh_password: Option<String>,
+    slipstream_connection_method: Option<String>,
+    slipstream_socks_username: Option<String>,
+    slipstream_socks_password: Option<String>,
+    #[serde(default)]
+    authoritative_mode: bool,
+    #[serde(default = "default_true")]
+    auto_tune: bool,
+    #[serde(default = "default_keep_alive")]
+    slipstream_keep_alive_interval: u32,
+    #[serde(default = "default_idle_timeout")]
+    slipstream_idle_timeout_seconds: u32,
+    slipstream_congestion_control: Option<String>,
+    #[serde(default)]
+    slipstream_gso: bool,
+    #[serde(default = "default_grace")]
+    access_grace_seconds: u32,
+}
+
+fn default_true() -> bool { true }
+fn default_keep_alive() -> u32 { 5000 }
+fn default_idle_timeout() -> u32 { 1800 }
+fn default_grace() -> u32 { 25 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredServerProfile {
+    pub id: String,
+    pub name: String,
+    pub tunnel_type: String,
+    pub host: String,
+    pub port: u16,
+    pub ssh_port: u16,
+    pub domain: Option<String>,
+    pub public_key: Option<String>,
+    pub dns_transport: String,
+    pub dns_resolver: Option<String>,
+    pub ssh_username: Option<String>,
+    pub ssh_password: Option<String>,
+    pub slipstream_connection_method: Option<String>,
+    pub slipstream_socks_username: Option<String>,
+    pub slipstream_socks_password: Option<String>,
+    pub authoritative_mode: bool,
+    pub auto_tune: bool,
+    pub slipstream_keep_alive_interval: u32,
+    pub slipstream_idle_timeout_seconds: u32,
+    pub slipstream_congestion_control: Option<String>,
+    pub slipstream_gso: bool,
+    pub access_code_required: bool,
+    pub access_grace_seconds: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +108,9 @@ pub struct ServerProfileSummary {
 
 pub struct ServerSyncResult {
     pub profiles: Vec<ServerProfileSummary>,
+    /// Full profile payload, including credentials, for native secure storage.
+    /// Never serialize this field to the desktop WebView.
+    pub secure_profiles: Vec<StoredServerProfile>,
     pub refresh_token: String,
 }
 
@@ -192,32 +246,61 @@ pub async fn fetch_enabled_profiles(
     let envelope: ProfilesEnvelope = serde_json::from_str(&body)
         .map_err(|error| format!("ETUZA website returned invalid server profile data: {error}"))?;
 
-    let profiles = envelope
-        .profiles
-        .into_iter()
-        .filter(|profile| {
-            profile.enabled
-                && is_supported_tunnel(&profile.tunnel_type)
-                && profile.dns_transport.eq_ignore_ascii_case("udp")
-                && !profile.id.is_empty()
-                && !profile.name.trim().is_empty()
-                && !profile.host.trim().is_empty()
-        })
-        .map(|profile| ServerProfileSummary {
+    let mut profiles = Vec::new();
+    let mut secure_profiles = Vec::new();
+    for profile in envelope.profiles {
+        if !profile.enabled
+            || !is_supported_tunnel(&profile.tunnel_type)
+            || !profile.dns_transport.eq_ignore_ascii_case("udp")
+            || profile.id.is_empty()
+            || profile.name.trim().is_empty()
+            || profile.host.trim().is_empty()
+        {
+            continue;
+        }
+
+        let ssh_port = if profile.ssh_port == 0 { 22 } else { profile.ssh_port };
+        profiles.push(ServerProfileSummary {
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+            tunnel_type: profile.tunnel_type.clone(),
+            host: profile.host.clone(),
+            port: profile.port,
+            ssh_port,
+            domain: profile.domain.clone(),
+            dns_resolver: profile.dns_resolver.clone(),
+            access_code_required: profile.access_code_required,
+        });
+        secure_profiles.push(StoredServerProfile {
             id: profile.id,
             name: profile.name,
             tunnel_type: profile.tunnel_type,
             host: profile.host,
             port: profile.port,
-            ssh_port: if profile.ssh_port == 0 { 22 } else { profile.ssh_port },
+            ssh_port,
             domain: profile.domain,
+            public_key: profile.public_key,
+            dns_transport: profile.dns_transport,
             dns_resolver: profile.dns_resolver,
+            ssh_username: profile.ssh_username,
+            ssh_password: profile.ssh_password,
+            slipstream_connection_method: profile.slipstream_connection_method,
+            slipstream_socks_username: profile.slipstream_socks_username,
+            slipstream_socks_password: profile.slipstream_socks_password,
+            authoritative_mode: profile.authoritative_mode,
+            auto_tune: profile.auto_tune,
+            slipstream_keep_alive_interval: profile.slipstream_keep_alive_interval,
+            slipstream_idle_timeout_seconds: profile.slipstream_idle_timeout_seconds,
+            slipstream_congestion_control: profile.slipstream_congestion_control,
+            slipstream_gso: profile.slipstream_gso,
             access_code_required: profile.access_code_required,
-        })
-        .collect();
+            access_grace_seconds: profile.access_grace_seconds,
+        });
+    }
 
     Ok(ServerSyncResult {
         profiles,
+        secure_profiles,
         refresh_token: session.refresh_token,
     })
 }
