@@ -43,6 +43,14 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.0"
+
+      - name: Install transport build dependencies
+        run: brew install cmake ninja pkg-config nasm
+
       - name: Install Rust targets for both Mac architectures
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -63,6 +71,42 @@ jobs:
       - name: Install frontend dependencies
         working-directory: desktop/macos
         run: npm install
+
+      - name: Build universal DNSTT and Slipstream transport binaries
+        env:
+          PICOQUIC_AUTO_BUILD: "1"
+          BUILD_TYPE: Release
+        run: |
+          set -euo pipefail
+          mkdir -p desktop/macos/src-tauri/binaries
+          DNSTT_SRC="$RUNNER_TEMP/etuza-dnstt"
+          git init "$DNSTT_SRC"
+          git -C "$DNSTT_SRC" remote add origin https://github.com/dnstt-xyz/dnstt_xyz_app.git
+          git -C "$DNSTT_SRC" fetch --depth 1 origin 8155cde0353433646aceacca1414913fc9a304a7
+          git -C "$DNSTT_SRC" checkout --detach FETCH_HEAD
+          (
+            cd "$DNSTT_SRC/go_src"
+            GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/dnstt-arm64" ./dnstt-client
+            GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/dnstt-x86_64" ./dnstt-client
+          )
+          lipo -create "$RUNNER_TEMP/dnstt-arm64" "$RUNNER_TEMP/dnstt-x86_64" -output desktop/macos/src-tauri/binaries/dnstt-client
+
+          SLIPSTREAM_SRC="$RUNNER_TEMP/etuza-slipstream"
+          git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git "$SLIPSTREAM_SRC"
+          git -C "$SLIPSTREAM_SRC" fetch --depth 1 origin 7de506b222c83ae97a19a618e33fe26899af1bd5
+          git -C "$SLIPSTREAM_SRC" checkout --detach 7de506b222c83ae97a19a618e33fe26899af1bd5
+          git -C "$SLIPSTREAM_SRC" submodule update --init --recursive
+          (
+            cd "$SLIPSTREAM_SRC"
+            cargo build --release --locked --target aarch64-apple-darwin -p slipstream-client --features openssl-vendored,picoquic-minimal-build
+            cargo build --release --locked --target x86_64-apple-darwin -p slipstream-client --features openssl-vendored,picoquic-minimal-build
+          )
+          lipo -create \
+            "$SLIPSTREAM_SRC/target/aarch64-apple-darwin/release/slipstream-client" \
+            "$SLIPSTREAM_SRC/target/x86_64-apple-darwin/release/slipstream-client" \
+            -output desktop/macos/src-tauri/binaries/slipstream-client
+          chmod 755 desktop/macos/src-tauri/binaries/dnstt-client desktop/macos/src-tauri/binaries/slipstream-client
+          file desktop/macos/src-tauri/binaries/dnstt-client desktop/macos/src-tauri/binaries/slipstream-client
 
       - name: Generate ETUZA macOS application icons
         working-directory: desktop/macos
