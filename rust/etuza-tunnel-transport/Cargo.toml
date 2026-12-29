@@ -10,4 +10,3 @@ log = "0.4"
 tokio = { version = "1", features = ["full"] }
 
 etuza-tunnel-core = { path = "../etuza-tunnel-core" }
-etuza-server-sync = { path = "../etuza-server-sync" }
