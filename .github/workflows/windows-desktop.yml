@@ -144,6 +144,16 @@ jobs:
           $env:PKG_CONFIG = $pkgconfExe
           $env:PKG_CONFIG_EXECUTABLE = $pkgconfExe
           $env:PATH = (Split-Path $pkgconfExe) + ";" + $env:PATH
+          # Let the x64-hosted pkgconf executable read the matching target
+          # triplet's OpenSSL .pc metadata for x86, x64 or ARM64.
+          $tripletPkgConfigDirs = @(
+            (Join-Path $vcpkgRoot "installed/$env:VCPKG_TRIPLET/lib/pkgconfig"),
+            (Join-Path $vcpkgRoot "installed/$env:VCPKG_TRIPLET/share/pkgconfig")
+          ) | Where-Object { Test-Path $_ }
+          if ($tripletPkgConfigDirs.Count -eq 0) {
+            throw "No pkg-config metadata directory found for $env:VCPKG_TRIPLET."
+          }
+          $env:PKG_CONFIG_PATH = $tripletPkgConfigDirs -join ";"
 
           $slipstreamSrc = Join-Path $env:RUNNER_TEMP "etuza-slipstream"
           git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git $slipstreamSrc
