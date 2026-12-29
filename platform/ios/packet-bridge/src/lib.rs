@@ -214,7 +214,7 @@ pub unsafe extern "C" fn etuza_ios_engine_start(
 ///
 /// The DNS underlay client must already be running in this process and expose
 /// its local TCP listener on 127.0.0.1:transport_port. SSH host-key pinning is
-/// mandatory. protocol: 0 = DNSTT + SSH, 1 = Slipstream + SSH.
+/// optional; a null or empty fingerprint preserves the existing login flow. protocol: 0 = DNSTT + SSH, 1 = Slipstream + SSH.
 ///
 /// This function waits until SSH authentication and the packet-engine startup
 /// have succeeded before returning a handle. It never sets Network Extension
@@ -427,7 +427,6 @@ pub unsafe extern "C" fn etuza_ios_engine_start_slipstream(
             || domain.is_null()
             || ssh_username.is_null()
             || ssh_password.is_null()
-            || expected_host_key_sha256.is_null()
             || (authoritative_mode != 0 && authoritative_mode != 1)
             || resolver_port == 0
             || keep_alive_interval == 0
