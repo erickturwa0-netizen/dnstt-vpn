@@ -115,6 +115,10 @@ jobs:
             throw "DNSTT or Slipstream desktop binary is missing."
           }
 
+      - name: Validate desktop WebView JavaScript
+        working-directory: desktop/windows
+        run: node --check ui/main.js
+
       - name: Generate ETUZA application icons
         working-directory: desktop/windows
         run: npm run tauri -- icon app-icon.svg --output src-tauri/icons
