@@ -3,17 +3,32 @@ import Security
 
 enum ETUZASecureStore {
     private static let service = "com.etuza.tunnelplus.server-sync"
-    private static let accessGroup = "$(AppIdentifierPrefix)com.etuza.tunnelplus.shared"
 
-    static func read(_ account: String) -> Data? {
-        let query: [String: Any] = [
+    private static var sharedAccessGroup: String? {
+        guard
+            let group = Bundle.main.object(forInfoDictionaryKey: "ETUZASharedKeychainAccessGroup") as? String,
+            !group.isEmpty,
+            !group.contains("$(")
+        else {
+            return nil
+        }
+        return group
+    }
+
+    private static func query(for account: String) -> [String: Any]? {
+        guard let accessGroup = sharedAccessGroup else { return nil }
+        return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccessGroup as String: accessGroup,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
+            kSecAttrAccount as String: account
         ]
+    }
+
+    static func read(_ account: String) -> Data? {
+        guard var query = query(for: account) else { return nil }
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else {
             return nil
@@ -22,12 +37,13 @@ enum ETUZASecureStore {
     }
 
     static func write(_ data: Data, account: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccessGroup as String: accessGroup,
-            kSecAttrAccount as String: account
-        ]
+        guard let query = query(for: account) else {
+            throw NSError(
+                domain: "ETUZASecureStore",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "The shared ETUZA Keychain access group is missing from this app build."]
+            )
+        }
         let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
@@ -46,11 +62,13 @@ enum ETUZASecureStore {
     }
 
     static func delete(_ account: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
+        guard let query = query(for: account) else {
+            throw NSError(
+                domain: "ETUZASecureStore",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "The shared ETUZA Keychain access group is missing from this app build."]
+            )
+        }
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
