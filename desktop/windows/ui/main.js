@@ -4,6 +4,20 @@ const fileInput = document.querySelector("#etuza-file");
 const importButton = document.querySelector("#import-etuza");
 const exportButton = document.querySelector("#export-etuza");
 const profileStatus = document.querySelector("#profile-status");
+const connectButton = document.querySelector("#connect");
+const disconnectButton = document.querySelector("#disconnect");
+const connectionStatus = document.querySelector("#connection-status");
+const downloadValue = document.querySelector("#download");
+const uploadValue = document.querySelector("#upload");
+const adapterPrepareButton =
+  document.querySelector("#prepare-tun") ||
+  document.querySelector("#prepare-wintun") ||
+  document.querySelector("#prepare-utun");
+const adapterStopButton =
+  document.querySelector("#stop-tun") ||
+  document.querySelector("#stop-wintun") ||
+  document.querySelector("#stop-utun");
+
 const prepareWintunButton = document.querySelector("#prepare-wintun");
 const stopWintunButton = document.querySelector("#stop-wintun");
 const wintunStatus = document.querySelector("#wintun-status");
@@ -167,20 +181,6 @@ stopWintunButton.addEventListener("click", async () => {
   }
 });
 
-
-const connectButton = document.querySelector("#connect");
-const disconnectButton = document.querySelector("#disconnect");
-const connectionStatus = document.querySelector("#connection-status");
-const downloadValue = document.querySelector("#download");
-const uploadValue = document.querySelector("#upload");
-const adapterPrepareButton =
-  document.querySelector("#prepare-tun") ||
-  document.querySelector("#prepare-wintun") ||
-  document.querySelector("#prepare-utun");
-const adapterStopButton =
-  document.querySelector("#stop-tun") ||
-  document.querySelector("#stop-wintun") ||
-  document.querySelector("#stop-utun");
 
 function updateConnectionControls() {
   const selected = websiteProfiles.some((profile) => profile.id === websiteServerPicker.value);
