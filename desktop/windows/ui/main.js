@@ -26,6 +26,10 @@ const updateServersButton = document.querySelector("#update-servers");
 const websiteServerPicker = document.querySelector("#website-server-picker");
 const websiteServerStatus = document.querySelector("#website-server-status");
 let websiteProfiles = [];
+let websiteSyncBusy = false;
+let tunnelConnected = false;
+let tunnelBusy = false;
+let statsTimer = null;
 
 function setSelectedWebsiteServer() {
   const selected = websiteProfiles.find((profile) => profile.id === websiteServerPicker.value);
@@ -34,10 +38,12 @@ function setSelectedWebsiteServer() {
     return;
   }
   server.textContent = selected.name + " · " + selected.host + ":" + (selected.ssh_port || 22);
+  updateConnectionControls();
 }
 
 async function syncWebsiteServers({ silent = false } = {}) {
-  if (updateServersButton.disabled) return;
+  if (tunnelConnected || tunnelBusy || websiteSyncBusy) return;
+  websiteSyncBusy = true;
   updateServersButton.disabled = true;
   updateServersButton.textContent = "UPDATING...";
   websiteServerStatus.textContent = "Connecting securely to ETUZA website...";
@@ -77,8 +83,9 @@ async function syncWebsiteServers({ silent = false } = {}) {
     websiteServerStatus.textContent = "Server update failed: " + String(error);
     if (!silent) server.textContent = "Website sync failed";
   } finally {
-    updateServersButton.disabled = false;
+    websiteSyncBusy = false;
     updateServersButton.textContent = "UPDATE SERVERS";
+    updateConnectionControls();
   }
 }
 
@@ -154,3 +161,110 @@ stopWintunButton.addEventListener("click", async () => {
     wintunStatus.textContent = "Could not stop Wintun session: " + String(error);
   }
 });
+
+
+const connectButton = document.querySelector("#connect");
+const disconnectButton = document.querySelector("#disconnect");
+const connectionStatus = document.querySelector("#connection-status");
+const downloadValue = document.querySelector("#download");
+const uploadValue = document.querySelector("#upload");
+
+function updateConnectionControls() {
+  const selected = websiteProfiles.some((profile) => profile.id === websiteServerPicker.value);
+  connectButton.disabled = !selected || tunnelConnected || tunnelBusy || websiteSyncBusy;
+  disconnectButton.disabled = !tunnelConnected || tunnelBusy;
+  websiteServerPicker.disabled = websiteProfiles.length === 0 || tunnelConnected || tunnelBusy;
+  updateServersButton.disabled = tunnelConnected || tunnelBusy || websiteSyncBusy;
+  if (prepareTunButton) prepareTunButton.disabled = tunnelConnected || tunnelBusy;
+  if (stopTunButton) stopTunButton.disabled = tunnelConnected || tunnelBusy || !stopTunButton.dataset.ready;
+  if (prepareWintunButton) prepareWintunButton.disabled = tunnelConnected || tunnelBusy;
+  if (stopWintunButton) stopWintunButton.disabled = tunnelConnected || tunnelBusy || !stopWintunButton.dataset.ready;
+  if (prepareUtunButton) prepareUtunButton.disabled = tunnelConnected || tunnelBusy;
+  if (stopUtunButton) stopUtunButton.disabled = tunnelConnected || tunnelBusy || !stopUtunButton.dataset.ready;
+}
+
+function formatBytes(value) {
+  const bytes = Math.max(0, Number(value) || 0);
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  return (bytes / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+}
+
+async function refreshTunnelStats() {
+  if (!tunnelConnected) return;
+  try {
+    const stats = await nativeInvoke()("windows_tunnel_stats");
+    if (!stats) return;
+    downloadValue.textContent = formatBytes(stats.downloaded_bytes);
+    uploadValue.textContent = formatBytes(stats.uploaded_bytes);
+    connectionStatus.textContent =
+      "TCP connections: " + (stats.tcp_connections || 0) +
+      " · failures: " + (stats.tcp_failures || 0) +
+      " · DNS queries: " + (stats.dns_queries || 0) +
+      " · DNS failures: " + (stats.dns_failures || 0) +
+      " · unsupported UDP: " + (stats.unsupported_udp_packets || 0);
+  } catch (error) {
+    connectionStatus.textContent = "Traffic counters unavailable: " + String(error);
+  }
+}
+
+connectButton.addEventListener("click", async () => {
+  if (tunnelConnected || tunnelBusy) return;
+  const profileId = websiteServerPicker.value;
+  if (!profileId) {
+    connectionStatus.textContent = "Select an enabled server profile first.";
+    return;
+  }
+
+  tunnelBusy = true;
+  status.textContent = "Connecting · starting DNS tunnel, SSH and packet engine...";
+  connectionStatus.textContent = "Validating server profile and starting the complete VPN data path...";
+  updateConnectionControls();
+
+  try {
+    const result = await nativeInvoke()("connect_windows_tunnel", { profileId });
+    tunnelConnected = true;
+    status.textContent = "CONNECTED · ETUZA Tunnel Plus";
+    connectionStatus.textContent = result;
+    if (statsTimer) clearInterval(statsTimer);
+    await refreshTunnelStats();
+    statsTimer = setInterval(() => void refreshTunnelStats(), 1000);
+  } catch (error) {
+    tunnelConnected = false;
+    status.textContent = "DISCONNECTED · connection failed";
+    connectionStatus.textContent = "Connection failed: " + String(error);
+  } finally {
+    tunnelBusy = false;
+    updateConnectionControls();
+  }
+});
+
+disconnectButton.addEventListener("click", async () => {
+  if (!tunnelConnected || tunnelBusy) return;
+  tunnelBusy = true;
+  status.textContent = "DISCONNECTING · stopping packet engine and restoring routes...";
+  connectionStatus.textContent = "Stopping SSH and DNS transport, then restoring the original DNS and routes...";
+  updateConnectionControls();
+
+  try {
+    const result = await nativeInvoke()("disconnect_windows_tunnel");
+    tunnelConnected = false;
+    status.textContent = "DISCONNECTED · ETUZA Tunnel Plus";
+    connectionStatus.textContent = result;
+    if (statsTimer) {
+      clearInterval(statsTimer);
+      statsTimer = null;
+    }
+    downloadValue.textContent = "0 B";
+    uploadValue.textContent = "0 B";
+  } catch (error) {
+    connectionStatus.textContent = "Disconnect needs attention: " + String(error);
+    status.textContent = "DISCONNECT WARNING · check route cleanup";
+  } finally {
+    tunnelBusy = false;
+    updateConnectionControls();
+  }
+});
+
+updateConnectionControls();
