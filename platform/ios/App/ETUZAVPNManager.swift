@@ -2,21 +2,52 @@ import Foundation
 import NetworkExtension
 import Combine
 
-/// Persists and reads the iOS Packet Tunnel VPN configuration.
-///
-/// This installs only the Network Extension configuration. It deliberately
-/// does not start the tunnel until the matching in-extension transport service
-/// (DNSTT + SSH or Slipstream + SSH) has passed its SOCKS5 readiness check.
+/// Owns the containing app's saved Network Extension configuration and status.
 @MainActor
 final class ETUZAVPNManager: ObservableObject {
     static let providerBundleIdentifier = "com.etuza.tunnelplus.ios.PacketTunnel"
 
     @Published private(set) var statusMessage = "VPN profile has not been added to iOS Settings."
     @Published private(set) var isConfiguring = false
+    @Published private(set) var isStarting = false
     @Published private(set) var installedProfileID: String?
     @Published private(set) var tunnelStatus: NEVPNStatus = .invalid
 
     private var manager: NETunnelProviderManager?
+    private var statusObserver: NSObjectProtocol?
+
+    init() {
+        statusObserver = NotificationCenter.default.addObserver(
+            forName: .NEVPNStatusDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshStatus()
+            }
+        }
+    }
+
+    deinit {
+        if let statusObserver {
+            NotificationCenter.default.removeObserver(statusObserver)
+        }
+    }
+
+    var isConnected: Bool {
+        tunnelStatus == .connected || tunnelStatus == .connecting || tunnelStatus == .reasserting
+    }
+
+    var canStart: Bool {
+        manager != nil &&
+        installedProfileID != nil &&
+        !isConfiguring &&
+        !isStarting &&
+        tunnelStatus != .connected &&
+        tunnelStatus != .connecting &&
+        tunnelStatus != .reasserting &&
+        tunnelStatus != .disconnecting
+    }
 
     func refreshStatus() async {
         do {
@@ -63,14 +94,10 @@ final class ETUZAVPNManager: ObservableObject {
             tunnelProtocol.providerBundleIdentifier = Self.providerBundleIdentifier
             tunnelProtocol.serverAddress = profile.name
 
-            // Never put SSH or SOCKS passwords in Network Extension preferences.
-            // The extension is not allowed to start until native transport is ready.
+            // The extension loads credentials from the shared Keychain using this ID.
+            // SSH passwords and SOCKS credentials are never copied into preferences.
             tunnelProtocol.providerConfiguration = [
                 "profile_id": profile.id as NSString,
-                "protocol": profile.tunnelType as NSString,
-                "transport_ready": NSNumber(value: false),
-                "proxy_host": "127.0.0.1" as NSString,
-                "proxy_port": NSNumber(value: 10880),
                 "mtu": NSNumber(value: 1400)
             ]
 
@@ -83,14 +110,48 @@ final class ETUZAVPNManager: ObservableObject {
             self.manager = manager
             installedProfileID = profile.id
             tunnelStatus = manager.connection.status
-            statusMessage = "iOS VPN profile saved for \(profile.name). Transport is not ready; VPN connection remains disabled."
+            statusMessage = "VPN profile saved for \(profile.name). Press CONNECT to start its in-process DNSTT/SSH or Slipstream/SSH transport."
         } catch {
             statusMessage = "Could not save iOS VPN profile: \(error.localizedDescription)"
         }
     }
 
+    func connect() {
+        guard canStart, let manager else { return }
+        isStarting = true
+        do {
+            try manager.connection.startVPNTunnel()
+            tunnelStatus = manager.connection.status
+            statusMessage = "iOS accepted the connection request. Starting the DNS tunnel, SSH and packet engine..."
+        } catch {
+            statusMessage = "Could not start ETUZA VPN: \(error.localizedDescription)"
+            isStarting = false
+            return
+        }
+
+        Task {
+            // Keep the screen current while the OS starts the extension.
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(500))
+                await refreshStatus()
+                if tunnelStatus != .connecting { break }
+            }
+            isStarting = false
+        }
+    }
+
+    func disconnect() {
+        guard let manager else { return }
+        manager.connection.stopVPNTunnel()
+        statusMessage = "Disconnect requested. iOS is stopping the Packet Tunnel and restoring network settings..."
+    }
+
     func removeConfiguration() async {
         guard let manager else { return }
+        guard manager.connection.status == .disconnected || manager.connection.status == .invalid else {
+            statusMessage = "Disconnect ETUZA VPN before removing its iOS profile."
+            return
+        }
         do {
             try await manager.removeFromPreferences()
             self.manager = nil
@@ -109,13 +170,13 @@ final class ETUZAVPNManager: ObservableObject {
         case .disconnected:
             return "VPN profile is installed and disconnected."
         case .connecting:
-            return "iOS is connecting the Packet Tunnel extension."
+            return "iOS is starting ETUZA Packet Tunnel."
         case .connected:
-            return "iOS reports the Packet Tunnel extension as connected. Traffic tests are still required."
+            return "ETUZA Packet Tunnel reports connected. Verify real traffic on the iPhone/iPad."
         case .reasserting:
-            return "iOS is re-establishing the Packet Tunnel connection."
+            return "ETUZA is re-establishing the tunnel."
         case .disconnecting:
-            return "iOS is disconnecting the Packet Tunnel extension."
+            return "ETUZA is disconnecting and restoring the previous network settings."
         @unknown default:
             return "iOS VPN status is unavailable."
         }
