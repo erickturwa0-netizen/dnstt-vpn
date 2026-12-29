@@ -38,10 +38,15 @@ impl DesktopTunnelConfig {
         {
             return Err("This desktop transport currently supports Slipstream + SSH, not the separate raw-SOCKS-over-Slipstream profile mode.".to_owned());
         }
-        let resolver = profile.dns_resolver.as_deref()
+        let resolver_value = profile.dns_resolver.as_deref()
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "The selected server profile has no DNS resolver.".to_owned())?
             .trim()
+            .to_owned();
+        let resolver = resolver_value
+            .strip_prefix("udp://")
+            .or_else(|| resolver_value.strip_prefix("UDP://"))
+            .unwrap_or(&resolver_value)
             .to_owned();
         let domain = profile.domain.as_deref()
             .filter(|value| !value.trim().is_empty())
@@ -81,7 +86,15 @@ impl DesktopTunnelConfig {
                 )
             }
             "slipstream_ssh" => {
-                let keepalive = u16::try_from(profile.slipstream_keep_alive_interval.max(1))
+                // The website stores this setting in milliseconds; Slipstream
+                // CLI interprets --keep-alive-interval as seconds.
+                let keepalive_ms = profile.slipstream_keep_alive_interval.max(1);
+                let keepalive_seconds = keepalive_ms
+                    .saturating_add(999)
+                    .checked_div(1000)
+                    .unwrap_or(1)
+                    .max(1);
+                let keepalive_seconds = u16::try_from(keepalive_seconds)
                     .map_err(|_| "Slipstream keepalive interval is outside the supported range.".to_owned())?;
                 (
                     TunnelProtocol::SlipstreamSsh,
@@ -89,7 +102,7 @@ impl DesktopTunnelConfig {
                         resolver: resolver.clone(),
                         domain,
                         authoritative: profile.authoritative_mode,
-                        keepalive_interval_ms: keepalive,
+                        keepalive_interval_seconds: keepalive_seconds,
                         congestion_control: profile.slipstream_congestion_control.clone().unwrap_or_else(|| "auto".to_owned()),
                     },
                     2223,
