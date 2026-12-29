@@ -12,6 +12,7 @@ on:
       - "rust/etuza-tunnel-core/**"
       - "rust/etuza-server-sync/**"
       - "rust/etuza-tunnel-transport/**"
+      - "scripts/prepare_slipstream_ios.py"
       - ".github/workflows/ios-packet-tunnel.yml"
   pull_request:
     branches:
