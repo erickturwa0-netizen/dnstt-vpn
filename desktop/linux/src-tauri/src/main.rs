@@ -261,7 +261,7 @@ async fn disconnect_linux_tunnel(
     let mut tun = tun_state.0.lock()
         .map_err(|_| "linux TUN state is unavailable.")?;
     if let Some(device) = tun.take() {
-        if let Err(error) = etuza_tunnel_core::device::PacketDevice::shutdown(&*device); {
+        if let Err(error) = etuza_tunnel_core::device::PacketDevice::shutdown(&*device) {
             cleanup_errors.push(format!("TUN shutdown: {error}"));
         }
     }
