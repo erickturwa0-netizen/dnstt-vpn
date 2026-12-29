@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ServerProfilesView: View {
     @StateObject private var sync = ETUZAServerSyncService()
+    @StateObject private var vpnManager = ETUZAVPNManager()
 
     var body: some View {
         NavigationStack {
@@ -43,6 +44,11 @@ struct ServerProfilesView: View {
                     .foregroundStyle(sync.statusMessage.hasPrefix("Server update failed") ? .red : .secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
+                Text(vpnManager.statusMessage)
+                    .font(.footnote)
+                    .foregroundStyle(vpnManager.statusMessage.localizedCaseInsensitiveContains("could not") ? .red : .secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
                 List {
                     Section("AVAILABLE SERVERS · \(sync.profiles.count)") {
                         if sync.profiles.isEmpty {
@@ -75,6 +81,18 @@ struct ServerProfilesView: View {
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
+                                    Button {
+                                        Task { await vpnManager.installConfiguration(for: profile) }
+                                    } label: {
+                                        Label(
+                                            vpnManager.isConfiguring ? "SAVING VPN PROFILE..." :
+                                                (vpnManager.installedProfileID == profile.id ? "UPDATE VPN PROFILE" : "ADD VPN PROFILE"),
+                                            systemImage: "shield.lefthalf.filled"
+                                        )
+                                        .font(.caption.bold())
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .disabled(vpnManager.isConfiguring)
                                 }
                                 .padding(.vertical, 5)
                             }
@@ -87,15 +105,22 @@ struct ServerProfilesView: View {
                     Text("Server list is synchronized from the ETUZA admin website.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text("VPN connection will be enabled after the iOS tunnel transport is integrated and tested.")
+                    Text("Adding a VPN profile saves it to iOS Settings. Connect remains disabled until the DNSTT/SSH or Slipstream/SSH transport is running inside the Packet Tunnel extension and has passed packet tests.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
+                    if vpnManager.installedProfileID != nil {
+                        Button("REMOVE ETUZA VPN PROFILE", role: .destructive) {
+                            Task { await vpnManager.removeConfiguration() }
+                        }
+                        .font(.caption.bold())
+                    }
                 }
             }
             .padding(.horizontal)
             .navigationBarTitleDisplayMode(.inline)
             .task {
+                await vpnManager.refreshStatus()
                 if sync.lastUpdated == nil {
                     await sync.updateServers()
                 }
