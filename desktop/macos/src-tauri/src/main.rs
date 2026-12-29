@@ -86,9 +86,6 @@ async fn update_servers() -> Result<Vec<etuza_server_sync::ServerProfileSummary>
     Ok(result.profiles)
 }
 
-    Ok(result.profiles)
-}
-
 /// Open an ephemeral macOS utun packet interface. This does not configure
 /// addresses, DNS, gateways or routes and does not redirect internet traffic.
 #[cfg(target_os = "macos")]
