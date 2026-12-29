@@ -18,6 +18,9 @@ on:
       - "desktop/windows/src-tauri/wintun.dll"
       - "android/app/src/main/rust/etuza-tun2socks/**"
       - ".github/workflows/windows-desktop.yml"
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: read
