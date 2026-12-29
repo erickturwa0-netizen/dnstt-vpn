@@ -59,13 +59,19 @@ targets:
         HEADER_SEARCH_PATHS:
           - "$(inherited)"
           - "$(SRCROOT)/packet-bridge/include"
+          - "$(SRCROOT)/dnstt-bridge/include"
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
         LIBRARY_SEARCH_PATHS[sdk=iphoneos*]:
+          - "$(SRCROOT)/build/iphoneos"
           - "$(SRCROOT)/build/iphoneos"
         LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]:
           - "$(SRCROOT)/build/iphonesimulator"
         OTHER_LDFLAGS:
           - "$(inherited)"
           - "-letuza_ios_packet_bridge"
+        OTHER_LDFLAGS[sdk=iphoneos*]:
+          - "$(inherited)"
+          - "-letuza_ios_packet_bridge"
+          - "-letuza_ios_dnstt"
