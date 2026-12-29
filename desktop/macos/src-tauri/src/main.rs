@@ -65,34 +65,26 @@ fn import_etuza_profile(app: tauri::AppHandle, json: String) -> Result<String, S
 /// Pull enabled VPN profiles from the ETUZA website. Only public profile
 /// metadata is passed to the WebView; SSH/SOCKS5 secrets are never persisted.
 #[tauri::command]
-async fn update_servers(
-    app: tauri::AppHandle,
-) -> Result<Vec<etuza_server_sync::ServerProfileSummary>, String> {
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("Could not resolve ETUZA app data folder: {error}"))?;
-    fs::create_dir_all(&app_data_dir)
-        .map_err(|error| format!("Could not create ETUZA app data folder: {error}"))?;
-
-    // This is a low-privilege anonymous Supabase session, not an admin login.
-    // It can only read enabled VPN profiles through the website API.
-    let session_path = app_data_dir.join("server-sync-refresh-token");
-    let refresh_token = fs::read_to_string(&session_path)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
+async fn update_servers() -> Result<Vec<etuza_server_sync::ServerProfileSummary>, String> {
+    // Store the refresh token in the operating system's native secure credential
+    // store, not in a plaintext file or WebView local storage.
+    let credential = keyring::Entry::new("ETUZA Tunnel Plus", "server-sync-refresh-token")
+        .map_err(|error| format!("Could not open the operating-system credential store: {error}"))?;
+    let refresh_token = match credential.get_password() {
+        Ok(value) => Some(value),
+        Err(keyring::Error::NoEntry) => None,
+        Err(error) => {
+            return Err(format!("Could not read the ETUZA session from the secure credential store: {error}"));
+        }
+    };
 
     let result = etuza_server_sync::fetch_enabled_profiles(refresh_token.as_deref()).await?;
+    credential
+        .set_password(&result.refresh_token)
+        .map_err(|error| format!("Could not save the ETUZA session in the operating-system credential store: {error}"))?;
 
-    // Retain the anonymous refresh token so repeated updates reuse one device
-    // session instead of creating a new anonymous Supabase user each time.
-    let _ = fs::write(&session_path, result.refresh_token.as_bytes());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&session_path, fs::Permissions::from_mode(0o600));
-    }
+    Ok(result.profiles)
+}
 
     Ok(result.profiles)
 }
