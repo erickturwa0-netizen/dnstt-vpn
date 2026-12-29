@@ -13,6 +13,7 @@ pub mod linux_tun;
 pub mod macos_tun;
 pub mod profile;
 pub mod socks5;
+pub use socks5::socks5_connect;
 
 use std::fmt;
 use serde::{Deserialize, Serialize};
