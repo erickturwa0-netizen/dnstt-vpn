@@ -64,10 +64,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         let dnsServer = normalizedResolverAddress(profile.dnsResolver)
 
-        // The Packet Tunnel extension owns the entire underlay/SSH/data path.
-        // No child process is launched from iOS.
-        let transportPort: UInt16
-        let selectedProtocol: UInt8
+        // The Packet Tunnel extension owns the underlay, SSH and packet engine.
+        // DNSTT uses the embedded Go client; Slipstream uses the embedded Rust QUIC runtime.
+        let handle: OpaquePointer?
         switch protocolName {
         case "dnstt_ssh":
             guard
@@ -98,35 +97,65 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
             dnsttHandle = startedHandle
-            transportPort = 2222
-            selectedProtocol = 0
+            handle = sshUsername.withCString { usernamePointer in
+                sshPassword.withCString { passwordPointer in
+                    fingerprint.withCString { fingerprintPointer in
+                        etuza_ios_engine_start_ssh(
+                            2222,
+                            usernamePointer,
+                            passwordPointer,
+                            fingerprintPointer,
+                            UInt16(mtu),
+                            0
+                        )
+                    }
+                }
+            }
 
         case "slipstream_ssh":
-            completionHandler(providerError(
-                code: 6,
-                message: "Slipstream iOS native runtime is not available in this build yet. DNSTT + SSH is the only iOS transport currently wired to an in-process client."
-            ))
-            return
+            guard let domain = profile.domain,
+                  !domain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                completionHandler(providerError(code: 6, message: "The Slipstream profile is missing its DNS domain."))
+                return
+            }
+            let (resolverHost, resolverPort) = resolverEndpoint(profile.dnsResolver)
+            let keepAlive = UInt16(clamping: profile.slipstreamKeepAliveInterval)
+            guard !resolverHost.isEmpty, keepAlive > 0 else {
+                completionHandler(providerError(code: 7, message: "The Slipstream DNS resolver or keepalive configuration is invalid."))
+                return
+            }
+            let congestion = (profile.slipstreamCongestionControl ?? "auto").lowercased()
+            let authoritative: UInt8 = profile.authoritativeMode ? 1 : 0
+            handle = resolverHost.withCString { resolverPointer in
+                domain.withCString { domainPointer in
+                    congestion.withCString { congestionPointer in
+                        sshUsername.withCString { usernamePointer in
+                            sshPassword.withCString { passwordPointer in
+                                fingerprint.withCString { fingerprintPointer in
+                                    etuza_ios_engine_start_slipstream(
+                                        resolverPointer,
+                                        resolverPort,
+                                        domainPointer,
+                                        keepAlive,
+                                        congestionPointer,
+                                        authoritative,
+                                        usernamePointer,
+                                        passwordPointer,
+                                        fingerprintPointer,
+                                        UInt16(mtu)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
         default:
             completionHandler(providerError(code: 2, message: "Unsupported ETUZA tunnel protocol."))
             return
         }
 
-        let handle: OpaquePointer? = sshUsername.withCString { usernamePointer in
-            sshPassword.withCString { passwordPointer in
-                fingerprint.withCString { fingerprintPointer in
-                    etuza_ios_engine_start_ssh(
-                        transportPort,
-                        usernamePointer,
-                        passwordPointer,
-                        fingerprintPointer,
-                        UInt16(mtu),
-                        selectedProtocol
-                    )
-                }
-            }
-        }
         guard let handle else {
             stopEngine()
             completionHandler(providerError(
@@ -295,18 +324,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func normalizedResolverAddress(_ rawValue: String?) -> String {
+    private func resolverEndpoint(_ rawValue: String?) -> (host: String, port: UInt16) {
         var value = (rawValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if value.lowercased().hasPrefix("udp://") {
             value = String(value.dropFirst(6))
         }
         if value.hasPrefix("["), let closing = value.firstIndex(of: "]") {
-            value = String(value[value.index(after: value.startIndex)..<closing])
-        } else if value.filter({ $0 == ":" }).count == 1,
-                  let separator = value.lastIndex(of: ":"),
-                  value[value.index(after: separator)...].allSatisfy(\.isNumber) {
-            value = String(value[..<separator])
+            let host = String(value[value.index(after: value.startIndex)..<closing])
+            let suffix = value[value.index(after: closing)...]
+            if suffix.hasPrefix(":"), let port = UInt16(suffix.dropFirst()), port > 0 {
+                return (host, port)
+            }
+            return (host, 53)
         }
+        if value.filter({ $0 == ":" }).count == 1,
+           let separator = value.lastIndex(of: ":"),
+           let port = UInt16(value[value.index(after: separator)...]),
+           port > 0 {
+            return (String(value[..<separator]), port)
+        }
+        return (value, 53)
+    }
+
+    private func normalizedResolverAddress(_ rawValue: String?) -> String {
+        let value = resolverEndpoint(rawValue).host
 
         var ipv4 = in_addr()
         if value.withCString({ inet_pton(AF_INET, $0, &ipv4) }) == 1 {
