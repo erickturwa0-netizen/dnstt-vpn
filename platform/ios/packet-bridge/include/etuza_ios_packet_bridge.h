@@ -36,6 +36,19 @@ EtuzaIosEngineHandle *etuza_ios_engine_start_ssh(
     uint16_t mtu,
     uint8_t protocol);
 
+// Starts native Slipstream QUIC, then SSH/SOCKS5, then the packet engine.
+EtuzaIosEngineHandle *etuza_ios_engine_start_slipstream(
+    const char *resolver_host,
+    uint16_t resolver_port,
+    const char *domain,
+    uint16_t keep_alive_interval,
+    const char *congestion_control,
+    uint8_t authoritative_mode,
+    const char *ssh_username,
+    const char *ssh_password,
+    const char *expected_host_key_sha256,
+    uint16_t mtu);
+
 int32_t etuza_ios_engine_push_packet(
     EtuzaIosEngineHandle *handle, const uint8_t *packet, size_t length);
 
