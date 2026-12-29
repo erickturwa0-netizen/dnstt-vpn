@@ -6,9 +6,11 @@ on:
     branches:
       - feature/windows-desktop-tauri
       - feature/linux-desktop-validation
+      - feature/website-server-sync-desktop
     paths:
       - "desktop/linux/**"
       - "rust/etuza-tunnel-core/**"
+      - "rust/etuza-server-sync/**"
       - ".github/workflows/linux-desktop.yml"
 
 permissions:
