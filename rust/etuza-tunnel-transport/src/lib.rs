@@ -25,6 +25,9 @@ use tokio::{
     task::JoinHandle,
 };
 
+#[cfg(not(target_os = "ios"))]
+pub mod process;
+
 const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const SOCKS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_SOCKS_DOMAIN_BYTES: usize = 253;
