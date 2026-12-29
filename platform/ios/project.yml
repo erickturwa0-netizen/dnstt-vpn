@@ -53,6 +53,9 @@ targets:
         INFOPLIST_FILE: PacketTunnelExtension/Info.plist
         CODE_SIGN_ENTITLEMENTS: PacketTunnelExtension/PacketTunnel.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: PacketTunnelExtension/PacketTunnel-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/packet-bridge/include"
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
