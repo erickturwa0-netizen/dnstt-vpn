@@ -129,8 +129,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
             let (resolverHost, resolverPort) = resolverEndpoint(profile.dnsResolver)
-            let keepAlive = UInt16(clamping: profile.slipstreamKeepAliveInterval)
-            guard !resolverHost.isEmpty, keepAlive > 0 else {
+            guard (1...Int(UInt16.max)).contains(profile.slipstreamKeepAliveInterval) else {
+                completionHandler(providerError(code: 7, message: "Slipstream keep-alive must be between 1 and 65535 milliseconds."))
+                return
+            }
+            let keepAlive = UInt16(profile.slipstreamKeepAliveInterval)
+            guard !resolverHost.isEmpty else {
                 completionHandler(providerError(code: 7, message: "The Slipstream DNS resolver or keepalive configuration is invalid."))
                 return
             }
