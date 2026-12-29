@@ -211,7 +211,7 @@ fn windows_tun_status(
         .0
         .lock()
         .map_err(|_| "Windows TUN state is unavailable.".to_owned())?;
-    Ok(guard.as_ref().map(WindowsTunDevice::status))
+    Ok(guard.as_ref().map(|device| device.status()))
 }
 
 
