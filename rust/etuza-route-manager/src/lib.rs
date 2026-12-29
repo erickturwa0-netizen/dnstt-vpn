@@ -532,7 +532,7 @@ mod windows {
             value.split(',')
                 .map(str::trim)
                 .filter(|item| !item.is_empty())
-                .map(|item| format!("'{}'", item.replace('\\'', "''")))
+                .map(|item| format!("'{}'", item.replace("'", "''")))
                 .collect::<Vec<_>>()
                 .join(",")
         };
