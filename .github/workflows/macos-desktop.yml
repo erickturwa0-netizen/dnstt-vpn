@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - main
       - feature/macos-desktop-validation
       - feature/windows-desktop-tauri
       - feature/website-server-sync-desktop
