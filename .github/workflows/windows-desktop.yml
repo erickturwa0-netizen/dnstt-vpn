@@ -36,10 +36,13 @@ jobs:
         include:
           - label: x86 (32-bit)
             target: i686-pc-windows-msvc
+            goarch: "386"
           - label: x64 (64-bit)
             target: x86_64-pc-windows-msvc
+            goarch: amd64
           - label: ARM64
             target: aarch64-pc-windows-msvc
+            goarch: arm64
 
     steps:
       - name: Checkout
@@ -49,6 +52,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.0"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -71,6 +79,41 @@ jobs:
       - name: Download and verify signed Wintun DLL
         shell: pwsh
         run: ./scripts/fetch-wintun.ps1 -Target ${{ matrix.target }}
+
+      - name: Build DNSTT and Slipstream desktop transport binaries
+        shell: pwsh
+        env:
+          GOARCH: ${{ matrix.goarch }}
+          PICOQUIC_AUTO_BUILD: "1"
+          BUILD_TYPE: Release
+        run: |
+          $ErrorActionPreference = "Stop"
+          $binaryDir = "desktop/windows/src-tauri/binaries"
+          New-Item -ItemType Directory -Force -Path $binaryDir | Out-Null
+
+          $dnsttSrc = Join-Path $env:RUNNER_TEMP "etuza-dnstt"
+          git init $dnsttSrc
+          git -C $dnsttSrc remote add origin https://github.com/dnstt-xyz/dnstt_xyz_app.git
+          git -C $dnsttSrc fetch --depth 1 origin 8155cde0353433646aceacca1414913fc9a304a7
+          git -C $dnsttSrc checkout --detach FETCH_HEAD
+          Push-Location (Join-Path $dnsttSrc "go_src")
+          $env:GOOS = "windows"
+          $env:CGO_ENABLED = "0"
+          go build -trimpath -ldflags="-s -w" -o (Join-Path $env:GITHUB_WORKSPACE "$binaryDir/dnstt-client.exe") ./dnstt-client
+          Pop-Location
+
+          $slipstreamSrc = Join-Path $env:RUNNER_TEMP "etuza-slipstream"
+          git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git $slipstreamSrc
+          git -C $slipstreamSrc fetch --depth 1 origin 7de506b222c83ae97a19a618e33fe26899af1bd5
+          git -C $slipstreamSrc checkout --detach 7de506b222c83ae97a19a618e33fe26899af1bd5
+          git -C $slipstreamSrc submodule update --init --recursive
+          Push-Location $slipstreamSrc
+          cargo build --release --locked --target ${{ matrix.target }} -p slipstream-client --features openssl-vendored,picoquic-minimal-build
+          Pop-Location
+          Copy-Item (Join-Path $slipstreamSrc "target/${{ matrix.target }}/release/slipstream-client.exe") (Join-Path $binaryDir "slipstream-client.exe")
+          if (!(Test-Path (Join-Path $binaryDir "dnstt-client.exe")) -or !(Test-Path (Join-Path $binaryDir "slipstream-client.exe"))) {
+            throw "DNSTT or Slipstream desktop binary is missing."
+          }
 
       - name: Generate ETUZA application icons
         working-directory: desktop/windows
