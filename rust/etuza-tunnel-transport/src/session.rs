@@ -42,12 +42,11 @@ pub struct DesktopTunnelConfig {
 }
 
 
-/// Convert the website's millisecond setting into the Slipstream CLI's
-/// seconds setting, rounding up so a positive sub-second value never becomes 0.
-pub fn slipstream_keepalive_seconds(milliseconds: u32) -> Result<u16, String> {
-    let seconds = milliseconds.max(1).saturating_add(999) / 1000;
-    u16::try_from(seconds.max(1))
-        .map_err(|_| "Slipstream keepalive interval is outside the supported range.".to_owned())
+/// Validate the website's millisecond setting against Slipstream's u16 CLI field.
+/// The upstream client converts milliseconds to its internal microsecond clock.
+pub fn slipstream_keepalive_milliseconds(milliseconds: u32) -> Result<u16, String> {
+    u16::try_from(milliseconds.max(1))
+        .map_err(|_| "Slipstream keepalive interval must be between 1 and 65535 milliseconds.".to_owned())
 }
 
 impl DesktopTunnelConfig {
@@ -110,16 +109,15 @@ impl DesktopTunnelConfig {
                 )
             }
             "slipstream_ssh" => {
-                // The website stores this setting in milliseconds; Slipstream
-                // CLI interprets --keep-alive-interval as seconds.
-                let keepalive_seconds = slipstream_keepalive_seconds(profile.slipstream_keep_alive_interval_ms)?;
+                // Website and upstream Slipstream CLI both use milliseconds.
+                let keepalive_ms = slipstream_keepalive_milliseconds(profile.slipstream_keep_alive_interval_ms)?;
                 (
                     TunnelProtocol::SlipstreamSsh,
                     crate::process::OuterTunnelKind::Slipstream {
                         resolver: resolver.clone(),
                         domain,
                         authoritative: profile.authoritative_mode,
-                        keepalive_interval_seconds: keepalive_seconds,
+                        keepalive_interval_ms: keepalive_ms,
                         congestion_control: profile.slipstream_congestion_control.clone().unwrap_or_else(|| "auto".to_owned()),
                     },
                     2223,
@@ -293,15 +291,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slipstream_keepalive_milliseconds_are_converted_to_seconds() {
-        assert_eq!(slipstream_keepalive_seconds(5000).unwrap(), 5);
-        assert_eq!(slipstream_keepalive_seconds(1500).unwrap(), 2);
-        assert_eq!(slipstream_keepalive_seconds(1).unwrap(), 1);
-        assert_eq!(slipstream_keepalive_seconds(0).unwrap(), 1);
+    fn slipstream_keepalive_milliseconds_are_preserved() {
+        assert_eq!(slipstream_keepalive_milliseconds(5000).unwrap(), 5000);
+        assert_eq!(slipstream_keepalive_milliseconds(1500).unwrap(), 1500);
+        assert_eq!(slipstream_keepalive_milliseconds(1).unwrap(), 1);
+        assert_eq!(slipstream_keepalive_milliseconds(0).unwrap(), 1);
     }
 
     #[test]
     fn rejects_keepalive_values_outside_cli_range() {
-        assert!(slipstream_keepalive_seconds(u32::MAX).is_err());
+        assert!(slipstream_keepalive_milliseconds(65_536).is_err());
     }
 }
