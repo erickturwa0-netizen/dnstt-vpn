@@ -22,8 +22,23 @@
         <div class="status-line"><span class="status-dot"></span><span id="status">Linux desktop ready · tunnel engine not connected</span></div>
         <div class="connection-orb"><span>ETUZA</span><small>SECURE TUNNEL</small></div>
         <h2>Connect your network</h2>
-        <p class="muted">The Linux packet adapter is available for preparation. The website profile client and DNSTT/SSH or Slipstream/SSH transport service are still being integrated.</p>
+        <p class="muted">Website-managed server profiles can be loaded below. The Linux packet adapter and DNSTT/SSH or Slipstream/SSH transport service are still being integrated.</p>
         <button id="connect" type="button" disabled>CONNECT · ENGINE NOT READY</button>
+      </section>
+
+
+      <section class="profile-card server-sync-card">
+        <div>
+          <p class="eyebrow">ETUZA WEBSITE · SERVER PROFILES</p>
+          <h2>Server Profiles</h2>
+          <p class="muted">Get the enabled DNSTT + SSH and Slipstream + SSH servers from the ETUZA admin website. Changes made by the admin appear after the next update.</p>
+        </div>
+        <button id="update-servers" type="button">UPDATE SERVERS</button>
+        <label class="server-select-label" for="website-server-picker">AVAILABLE SERVERS</label>
+        <select id="website-server-picker" disabled>
+          <option value="">Press UPDATE SERVERS to load profiles</option>
+        </select>
+        <p id="website-server-status" class="profile-status" role="status">Website server list has not been checked yet.</p>
       </section>
 
       <section class="profile-card">

@@ -62,6 +62,67 @@ fn import_etuza_profile(app: tauri::AppHandle, json: String) -> Result<String, S
     Ok(clean_json)
 }
 
+/// Pull enabled VPN profiles from the ETUZA website. Public metadata is
+/// returned to the WebView; complete credentials stay in the OS credential vault.
+#[tauri::command]
+async fn update_servers() -> Result<Vec<etuza_server_sync::ServerProfileSummary>, String> {
+    let refresh_entry = keyring::Entry::new("ETUZA Tunnel Plus", "server-sync-refresh-token")
+        .map_err(|error| format!("Could not open the OS credential store: {error}"))?;
+    let refresh_token = match refresh_entry.get_password() {
+        Ok(value) => Some(value),
+        Err(keyring::Error::NoEntry) => None,
+        Err(error) => return Err(format!("Could not read the ETUZA session: {error}")),
+    };
+
+    let result = etuza_server_sync::fetch_enabled_profiles(refresh_token.as_deref()).await?;
+
+    // Save every complete profile under its stable website ID before exposing
+    // the new list. The native VPN engine can read these entries later without
+    // sending secrets through the WebView.
+    let mut current_ids = Vec::with_capacity(result.secure_profiles.len());
+    for profile in &result.secure_profiles {
+        let account = format!("server-profile:{}", profile.id);
+        let entry = keyring::Entry::new("ETUZA Tunnel Plus", &account)
+            .map_err(|error| format!("Could not open secure storage for {}: {error}", profile.name))?;
+        let payload = serde_json::to_string(profile)
+            .map_err(|error| format!("Could not encode secure profile {}: {error}", profile.name))?;
+        entry.set_password(&payload)
+            .map_err(|error| format!("Could not save secure profile {}: {error}", profile.name))?;
+        current_ids.push(profile.id.clone());
+    }
+
+    // Profiles disabled or removed on the website must no longer remain usable
+    // from the desktop credential vault.
+    let index_entry = keyring::Entry::new("ETUZA Tunnel Plus", "server-profile-ids")
+        .map_err(|error| format!("Could not open the server profile index: {error}"))?;
+    let previous_ids: Vec<String> = match index_entry.get_password() {
+        Ok(value) => serde_json::from_str(&value)
+            .map_err(|error| format!("The saved server profile index is invalid: {error}"))?,
+        Err(keyring::Error::NoEntry) => Vec::new(),
+        Err(error) => return Err(format!("Could not read the saved server profile index: {error}")),
+    };
+
+    for old_id in previous_ids.iter().filter(|id| !current_ids.contains(id)) {
+        let account = format!("server-profile:{old_id}");
+        let entry = keyring::Entry::new("ETUZA Tunnel Plus", &account)
+            .map_err(|error| format!("Could not open removed profile credential: {error}"))?;
+        match entry.delete_password() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(error) => return Err(format!("Could not remove disabled server credentials: {error}")),
+        }
+    }
+
+    let index_json = serde_json::to_string(&current_ids)
+        .map_err(|error| format!("Could not encode the server profile index: {error}"))?;
+    index_entry.set_password(&index_json)
+        .map_err(|error| format!("Could not save the server profile index: {error}"))?;
+
+    refresh_entry.set_password(&result.refresh_token)
+        .map_err(|error| format!("Could not save the ETUZA app session: {error}"))?;
+
+    Ok(result.profiles)
+}
+
 /// Prepare the signed Wintun virtual interface for the future packet engine.
 /// It intentionally leaves IP addresses, DNS, gateways and routes untouched.
 #[cfg(windows)]
@@ -138,7 +199,8 @@ fn main() {
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         validate_tunnel_config,
-        import_etuza_profile
+        import_etuza_profile,
+        update_servers
     ]);
 
     builder

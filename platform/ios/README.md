@@ -43,12 +43,20 @@ Network Extension capability, and the entitlement in
 `PacketTunnel.entitlements`. The containing app must use
 `NETunnelProviderManager` to configure and start the provider.
 
-The Xcode project must link the Rust static library produced from
-`packet-bridge` and expose `etuza_ios_packet_bridge.h` as a bridging header.
-Apple provisioning profiles must include the Network Extension entitlement.
-This repository currently has no Xcode project, Apple team provisioning
-profile, or signing identity, so the source scaffold is not yet an installable
-IPA for iPhone or iPad and is not a verified Apple mobile VPN.
+The containing app and Packet Tunnel extension are now defined in
+`project.yml` and generated with XcodeGen. The host app includes an **Update
+Servers** screen that reads enabled profiles from the same ETUZA website API
+used by Android and desktop, then stores the complete profile credentials in
+iOS Keychain. The Packet Tunnel extension links the Rust static bridge built
+from `packet-bridge` and exposes `etuza_ios_packet_bridge.h` through its
+bridging header.
+
+The CI workflow builds the unsigned iOS Simulator app and extension. A signed
+iPhone/iPad installation still requires an Apple Developer App ID,
+provisioning profile and signing identity that include the Network Extension
+entitlement. The Connect action is not exposed until the local DNSTT/SSH or
+Slipstream/SSH transport service and SOCKS5 endpoint are ready and have passed
+on-device tests.
 
 Do not set `transport_ready=true` until the matching local DNSTT/SSH or
 Slipstream/SSH service has been implemented, started, and checked. Do not

@@ -12,7 +12,7 @@ let activeProfileJson = null;
 let activeProfileName = "etuza-profile";
 
 status.textContent = "macOS desktop shell ready · tunnel engine not connected";
-server.textContent = "Waiting for website profile integration";
+server.textContent = "Not synced yet";
 
 function nativeInvoke() {
   const invoke = window.__TAURI__?.core?.invoke;
@@ -21,6 +21,70 @@ function nativeInvoke() {
   }
   return invoke;
 }
+
+const updateServersButton = document.querySelector("#update-servers");
+const websiteServerPicker = document.querySelector("#website-server-picker");
+const websiteServerStatus = document.querySelector("#website-server-status");
+let websiteProfiles = [];
+
+function setSelectedWebsiteServer() {
+  const selected = websiteProfiles.find((profile) => profile.id === websiteServerPicker.value);
+  if (!selected) {
+    server.textContent = "No server selected";
+    return;
+  }
+  server.textContent = selected.name + " · " + selected.host + ":" + (selected.ssh_port || 22);
+}
+
+async function syncWebsiteServers({ silent = false } = {}) {
+  if (updateServersButton.disabled) return;
+  updateServersButton.disabled = true;
+  updateServersButton.textContent = "UPDATING...";
+  websiteServerStatus.textContent = "Connecting securely to ETUZA website...";
+  try {
+    const received = await nativeInvoke()("update_servers");
+    websiteProfiles = Array.isArray(received) ? received : [];
+    websiteServerPicker.replaceChildren();
+
+    if (websiteProfiles.length === 0) {
+      const empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = "No enabled compatible servers";
+      websiteServerPicker.appendChild(empty);
+      websiteServerPicker.disabled = true;
+      server.textContent = "No enabled website server";
+      websiteServerStatus.textContent =
+        "Website responded successfully, but no enabled DNSTT + SSH or Slipstream + SSH profiles were found.";
+      return;
+    }
+
+    for (const profile of websiteProfiles) {
+      const option = document.createElement("option");
+      option.value = profile.id;
+      const tunnelLabel = profile.tunnel_type === "slipstream_ssh" ? "Slipstream + SSH" : "DNSTT + SSH";
+      const paidLabel = profile.access_code_required ? " · ACCESS CODE" : "";
+      option.textContent =
+        profile.name + " · " + tunnelLabel + " · " + profile.host + ":" + (profile.ssh_port || 22) + paidLabel;
+      websiteServerPicker.appendChild(option);
+    }
+
+    websiteServerPicker.disabled = false;
+    websiteServerPicker.value = websiteProfiles[0].id;
+    setSelectedWebsiteServer();
+    websiteServerStatus.textContent =
+      websiteProfiles.length + " enabled server profile(s) received from ETUZA website. Select one above.";
+  } catch (error) {
+    websiteServerStatus.textContent = "Server update failed: " + String(error);
+    if (!silent) server.textContent = "Website sync failed";
+  } finally {
+    updateServersButton.disabled = false;
+    updateServersButton.textContent = "UPDATE SERVERS";
+  }
+}
+
+websiteServerPicker.addEventListener("change", setSelectedWebsiteServer);
+updateServersButton.addEventListener("click", () => void syncWebsiteServers());
+void syncWebsiteServers({ silent: true });
 
 importButton.addEventListener("click", () => fileInput.click());
 

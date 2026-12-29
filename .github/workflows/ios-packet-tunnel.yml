@@ -5,9 +5,11 @@ on:
   push:
     branches:
       - feature/windows-desktop-tauri
+      - feature/website-server-sync-desktop
     paths:
       - "platform/ios/**"
       - "rust/etuza-tunnel-core/**"
+      - "rust/etuza-server-sync/**"
       - ".github/workflows/ios-packet-tunnel.yml"
   pull_request:
     branches:
@@ -44,12 +46,53 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Build iOS static packet bridge
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ios-bridge
         run: cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target ${{ matrix.target }}
 
       - name: Upload Rust static library
         uses: actions/upload-artifact@v4
         with:
           name: etuza-ios-rust-bridge-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/libetuza_ios_packet_bridge.a
+          path: target/ios-bridge/${{ matrix.target }}/release/libetuza_ios_packet_bridge.a
           if-no-files-found: error
           retention-days: 14
+
+  build-ios-host-app:
+    name: iPhone and iPad host app + Packet Tunnel extension
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Build device and simulator Rust packet bridges
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ios-bridge
+        run: |
+          cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios
+          cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios-sim
+          mkdir -p platform/ios/build/iphoneos platform/ios/build/iphonesimulator
+          cp target/ios-bridge/aarch64-apple-ios/release/libetuza_ios_packet_bridge.a platform/ios/build/iphoneos/
+          cp target/ios-bridge/aarch64-apple-ios-sim/release/libetuza_ios_packet_bridge.a platform/ios/build/iphonesimulator/
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec platform/ios/project.yml --project platform/ios/ETUZATunnelPlus.xcodeproj
+
+      - name: Build unsigned iOS Simulator app and Packet Tunnel extension
+        run: |
+          xcodebuild \
+            -project platform/ios/ETUZATunnelPlus.xcodeproj \
+            -scheme ETUZATunnelPlus \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/etuza-ios-derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            build

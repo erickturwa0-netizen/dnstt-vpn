@@ -30,3 +30,19 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .details strong { display: block; margin-top: 7px; font-size: 14px; }
 footer { margin-top: 30px; color: #6f849e; text-align: center; font-size: 11px; }
 @media (max-width: 560px) { .shell { padding: 24px 15px; } .platform { display: none; } .connection-card, .profile-card { padding: 22px 17px; } .details { grid-template-columns: 1fr; } }
+
+
+.server-sync-card button { max-width: none; background: #1769aa; color: #f0f7ff; }
+.server-select-label { color: #9fb0c8; font-size: 10px; font-weight: 800; letter-spacing: .12em; }
+#website-server-picker {
+  width: 100%;
+  min-width: 0;
+  padding: 13px 14px;
+  border: 1px solid #335677;
+  border-radius: 12px;
+  background: #0b1727;
+  color: #edf3ff;
+  font: inherit;
+  font-size: 13px;
+}
+#website-server-picker:disabled { opacity: .65; }

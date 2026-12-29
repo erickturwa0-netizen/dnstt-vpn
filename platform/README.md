@@ -13,7 +13,7 @@ OS; GitHub Actions builds a separate package for each OS and CPU architecture.
 | Windows PCs and Windows tablets | Same Windows desktop app; Wintun | x86 (32-bit), x64 and ARM64 installer targets |
 | Linux PCs and Linux-based tablets | Same Linux desktop app; `/dev/net/tun` | x64 `.deb`/AppImage desktop build; x86, ARMv7 and ARM64 currently have core cross-checks only |
 | macOS computers | macOS desktop app; `utun` | Universal Intel x86_64 + Apple Silicon ARM64 `.dmg` validation target |
-| iPhone and iPad (iOS/iPadOS) | Apple Packet Tunnel Provider + Rust C ABI bridge | iOS device ARM64 and Apple Silicon simulator bridge targets; host app/Xcode project and signing still needed |
+| iPhone and iPad (iOS/iPadOS) | SwiftUI host app + Packet Tunnel Provider + Rust C ABI bridge | Host app and extension project are generated with XcodeGen; unsigned simulator build is validated in CI; Apple signing/provisioning and live tunnel transport remain |
 | ChromeOS tablets / Chromebooks | Android APK or Linux environment may be available depending on device policy | Not independently validated; do not advertise as supported yet |
 | Fire OS tablets | Android-derived platform, but Amazon-specific compatibility has not been tested | Not independently validated |
 
@@ -21,6 +21,35 @@ Android tablets use the same Android application as Android phones; there is
 no separate "Android tablet OS" build. Likewise Windows tablets use the Windows
 build. iPads run iPadOS and need Apple's Packet Tunnel integration; they do
 not install the macOS `.dmg`.
+
+
+## Website server profile synchronization
+
+Android already loads enabled profiles from the ETUZA website API through
+the **Update Servers** action and refreshes the list on app startup. Windows,
+Linux and macOS desktop clients now use the same website endpoint and Supabase
+anonymous app session. Their **Update Servers** control also runs at startup
+and when pressed manually. Only enabled DNSTT + SSH and Slipstream + SSH
+profiles using UDP DNS are listed; disabled or unsupported profile types are
+not shown.
+
+The desktop sync command returns display metadata to the WebView, not SSH or
+SOCKS5 passwords. The anonymous app refresh token and complete website-managed
+profiles are stored in the native operating-system credential store: Windows
+Credential Manager, macOS Keychain or Linux Secret Service. Profiles disabled
+or removed on the website are removed from that local secure profile vault.
+The VPN transport, IP/DNS settings and route management remain separate work
+and are not activated by a successful server-list update. Linux desktop builds
+include the DBus development package for the Secret Service integration.
+
+The iPhone/iPad host app and Packet Tunnel extension are now present in the
+XcodeGen project under platform/ios. The SwiftUI app provides Update Servers,
+uses the same website API and stores full profile credentials in iOS Keychain.
+The unsigned simulator app and extension are built by CI. A signed iPhone/iPad
+install still requires Apple's App ID, Network Extension provisioning profile
+and signing identity. VPN Connect remains unavailable until the local
+DNSTT/SSH or Slipstream/SSH transport service and SOCKS5 endpoint are integrated
+and tested on real iOS/iPadOS devices.
 
 ## Shared core
 

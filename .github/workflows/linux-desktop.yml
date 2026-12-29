@@ -6,9 +6,12 @@ on:
     branches:
       - feature/windows-desktop-tauri
       - feature/linux-desktop-validation
+      - feature/website-server-sync-desktop
     paths:
       - "desktop/linux/**"
       - "rust/etuza-tunnel-core/**"
+      - "rust/etuza-server-sync/**"
+      - "platform/README.md"
       - ".github/workflows/linux-desktop.yml"
 
 permissions:
@@ -31,7 +34,7 @@ jobs:
       - name: Install Tauri Linux prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y             build-essential curl wget file             libssl-dev libxdo-dev libayatana-appindicator3-dev             librsvg2-dev patchelf libwebkit2gtk-4.1-dev
+          sudo apt-get install -y             build-essential curl wget file             libssl-dev libdbus-1-dev libxdo-dev libayatana-appindicator3-dev             librsvg2-dev patchelf libwebkit2gtk-4.1-dev
 
       - name: Install Node.js
         uses: actions/setup-node@v4
