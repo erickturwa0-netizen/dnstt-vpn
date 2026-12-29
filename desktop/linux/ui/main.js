@@ -43,6 +43,7 @@ let websiteProfiles = [];
 let websiteSyncBusy = false;
 let tunnelConnected = false;
 let tunnelBusy = false;
+let cleanupWarning = false;
 let statsTimer = null;
 
 function setSelectedWebsiteServer() {
@@ -178,7 +179,7 @@ stopTunButton.addEventListener("click", async () => {
 
 function updateConnectionControls() {
   const selected = websiteProfiles.some((profile) => profile.id === websiteServerPicker.value);
-  connectButton.disabled = !selected || tunnelConnected || tunnelBusy || websiteSyncBusy;
+  connectButton.disabled = !selected || tunnelConnected || tunnelBusy || websiteSyncBusy || cleanupWarning;
   disconnectButton.disabled = !tunnelConnected || tunnelBusy;
   websiteServerPicker.disabled = websiteProfiles.length === 0 || tunnelConnected || tunnelBusy;
   updateServersButton.disabled = tunnelConnected || tunnelBusy || websiteSyncBusy;
@@ -228,6 +229,7 @@ connectButton.addEventListener("click", async () => {
   try {
     const result = await nativeInvoke()("connect_linux_tunnel", { profileId });
     tunnelConnected = true;
+    cleanupWarning = false;
     status.textContent = "CONNECTED · ETUZA Tunnel Plus";
     connectionStatus.textContent = result;
     if (statsTimer) clearInterval(statsTimer);
@@ -253,6 +255,7 @@ disconnectButton.addEventListener("click", async () => {
   try {
     const result = await nativeInvoke()("disconnect_linux_tunnel");
     tunnelConnected = false;
+    cleanupWarning = false;
     status.textContent = "DISCONNECTED · ETUZA Tunnel Plus";
     connectionStatus.textContent = result;
     if (statsTimer) {
@@ -263,8 +266,20 @@ disconnectButton.addEventListener("click", async () => {
     uploadValue.textContent = "0 B";
     if (adapterStopButton) adapterStopButton.dataset.ready = "false";
   } catch (error) {
-    connectionStatus.textContent = "Disconnect needs attention: " + String(error);
-    status.textContent = "DISCONNECT WARNING · check route cleanup";
+    // Native disconnect stops the data plane and closes the TUN even if one
+    // host route/DNS restore command reports an error. Do not claim connected,
+    // and block another connection until the host network is recovered.
+    tunnelConnected = false;
+    cleanupWarning = true;
+    if (statsTimer) {
+      clearInterval(statsTimer);
+      statsTimer = null;
+    }
+    if (adapterStopButton) adapterStopButton.dataset.ready = "false";
+    connectionStatus.textContent =
+      "Transport stopped, but host route/DNS cleanup needs attention: " + String(error) +
+      ". Restore the host network before reconnecting (a device restart may be needed).";
+    status.textContent = "DISCONNECTED · ROUTE CLEANUP WARNING";
   } finally {
     tunnelBusy = false;
     updateConnectionControls();
