@@ -26,6 +26,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: "ETUZA Tunnel Plus"
+        INFOPLIST_KEY_ETUZASharedKeychainAccessGroup: "$(AppIdentifierPrefix)com.etuza.tunnelplus.shared"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         CODE_SIGN_ENTITLEMENTS: App/ETUZATunnelPlus.entitlements
