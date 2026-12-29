@@ -1,9 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::fs;
-use std::sync::Mutex;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use tauri::{Manager, State};
 use etuza_tunnel_core::{profile::EtuzaProfileFile, TunnelConfig, TunnelProtocol};
+use etuza_route_manager::{RouteConfig, RouteLease};
+use etuza_server_sync::StoredServerProfile;
+use etuza_tunnel_transport::{DesktopTunnelConfig, DesktopTunnelSession};
 
 #[cfg(target_os = "macos")]
 mod macos_tun;
@@ -12,7 +15,18 @@ use macos_tun::{MacOsTunDevice, MacOsTunStatus};
 
 #[cfg(target_os = "macos")]
 #[derive(Default)]
-struct MacOsTunState(Mutex<Option<MacOsTunDevice>>);
+struct MacOsTunState(Mutex<Option<Arc<MacOsTunDevice>>>);
+
+struct MacOsActiveTunnel {
+    session: DesktopTunnelSession<MacOsTunDevice>,
+    routes: RouteLease,
+}
+
+#[derive(Default)]
+struct MacOsSessionState {
+    active: Mutex<Option<MacOsActiveTunnel>>,
+    starting: AtomicBool,
+}
 
 #[tauri::command]
 fn validate_tunnel_config(
@@ -140,7 +154,7 @@ fn prepare_macos_tun(
         return Ok(device.status());
     }
 
-    let device = MacOsTunDevice::open(mtu)?;
+    let device = Arc::new(MacOsTunDevice::open(mtu)?);
     let status = device.status();
     *guard = Some(device);
     Ok(status)
@@ -172,11 +186,112 @@ fn macos_tun_status(state: State<'_, MacOsTunState>) -> Result<Option<MacOsTunSt
     Ok(guard.as_ref().map(MacOsTunDevice::status))
 }
 
+
+/// Starts DNSTT/SSH or Slipstream/SSH through the secure website profile,
+/// then installs macOS split routes and DNS policy transactionally.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn connect_macos_tunnel(
+    app: tauri::AppHandle,
+    tun_state: State<'_, MacOsTunState>,
+    tunnel_state: State<'_, MacOsSessionState>,
+    profile_id: String,
+) -> Result<String, String> {
+    if tunnel_state.starting.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_err() {
+        return Err("An ETUZA connection is already starting.".to_owned());
+    }
+    struct StartingGuard<'a>(&'a AtomicBool);
+    impl Drop for StartingGuard<'_> {
+        fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+    }
+    let _starting = StartingGuard(&tunnel_state.starting);
+
+    if tunnel_state.active.lock().map_err(|_| "macOS tunnel state is unavailable.")?.is_some() {
+        return Err("ETUZA is already connected.".to_owned());
+    }
+    if profile_id.trim().is_empty() {
+        return Err("Select a server profile before connecting.".to_owned());
+    }
+
+    let entry = keyring::Entry::new("ETUZA Tunnel Plus", &format!("server-profile:{profile_id}"))
+        .map_err(|error| format!("Could not open secure server profile: {error}"))?;
+    let json = entry.get_password()
+        .map_err(|error| format!("Could not read the secure server profile: {error}"))?;
+    let profile: StoredServerProfile = serde_json::from_str(&json)
+        .map_err(|error| format!("The saved server profile is invalid: {error}"))?;
+
+    let device = {
+        let mut guard = tun_state.0.lock().map_err(|_| "macOS TUN state is unavailable.")?;
+        if let Some(device) = guard.as_ref() {
+            device.clone()
+        } else {
+            let device = Arc::new(MacOsTunDevice::open(1400)?);
+            *guard = Some(device.clone());
+            device
+        }
+    };
+
+    let resource_dir = app.path().resource_dir()
+        .map_err(|error| format!("Could not resolve ETUZA resource directory: {error}"))?;
+    let (config, protocol) = DesktopTunnelConfig::from_stored_profile(&profile, &resource_dir)?;
+    let session = DesktopTunnelSession::start(config, device.clone(), protocol).await?;
+
+    let status = device.status();
+    let dns_resolver = profile.dns_resolver.as_deref().unwrap_or("8.8.8.8:53");
+    let routes = match RouteLease::install(RouteConfig {
+        interface_name: status.interface_name,
+        dns_resolver: dns_resolver.to_owned(),
+    }) {
+        Ok(routes) => routes,
+        Err(error) => {
+            let _ = session.stop().await;
+            return Err(format!("Transport started, but macOS routes/DNS were not installed; the tunnel was stopped: {error}"));
+        }
+    };
+
+    *tunnel_state.active.lock().map_err(|_| "macOS tunnel state is unavailable.")? =
+        Some(MacOsActiveTunnel { session, routes });
+    Ok(format!("ETUZA connected through {}. TCP and DNS are routed through the verified SSH/SOCKS5 tunnel; other UDP is not supported.", profile.name))
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn disconnect_macos_tunnel(
+    tun_state: State<'_, MacOsTunState>,
+    tunnel_state: State<'_, MacOsSessionState>,
+) -> Result<String, String> {
+    let active = tunnel_state.active.lock()
+        .map_err(|_| "macOS tunnel state is unavailable.")?
+        .take();
+    if let Some(active) = active {
+        let route_result = active.routes.stop();
+        let session_result = active.session.stop().await;
+        if let Err(error) = route_result {
+            return Err(format!("Tunnel stopped, but route rollback reported: {error}"));
+        }
+        session_result?;
+    }
+    let mut tun = tun_state.0.lock().map_err(|_| "macOS TUN state is unavailable.")?;
+    if let Some(device) = tun.take() {
+        etuza_tunnel_core::device::PacketDevice::shutdown(&*device)?;
+    }
+    Ok("ETUZA tunnel disconnected and route rollback completed.".to_owned())
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn macos_tunnel_stats(
+    tunnel_state: State<'_, MacOsSessionState>,
+) -> Result<Option<etuza_tunnel_core::packet_engine::PacketEngineStatsSnapshot>, String> {
+    let guard = tunnel_state.active.lock().map_err(|_| "macOS tunnel state is unavailable.")?;
+    Ok(guard.as_ref().map(|active| active.session.stats()))
+}
+
 fn main() {
     let builder = tauri::Builder::default();
 
     #[cfg(target_os = "macos")]
-    let builder = builder.manage(MacOsTunState::default());
+    let builder = builder.manage(MacOsTunState::default()).manage(MacOsSessionState::default());
 
     #[cfg(target_os = "macos")]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -185,7 +300,10 @@ fn main() {
         update_servers,
         prepare_macos_tun,
         stop_macos_tun,
-        macos_tun_status
+        macos_tun_status,
+        connect_macos_tunnel,
+        disconnect_macos_tunnel,
+        macos_tunnel_stats
     ]);
 
     #[cfg(not(target_os = "macos"))]
