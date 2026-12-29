@@ -1,0 +1,9 @@
+[package]
+name = "etuza-tunnel-transport"
+version = "0.1.0"
+edition = "2021"
+description = "Shared ETUZA DNSTT/Slipstream-over-SSH local SOCKS5 transport"
+
+[dependencies]
+russh = { version = "0.64.1", default-features = false, features = ["ring", "rsa", "flate2"] }
+tokio = { version = "1", features = ["full"] }
