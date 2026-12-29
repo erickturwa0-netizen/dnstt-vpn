@@ -31,7 +31,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: windows-2022
             target: x86_64-pc-windows-msvc
-          - os: macos-15
+          - os: macos-15-intel
             target: aarch64-apple-darwin
     steps:
       - name: Checkout
@@ -43,12 +43,12 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Install iOS Rust target for cross-check
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15-intel'
         run: rustup target add aarch64-apple-ios
 
       - name: Run transport unit tests
         run: cargo test --manifest-path rust/etuza-tunnel-transport/Cargo.toml
 
       - name: Check iOS ARM64 compatibility
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15-intel'
         run: cargo check --manifest-path rust/etuza-tunnel-transport/Cargo.toml --target aarch64-apple-ios
