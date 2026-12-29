@@ -1,0 +1,65 @@
+name: ETUZATunnelPlus
+options:
+  bundleIdPrefix: com.etuza
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+targets:
+  ETUZATunnelPlus:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+    dependencies:
+      - target: PacketTunnelExtension
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.etuza.tunnelplus.ios
+        PRODUCT_NAME: "ETUZA Tunnel Plus"
+        SWIFT_VERSION: "5.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "ETUZA Tunnel Plus"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        CODE_SIGN_ENTITLEMENTS: App/ETUZATunnelPlus.entitlements
+        CODE_SIGNING_ALLOWED: NO
+
+  PacketTunnelExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: PacketTunnelExtension
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+          - "*Bridging-Header.h"
+    dependencies:
+      - sdk: NetworkExtension.framework
+      - sdk: Foundation.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.etuza.tunnelplus.ios.PacketTunnel
+        PRODUCT_NAME: "ETUZA Tunnel Packet Provider"
+        SWIFT_VERSION: "5.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: PacketTunnelExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: PacketTunnelExtension/PacketTunnel.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: PacketTunnelExtension/PacketTunnel-Bridging-Header.h
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        LIBRARY_SEARCH_PATHS[sdk=iphoneos*]:
+          - "$(SRCROOT)/build/iphoneos"
+        LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]:
+          - "$(SRCROOT)/build/iphonesimulator"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-letuza_ios_packet_bridge"
