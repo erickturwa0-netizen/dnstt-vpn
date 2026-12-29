@@ -24,6 +24,10 @@
   },
   "bundle": {
     "active": true,
+    "resources": [
+      "binaries/dnstt-client",
+      "binaries/slipstream-client"
+    ],
     "targets": ["dmg"],
     "macOS": {
       "minimumSystemVersion": "12.0"
