@@ -29,7 +29,7 @@ pub enum OuterTunnelKind {
         resolver: String,
         domain: String,
         authoritative: bool,
-        keepalive_interval_ms: u16,
+        keepalive_interval_seconds: u16,
         congestion_control: String,
     },
 }
@@ -68,14 +68,14 @@ impl OuterTunnelConfig {
             OuterTunnelKind::Slipstream {
                 resolver,
                 domain,
-                keepalive_interval_ms,
+                keepalive_interval_seconds,
                 congestion_control,
                 ..
             } => {
                 if resolver.trim().is_empty() || domain.trim().is_empty() {
                     return Err("Slipstream resolver and domain are required.".to_owned());
                 }
-                if *keepalive_interval_ms == 0 {
+                if *keepalive_interval_seconds == 0 {
                     return Err("Slipstream keepalive interval must be non-zero.".to_owned());
                 }
                 if !["bbr", "dcubic", "auto"].contains(&congestion_control.trim().to_ascii_lowercase().as_str()) {
@@ -118,7 +118,7 @@ impl OuterTunnelProcess {
                 resolver,
                 domain,
                 authoritative,
-                keepalive_interval_ms,
+                keepalive_interval_seconds,
                 congestion_control,
             } => {
                 command
@@ -135,7 +135,7 @@ impl OuterTunnelProcess {
                 }
                 command
                     .arg("--keep-alive-interval")
-                    .arg(keepalive_interval_ms.to_string());
+                    .arg(keepalive_interval_seconds.to_string());
             }
         }
 
