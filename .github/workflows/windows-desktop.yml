@@ -5,10 +5,12 @@ on:
   push:
     branches:
       - feature/windows-desktop-tauri
+      - feature/website-server-sync-desktop
     paths:
       - "desktop/windows/**"
       - "scripts/fetch-wintun.ps1"
       - "rust/etuza-tunnel-core/**"
+      - "rust/etuza-server-sync/**"
       - "desktop/windows/src-tauri/wintun.dll"
       - "android/app/src/main/rust/etuza-tun2socks/**"
       - ".github/workflows/windows-desktop.yml"
