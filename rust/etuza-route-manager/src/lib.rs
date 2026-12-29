@@ -163,6 +163,27 @@ pub fn parse_resolver_ips(raw: &str) -> Result<Vec<IpAddr>, String> {
     }
 }
 
+/// Choose system DNS servers that are different from the DNS resolver used
+/// by the outer DNSTT/Slipstream underlay. The underlay resolver receives a
+/// host route through the physical network; normal device DNS must instead
+/// match the TUN split routes and be forwarded by the packet engine over SSH.
+pub fn select_tunnel_dns_servers(underlay_resolvers: &[IpAddr]) -> Result<Vec<IpAddr>, String> {
+    let candidates = [
+        "1.1.1.1", "8.8.8.8", "9.9.9.9", "208.67.222.222",
+        "149.112.112.112", "94.140.14.14",
+    ];
+    let selected = candidates
+        .iter()
+        .filter_map(|value| value.parse::<IpAddr>().ok())
+        .filter(|candidate| !underlay_resolvers.contains(candidate))
+        .take(2)
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
+        return Err("No separate system DNS resolver is available; all configured DNS addresses overlap the outer tunnel resolver.".to_owned());
+    }
+    Ok(selected)
+}
+
 fn run_capture(program: &str, args: &[String]) -> Result<String, String> {
     let output = Command::new(program).args(args).output()
         .map_err(|error| format!("Could not run {program}: {error}"))?;
@@ -190,6 +211,26 @@ mod tests {
     fn rejects_empty_resolver() {
         assert!(parse_resolver_ips(" ").is_err());
     }
+
+    #[test]
+    fn system_dns_is_separate_from_the_outer_tunnel_resolver() {
+        let underlay = vec!["8.8.8.8".parse::<IpAddr>().unwrap()];
+        let selected = select_tunnel_dns_servers(&underlay).unwrap();
+        assert!(!selected.iter().any(|ip| underlay.contains(ip)));
+        assert!(selected.contains(&"1.1.1.1".parse::<IpAddr>().unwrap()));
+    }
+
+    #[test]
+    fn system_dns_chooses_alternates_when_common_resolvers_are_underlay() {
+        let underlay = vec![
+            "1.1.1.1".parse::<IpAddr>().unwrap(),
+            "8.8.8.8".parse::<IpAddr>().unwrap(),
+        ];
+        let selected = select_tunnel_dns_servers(&underlay).unwrap();
+        assert!(selected.iter().all(|ip| !underlay.contains(ip)));
+        assert!(selected.contains(&"9.9.9.9".parse::<IpAddr>().unwrap()));
+    }
+
 }
 
 #[cfg(target_os = "linux")]
@@ -273,7 +314,8 @@ mod linux {
             }
         }
 
-        let dns_values = resolvers.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let dns_values = select_tunnel_dns_servers(&resolvers)?
+            .iter().map(ToString::to_string).collect::<Vec<_>>();
         let mut dns_args = vec!["dns".to_owned(), interface.clone()];
         dns_args.extend(dns_values);
         if let Err(error) = lease.apply("resolvectl", &dns_args, "resolvectl", &strings(&["revert", &interface])) {
@@ -334,11 +376,18 @@ mod macos {
 
         for resolver in &resolvers {
             let resolver_route = route(&strings(&["-n", "get", &resolver.to_string()]))?;
-            let resolver_gateway = parse_value(&resolver_route, "gateway").unwrap_or_else(|| gateway.clone());
+            let resolver_gateway = parse_value(&resolver_route, "gateway");
+            let resolver_interface = parse_value(&resolver_route, "interface").unwrap_or_else(|| device.clone());
             let prefix = if resolver.is_ipv4() { "-inet" } else { "-inet6" };
+            let mut add_args = strings(&[prefix, "-n", "add", "-host", &resolver.to_string()]);
+            if let Some(gateway) = resolver_gateway.as_deref() {
+                add_args.push(gateway.to_owned());
+            } else {
+                add_args.extend(strings(&["-interface", &resolver_interface]));
+            }
             if let Err(error) = lease.apply(
                 "/sbin/route",
-                &strings(&[prefix, "-n", "add", "-host", &resolver.to_string(), &resolver_gateway]),
+                &add_args,
                 "/sbin/route",
                 &strings(&[prefix, "-n", "delete", "-host", &resolver.to_string()]),
             ) {
@@ -366,7 +415,8 @@ mod macos {
             Err(error) => { let _ = lease.rollback(); return Err(error); }
         };
         let original_dns = run_capture("/usr/sbin/networksetup", &strings(&["-getdnsservers", &service]))?;
-        let dns_values = resolvers.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let dns_values = select_tunnel_dns_servers(&resolvers)?
+            .iter().map(ToString::to_string).collect::<Vec<_>>();
         let mut set_dns = vec!["-setdnsservers".to_owned(), service.clone()];
         set_dns.extend(dns_values);
         let restore_dns = if original_dns.to_ascii_lowercase().contains("there aren't any dns servers") {
@@ -421,8 +471,8 @@ mod windows {
         let mut lease = RouteLease::new();
         let index = config.interface_name.parse::<u32>()
             .map_err(|_| "Windows TUN interface index must be numeric.".to_owned())?;
-        let resolver_list = resolvers.iter().map(ToString::to_string).collect::<Vec<_>>();
-        let dns_list = resolver_list.iter().map(|ip| format!("'{}'", ip)).collect::<Vec<_>>().join(",");
+        let dns_values = select_tunnel_dns_servers(&resolvers)?;
+        let dns_list = dns_values.iter().map(|ip| format!("'{}'", ip)).collect::<Vec<_>>().join(",");
 
         for (family, prefix) in [("IPv4", "0.0.0.0/0"), ("IPv6", "::/0")] {
             let script = format!(
