@@ -106,6 +106,7 @@ async fn sign_in_anonymously(client: &Client) -> Result<AuthSession, String> {
     let response = client
         .post(format!("{SUPABASE_URL}/auth/v1/signup"))
         .header("apikey", SUPABASE_PUBLISHABLE_KEY)
+        .bearer_auth(SUPABASE_PUBLISHABLE_KEY)
         .json(&serde_json::json!({ "data": {} }))
         .send()
         .await
@@ -120,6 +121,7 @@ async fn refresh_anonymous_session(
     let response = client
         .post(format!("{SUPABASE_URL}/auth/v1/token?grant_type=refresh_token"))
         .header("apikey", SUPABASE_PUBLISHABLE_KEY)
+        .bearer_auth(SUPABASE_PUBLISHABLE_KEY)
         .json(&serde_json::json!({ "refresh_token": refresh_token }))
         .send()
         .await
