@@ -240,32 +240,37 @@ mod linux {
         }
 
         let interface = config.interface_name;
-        let operations = [
-            (strings(&["address", "add", "198.18.0.1/16", "dev", &interface]),
-             strings(&["address", "del", "198.18.0.1/16", "dev", &interface])),
-        ];
-        for (forward, inverse) in operations {
+        for (forward, inverse) in [
+            (
+                strings(&["address", "add", "198.18.0.1/16", "dev", &interface]),
+                strings(&["address", "del", "198.18.0.1/16", "dev", &interface]),
+            ),
+            (
+                strings(&["-6", "address", "add", "fd00:6574:757a::1/64", "dev", &interface]),
+                strings(&["-6", "address", "del", "fd00:6574:757a::1/64", "dev", &interface]),
+            ),
+        ] {
             if let Err(error) = lease.apply("ip", &forward, "ip", &inverse) {
                 let _ = lease.rollback();
-                return Err(error);
+                return Err(format!("Could not configure both IPv4 and IPv6 TUN addresses: {error}"));
             }
         }
 
-        if let Err(error) = lease.apply(
-            "ip",
-            &strings(&["route", "add", "0.0.0.0/1", "dev", &interface, "metric", "5"]),
-            "ip",
-            &strings(&["route", "del", "0.0.0.0/1", "dev", &interface]),
-        ) {
-            let _ = lease.rollback(); return Err(error);
-        }
-        if let Err(error) = lease.apply(
-            "ip",
-            &strings(&["route", "add", "128.0.0.0/1", "dev", &interface, "metric", "5"]),
-            "ip",
-            &strings(&["route", "del", "128.0.0.0/1", "dev", &interface]),
-        ) {
-            let _ = lease.rollback(); return Err(error);
+        for (family, prefix) in [
+            ("-4", "0.0.0.0/1"),
+            ("-4", "128.0.0.0/1"),
+            ("-6", "::/1"),
+            ("-6", "8000::/1"),
+        ] {
+            if let Err(error) = lease.apply(
+                "ip",
+                &strings(&[family, "route", "add", prefix, "dev", &interface, "metric", "5"]),
+                "ip",
+                &strings(&[family, "route", "del", prefix, "dev", &interface]),
+            ) {
+                let _ = lease.rollback();
+                return Err(format!("Could not route {prefix} through ETUZA TUN: {error}"));
+            }
         }
 
         let dns_values = resolvers.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -328,10 +333,12 @@ mod macos {
             .ok_or_else(|| "Could not identify the active macOS network interface.".to_owned())?;
 
         for resolver in &resolvers {
+            let resolver_route = route(&strings(&["-n", "get", &resolver.to_string()]))?;
+            let resolver_gateway = parse_value(&resolver_route, "gateway").unwrap_or_else(|| gateway.clone());
             let prefix = if resolver.is_ipv4() { "-inet" } else { "-inet6" };
             if let Err(error) = lease.apply(
                 "/sbin/route",
-                &strings(&[prefix, "-n", "add", "-host", &resolver.to_string(), &gateway]),
+                &strings(&[prefix, "-n", "add", "-host", &resolver.to_string(), &resolver_gateway]),
                 "/sbin/route",
                 &strings(&[prefix, "-n", "delete", "-host", &resolver.to_string()]),
             ) {
@@ -449,12 +456,15 @@ mod windows {
             }
         }
 
-        let ip4_add = format!("New-NetIPAddress -InterfaceIndex {index} -IPAddress '198.18.0.1' -PrefixLength 16 -SkipAsSource $true -ErrorAction Stop");
-        let ip4_del = format!("Get-NetIPAddress -InterfaceIndex {index} -IPAddress '198.18.0.1' -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue");
-        if let Err(error) = ps(&ip4_add) {
-            let _ = lease.rollback(); return Err(format!("Could not configure Windows TUN IPv4 address: {error}"));
+        for (address, prefix) in [("198.18.0.1", 16u8), ("fd00:6574:757a::1", 64u8)] {
+            let add = format!("New-NetIPAddress -InterfaceIndex {index} -IPAddress '{address}' -PrefixLength {prefix} -SkipAsSource $true -ErrorAction Stop");
+            let del = format!("Get-NetIPAddress -InterfaceIndex {index} -IPAddress '{address}' -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue");
+            if let Err(error) = ps(&add) {
+                let _ = lease.rollback();
+                return Err(format!("Could not configure Windows TUN address {address}: {error}"));
+            }
+            lease.add_cleanup("powershell.exe", &["-NoProfile".into(), "-NonInteractive".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-Command".into(), del]);
         }
-        lease.add_cleanup("powershell.exe", &["-NoProfile".into(), "-NonInteractive".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-Command".into(), ip4_del]);
 
         let dns_set = format!("Set-DnsClientServerAddress -InterfaceIndex {index} -ServerAddresses @({dns_list}) -ErrorAction Stop");
         let dns_reset = format!("Set-DnsClientServerAddress -InterfaceIndex {index} -ResetServerAddresses -ErrorAction SilentlyContinue");
@@ -463,11 +473,17 @@ mod windows {
         }
         lease.add_cleanup("powershell.exe", &["-NoProfile".into(), "-NonInteractive".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-Command".into(), dns_reset]);
 
-        for prefix in ["0.0.0.0/1", "128.0.0.0/1"] {
-            let add = format!("New-NetRoute -DestinationPrefix '{prefix}' -InterfaceIndex {index} -NextHop '0.0.0.0' -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction Stop");
+        for (prefix, next_hop, family) in [
+            ("0.0.0.0/1", "0.0.0.0", "IPv4"),
+            ("128.0.0.0/1", "0.0.0.0", "IPv4"),
+            ("::/1", "::", "IPv6"),
+            ("8000::/1", "::", "IPv6"),
+        ] {
+            let add = format!("New-NetRoute -DestinationPrefix '{prefix}' -InterfaceIndex {index} -NextHop '{next_hop}' -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction Stop");
             let del = format!("Get-NetRoute -DestinationPrefix '{prefix}' -InterfaceIndex {index} -ErrorAction SilentlyContinue | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue");
             if let Err(error) = ps(&add) {
-                let _ = lease.rollback(); return Err(error);
+                let _ = lease.rollback();
+                return Err(format!("Could not route {family} {prefix} through ETUZA TUN: {error}"));
             }
             lease.add_cleanup("powershell.exe", &["-NoProfile".into(), "-NonInteractive".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-Command".into(), del]);
         }
