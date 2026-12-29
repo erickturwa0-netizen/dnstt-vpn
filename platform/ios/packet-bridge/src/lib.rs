@@ -270,7 +270,7 @@ pub unsafe extern "C" fn etuza_ios_engine_start_ssh(
         let (input_tx, input_rx) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let (output_tx, output_rx) = mpsc::sync_channel(OUTPUT_QUEUE_CAPACITY);
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-        let (ready_tx, ready_rx) = std_mpsc::sync_channel::<Result<(), String>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
         let stats = Arc::new(PacketEngineStats::default());
         let error = Arc::new(Mutex::new(None));
         let device = Arc::new(FfiPacketDevice {
@@ -381,14 +381,14 @@ pub unsafe extern "C" fn etuza_ios_engine_start_ssh(
                 set_error(&error, failure);
                 ptr::null_mut()
             }
-            Err(std_mpsc::RecvTimeoutError::Timeout) => {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
                 let message = "Timed out waiting for the iOS SSH/SOCKS5 transport and packet engine to become ready.".to_owned();
                 set_error(&error, &message);
                 let _ = shutdown_tx.send(());
                 let _ = worker.join();
                 ptr::null_mut()
             }
-            Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let message = "The iOS transport worker exited before reporting readiness.".to_owned();
                 set_error(&error, &message);
                 let _ = shutdown_tx.send(());
@@ -486,7 +486,7 @@ pub unsafe extern "C" fn etuza_ios_engine_start_slipstream(
         let (input_tx, input_rx) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let (output_tx, output_rx) = mpsc::sync_channel(OUTPUT_QUEUE_CAPACITY);
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-        let (ready_tx, ready_rx) = std_mpsc::sync_channel::<Result<(), String>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
         let stats = Arc::new(PacketEngineStats::default());
         let error = Arc::new(Mutex::new(None));
         let device = Arc::new(FfiPacketDevice {
@@ -674,14 +674,14 @@ pub unsafe extern "C" fn etuza_ios_engine_start_slipstream(
                 set_error(&error, failure);
                 ptr::null_mut()
             }
-            Err(std_mpsc::RecvTimeoutError::Timeout) => {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
                 let message = "Timed out waiting for iOS Slipstream, SSH/SOCKS5 and packet engine readiness.".to_owned();
                 set_error(&error, &message);
                 let _ = shutdown_tx.send(());
                 let _ = worker.join();
                 ptr::null_mut()
             }
-            Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let message = "The iOS Slipstream worker exited before reporting readiness.".to_owned();
                 set_error(&error, &message);
                 let _ = shutdown_tx.send(());
