@@ -4,6 +4,8 @@
 <dict>
     <key>CFBundleIdentifier</key>
     <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>ETUZASharedKeychainAccessGroup</key>
+    <string>$(AppIdentifierPrefix)com.etuza.tunnelplus.shared</string>
     <key>CFBundleDisplayName</key>
     <string>ETUZA Tunnel Packet Provider</string>
     <key>NSExtension</key>
