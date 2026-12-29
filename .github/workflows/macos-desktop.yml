@@ -97,6 +97,7 @@ jobs:
           git -C "$SLIPSTREAM_SRC" fetch --depth 1 origin 7de506b222c83ae97a19a618e33fe26899af1bd5
           git -C "$SLIPSTREAM_SRC" checkout --detach 7de506b222c83ae97a19a618e33fe26899af1bd5
           git -C "$SLIPSTREAM_SRC" submodule update --init --recursive
+          python3 scripts/patch_picoquic_bash.py "$SLIPSTREAM_SRC"
           (
             cd "$SLIPSTREAM_SRC"
             cargo build --release --locked --target aarch64-apple-darwin -p slipstream-client --features openssl-vendored,picoquic-minimal-build
