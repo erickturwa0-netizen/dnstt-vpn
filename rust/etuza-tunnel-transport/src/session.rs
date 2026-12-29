@@ -47,14 +47,15 @@ impl<D: PacketDevice + 'static> DesktopTunnelSession<D> {
         if !(576..=1500).contains(&config.mtu) {
             return Err("ETUZA tunnel MTU must be between 576 and 1500.".to_owned());
         }
-        if protocol == TunnelProtocol::SlipstreamSsh {
-            if let crate::process::OuterTunnelKind::Slipstream { .. } = config.outer.kind {
-            } else {
+        match (&protocol, &config.outer.kind) {
+            (TunnelProtocol::SlipstreamSsh, crate::process::OuterTunnelKind::Slipstream { .. }) => {}
+            (TunnelProtocol::DnsttSsh, crate::process::OuterTunnelKind::Dnstt { .. }) => {}
+            (TunnelProtocol::SlipstreamSsh, _) => {
                 return Err("Slipstream+SSH profile was paired with a DNSTT underlay.".to_owned());
             }
-        } else if let crate::process::OuterTunnelKind::Dnstt { .. } = config.outer.kind {
-        } else {
-            return Err("DNSTT+SSH profile was paired with a Slipstream underlay.".to_owned());
+            (TunnelProtocol::DnsttSsh, _) => {
+                return Err("DNSTT+SSH profile was paired with a Slipstream underlay.".to_owned());
+            }
         }
 
         let outer = OuterTunnelProcess::start(config.outer).await?;
