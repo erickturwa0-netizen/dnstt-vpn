@@ -34,10 +34,12 @@ profiles using UDP DNS are listed; disabled or unsupported profile types are
 not shown.
 
 The desktop sync command returns display metadata to the WebView, not SSH or
-SOCKS5 passwords. It retains only the anonymous app refresh token in the
-per-user application-data folder (Unix permissions are restricted to 0600).
-The VPN transport, IP/DNS settings and route management are separate work and
-are not activated by a successful server-list update.
+SOCKS5 passwords. Its anonymous app refresh token is stored in the native
+operating-system credential store: Windows Credential Manager, macOS Keychain
+or Linux Secret Service. The VPN transport, IP/DNS settings and route
+management are separate work and are not activated by a successful server-list
+update. Linux desktop builds include the DBus development package for the
+Secret Service integration.
 
 iPhone/iPad still need the containing iOS app, Xcode project and
 NETunnelProviderManager flow. The Packet Tunnel extension cannot provide a
