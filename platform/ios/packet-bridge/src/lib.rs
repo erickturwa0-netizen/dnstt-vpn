@@ -515,7 +515,8 @@ pub unsafe extern "C" fn etuza_ios_engine_start_slipstream(
                     }
                 };
 
-                runtime.block_on(async move {
+                let local_set = tokio::task::LocalSet::new();
+                local_set.block_on(&runtime, async move {
                     let domain = match slipstream_core::normalize_domain(&domain_value) {
                         Ok(value) => value,
                         Err(failure) => {
@@ -528,7 +529,7 @@ pub unsafe extern "C" fn etuza_ios_engine_start_slipstream(
 
                     let (slipstream_stop_tx, slipstream_stop_rx) = watch::channel(false);
                     let (slipstream_ready_tx, slipstream_ready_rx) = oneshot::channel::<()>();
-                    let slipstream_task = tokio::spawn(async move {
+                    let slipstream_task = tokio::task::spawn_local(async move {
                         let resolvers = vec![resolver_spec];
                         let congestion_control = if congestion.is_empty() || congestion == "auto" {
                             None
