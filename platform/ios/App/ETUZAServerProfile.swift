@@ -9,6 +9,7 @@ struct ETUZAServerProfile: Codable, Identifiable {
     let sshPort: Int
     let domain: String?
     let publicKey: String?
+    let sshHostFingerprint: String?
     let dnsTransport: String
     let dnsResolver: String?
     let sshUsername: String?
@@ -39,6 +40,7 @@ struct ETUZAServerProfile: Codable, Identifiable {
         case tunnelType = "tunnel_type"
         case sshPort = "ssh_port"
         case publicKey = "public_key"
+        case sshHostFingerprint = "ssh_host_fingerprint"
         case dnsTransport = "dns_transport"
         case dnsResolver = "dns_resolver"
         case sshUsername = "ssh_username"
