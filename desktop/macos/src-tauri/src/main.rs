@@ -154,7 +154,7 @@ fn stop_macos_tun(state: State<'_, MacOsTunState>) -> Result<String, String> {
         .lock()
         .map_err(|_| "macOS TUN state is unavailable.".to_owned())?;
     if let Some(device) = guard.take() {
-        device.shutdown()?;
+        etuza_tunnel_core::device::PacketDevice::shutdown(&device)?;
         drop(device);
         Ok("macOS utun packet interface stopped.".to_owned())
     } else {
