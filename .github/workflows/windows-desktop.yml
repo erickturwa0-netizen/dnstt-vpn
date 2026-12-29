@@ -37,12 +37,18 @@ jobs:
           - label: x86 (32-bit)
             target: i686-pc-windows-msvc
             goarch: "386"
+            vs_platform: Win32
+            vcpkg_triplet: x86-windows-static-md
           - label: x64 (64-bit)
             target: x86_64-pc-windows-msvc
             goarch: amd64
+            vs_platform: x64
+            vcpkg_triplet: x64-windows-static-md
           - label: ARM64
             target: aarch64-pc-windows-msvc
             goarch: arm64
+            vs_platform: ARM64
+            vcpkg_triplet: arm64-windows-static-md
 
     steps:
       - name: Checkout
@@ -84,13 +90,15 @@ jobs:
         shell: pwsh
         env:
           GOARCH: ${{ matrix.goarch }}
-          PICOQUIC_AUTO_BUILD: "1"
+          VCPKG_TRIPLET: ${{ matrix.vcpkg_triplet }}
+          VCPKG_PLATFORM: ${{ matrix.vs_platform }}
           BUILD_TYPE: Release
         run: |
           $ErrorActionPreference = "Stop"
           $binaryDir = "desktop/windows/src-tauri/binaries"
           New-Item -ItemType Directory -Force -Path $binaryDir | Out-Null
 
+          # Build the DNSTT client as a native Windows executable for this architecture.
           $dnsttSrc = Join-Path $env:RUNNER_TEMP "etuza-dnstt"
           git init $dnsttSrc
           git -C $dnsttSrc remote add origin https://github.com/dnstt-xyz/dnstt_xyz_app.git
@@ -102,17 +110,50 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o (Join-Path $env:GITHUB_WORKSPACE "$binaryDir/dnstt-client.exe") ./dnstt-client
           Pop-Location
 
+          # The upstream Picoquic helper requires static OpenSSL and Visual Studio.
+          # Install the matching vcpkg triplet, including the 32-bit x86 variant.
+          $vcpkgRoot = if ($env:VCPKG_INSTALLATION_ROOT) { $env:VCPKG_INSTALLATION_ROOT } elseif ($env:VCPKG_ROOT) { $env:VCPKG_ROOT } else { "C:\vcpkg" }
+          $vcpkgExe = Join-Path $vcpkgRoot "vcpkg.exe"
+          if (!(Test-Path $vcpkgExe)) {
+            throw "vcpkg.exe was not found at $vcpkgExe."
+          }
+          & $vcpkgExe install "openssl:$env:VCPKG_TRIPLET"
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg OpenSSL install failed for $env:VCPKG_TRIPLET." }
+
           $slipstreamSrc = Join-Path $env:RUNNER_TEMP "etuza-slipstream"
           git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git $slipstreamSrc
           git -C $slipstreamSrc fetch --depth 1 origin 7de506b222c83ae97a19a618e33fe26899af1bd5
           git -C $slipstreamSrc checkout --detach 7de506b222c83ae97a19a618e33fe26899af1bd5
           git -C $slipstreamSrc submodule update --init --recursive
+
+          # Upstream currently defaults all non-ARM64 builds to the x64 vcpkg
+          # triplet. Correct that one mapping for this 32-bit Win32 build.
+          $picoquicScript = Join-Path $slipstreamSrc "scripts/build_picoquic_windows.ps1"
+          $scriptText = Get-Content -Raw $picoquicScript
+          $pattern = '(?s)\$vcpkgTriplet = if \(\$Platform -ieq "ARM64"\) \{\s*"arm64-windows-static-md"\s*\} else \{\s*"x64-windows-static-md"\s*\}'
+          $replacement = '$vcpkgTriplet = if ($Platform -ieq "ARM64") { "arm64-windows-static-md" } elseif ($Platform -ieq "Win32") { "x86-windows-static-md" } else { "x64-windows-static-md" }'
+          $scriptText = [regex]::Replace($scriptText, $pattern, $replacement)
+          if ($scriptText -notmatch 'x86-windows-static-md') {
+            throw "Could not patch the upstream Picoquic Windows x86 OpenSSL triplet."
+          }
+          Set-Content -Path $picoquicScript -Value $scriptText -NoNewline
+
+          $picoquicStage = Join-Path $env:RUNNER_TEMP "picoquic-stage/$env:VCPKG_TRIPLET"
+          $opensslStage = Join-Path $env:RUNNER_TEMP "openssl-stage/$env:VCPKG_TRIPLET"
+          & pwsh -NoProfile -File $picoquicScript -RepoRoot $slipstreamSrc -PicoquicDir (Join-Path $slipstreamSrc "vendor/picoquic") -StageDir $picoquicStage -OpenSslStageDir $opensslStage -Configuration Release -Platform $env:VCPKG_PLATFORM
+          if ($LASTEXITCODE -ne 0) { throw "Picoquic Windows build failed for $env:VCPKG_PLATFORM." }
+
           Push-Location $slipstreamSrc
-          cargo build --release --locked --target ${{ matrix.target }} -p slipstream-client --features openssl-vendored,picoquic-minimal-build
+          $env:OPENSSL_NO_VENDOR = "1"
+          cargo build --release --locked --target ${{ matrix.target }} -p slipstream-client --features openssl-static,picoquic-minimal-build
+          if ($LASTEXITCODE -ne 0) { throw "Slipstream client build failed for $env:VCPKG_PLATFORM." }
           Pop-Location
-          Copy-Item (Join-Path $slipstreamSrc "target/${{ matrix.target }}/release/slipstream-client.exe") (Join-Path $binaryDir "slipstream-client.exe")
-          if (!(Test-Path (Join-Path $binaryDir "dnstt-client.exe")) -or !(Test-Path (Join-Path $binaryDir "slipstream-client.exe"))) {
-            throw "DNSTT or Slipstream desktop binary is missing."
+
+          $slipstreamExe = Join-Path $slipstreamSrc "target/${{ matrix.target }}/release/slipstream-client.exe"
+          if (!(Test-Path $slipstreamExe)) { throw "Slipstream executable not found: $slipstreamExe" }
+          Copy-Item $slipstreamExe (Join-Path $binaryDir "slipstream-client.exe")
+          if (!(Test-Path (Join-Path $binaryDir "dnstt-client.exe"))) {
+            throw "DNSTT Windows executable is missing."
           }
 
       - name: Validate desktop WebView JavaScript
