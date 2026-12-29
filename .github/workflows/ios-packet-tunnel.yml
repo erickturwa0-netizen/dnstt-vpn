@@ -165,6 +165,25 @@ jobs:
           test -s platform/ios/build/iphoneos/libetuza_ios_dnstt.a
           file platform/ios/build/iphoneos/libetuza_ios_dnstt.a
 
+      - name: Build simulator-only DNSTT unavailable stub
+        run: |
+          set -euo pipefail
+          mkdir -p platform/ios/build/iphonesimulator
+          SIMULATOR_SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          SIMULATOR_CC="$(xcrun --sdk iphonesimulator --find clang)"
+          SIMULATOR_AR="$(xcrun --sdk iphonesimulator --find ar)"
+          "$SIMULATOR_CC" \
+            -isysroot "$SIMULATOR_SDKROOT" \
+            -arch arm64 \
+            -mios-simulator-version-min=16.0 \
+            -I platform/ios/dnstt-bridge/include \
+            -c platform/ios/dnstt-bridge/simulator_stub.c \
+            -o "$RUNNER_TEMP/etuza_ios_dnstt_simulator_stub.o"
+          "$SIMULATOR_AR" rcs \
+            platform/ios/build/iphonesimulator/libetuza_ios_dnstt.a \
+            "$RUNNER_TEMP/etuza_ios_dnstt_simulator_stub.o"
+          test -s platform/ios/build/iphonesimulator/libetuza_ios_dnstt.a
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
