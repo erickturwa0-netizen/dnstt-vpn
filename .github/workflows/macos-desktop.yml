@@ -100,8 +100,8 @@ jobs:
           python3 scripts/patch_picoquic_bash.py "$SLIPSTREAM_SRC"
           (
             cd "$SLIPSTREAM_SRC"
-            cargo build --release --locked --target aarch64-apple-darwin -p slipstream-client --features openssl-vendored,picoquic-minimal-build
-            cargo build --release --locked --target x86_64-apple-darwin -p slipstream-client --features openssl-vendored,picoquic-minimal-build
+            MACOSX_DEPLOYMENT_TARGET=11.0 PICOQUIC_BUILD_DIR="$RUNNER_TEMP/picoquic-build-aarch64-apple-darwin" cargo build --release --locked --target aarch64-apple-darwin -p slipstream-client --features openssl-vendored,picoquic-minimal-build
+            MACOSX_DEPLOYMENT_TARGET=11.0 PICOQUIC_BUILD_DIR="$RUNNER_TEMP/picoquic-build-x86_64-apple-darwin" cargo build --release --locked --target x86_64-apple-darwin -p slipstream-client --features openssl-vendored,picoquic-minimal-build
           )
           lipo -create \
             "$SLIPSTREAM_SRC/target/aarch64-apple-darwin/release/slipstream-client" \
