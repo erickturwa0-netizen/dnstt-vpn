@@ -71,6 +71,10 @@ targets:
         OTHER_LDFLAGS:
           - "$(inherited)"
           - "-letuza_ios_packet_bridge"
+        OTHER_LDFLAGS[sdk=iphonesimulator*]:
+          - "$(inherited)"
+          - "-letuza_ios_packet_bridge"
+          - "-letuza_ios_dnstt"
         OTHER_LDFLAGS[sdk=iphoneos*]:
           - "$(inherited)"
           - "-letuza_ios_packet_bridge"
