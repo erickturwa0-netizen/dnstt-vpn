@@ -268,7 +268,7 @@ async fn connect_macos_tunnel(
 
     *tunnel_state.active.lock().map_err(|_| "macOS tunnel state is unavailable.")? =
         Some(MacOsActiveTunnel { session, routes });
-    Ok(format!("ETUZA connected through {}. TCP and DNS are routed through the verified SSH/SOCKS5 tunnel; other UDP is not supported.", profile.name))
+    Ok(format!("ETUZA connected through {}. TCP and DNS are routed through the SSH/SOCKS5 tunnel; other UDP is not supported.", profile.name))
 }
 
 #[cfg(target_os = "macos")]
