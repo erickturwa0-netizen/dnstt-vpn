@@ -167,7 +167,7 @@ fn stop_linux_tun(state: State<'_, LinuxTunState>) -> Result<String, String> {
         .lock()
         .map_err(|_| "Linux TUN state is unavailable.".to_owned())?;
     if let Some(device) = guard.take() {
-        etuza_tunnel_core::device::PacketDevice::shutdown(&device)?;
+        etuza_tunnel_core::device::PacketDevice::shutdown(&*device)?;
     }
     Ok("Linux TUN interface stopped.".to_owned())
 }
