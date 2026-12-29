@@ -62,7 +62,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
-        let dnsServer = normalizedResolverAddress(profile.dnsResolver)
+        let dnsServer: String
+        do {
+            dnsServer = try validatedResolverIPAddress(profile.dnsResolver)
+        } catch {
+            completionHandler(error)
+            return
+        }
 
         // The Packet Tunnel extension owns the underlay, SSH and packet engine.
         // DNSTT uses the embedded Go client; Slipstream uses the embedded Rust QUIC runtime.
@@ -79,7 +85,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
 
-            let resolver = normalizedResolverAddress(profile.dnsResolver)
+            let resolver = resolverSocketAddress(profile.dnsResolver)
             let startedHandle: EtuzaDnsttHandle = resolver.withCString { resolverPointer in
                 domain.withCString { domainPointer in
                     publicKey.withCString { keyPointer in
@@ -173,11 +179,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             subnetMasks: ["255.255.0.0"]
         )
         ipv4.includedRoutes = [NEIPv4Route.default()]
-        if dnsServer.contains(".") {
-            ipv4.excludedRoutes = [
-                NEIPv4Route(destinationAddress: dnsServer, subnetMask: "255.255.255.255")
-            ]
-        }
         settings.ipv4Settings = ipv4
 
         let ipv6 = NEIPv6Settings(
@@ -185,11 +186,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             networkPrefixLengths: [64]
         )
         ipv6.includedRoutes = [NEIPv6Route.default()]
-        if dnsServer.contains(":") {
-            ipv6.excludedRoutes = [
-                NEIPv6Route(destinationAddress: dnsServer, networkPrefixLength: 128)
-            ]
-        }
         settings.ipv6Settings = ipv6
 
         let dns = NEDNSSettings(servers: [dnsServer])
@@ -346,7 +342,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         return (value, 53)
     }
 
-    private func normalizedResolverAddress(_ rawValue: String?) -> String {
+    private func validatedResolverIPAddress(_ rawValue: String?) throws -> String {
         let value = resolverEndpoint(rawValue).host
 
         var ipv4 = in_addr()
@@ -357,8 +353,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if value.withCString({ inet_pton(AF_INET6, $0, &ipv6) }) == 1 {
             return value
         }
-        logger.warning("ETUZA DNS resolver is not an IP address; using 8.8.8.8 fallback")
-        return "8.8.8.8"
+        throw providerError(
+            code: 7,
+            message: "The DNS resolver must be a valid IPv4 or IPv6 address. Set an IP address in the ETUZA server profile; hostname fallback is disabled to avoid DNS routing leaks."
+        )
+    }
+
+    private func resolverSocketAddress(_ rawValue: String?) -> String {
+        let endpoint = resolverEndpoint(rawValue)
+        let host = endpoint.host.contains(":") ? "[\(endpoint.host)]" : endpoint.host
+        return "\(host):\(endpoint.port)"
     }
 
     private func providerError(code: Int, message: String) -> NSError {
