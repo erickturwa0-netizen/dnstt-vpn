@@ -99,6 +99,10 @@ jobs:
           test -x desktop/linux/src-tauri/binaries/dnstt-client
           test -x desktop/linux/src-tauri/binaries/slipstream-client
 
+      - name: Validate desktop WebView JavaScript
+        working-directory: desktop/linux
+        run: node --check ui/main.js
+
       - name: Generate ETUZA Linux application icons
         working-directory: desktop/linux
         run: npm run tauri -- icon app-icon.svg --output src-tauri/icons
