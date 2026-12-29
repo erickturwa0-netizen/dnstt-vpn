@@ -239,30 +239,38 @@ async fn connect_linux_tunnel(
 async fn disconnect_linux_tunnel(
     tun_state: State<'_, LinuxTunState>,
     tunnel_state: State<'_, LinuxSessionState>,
-) -> Result<String, String> {
+) -> Result<String, String> { 
+    let mut cleanup_errors = Vec::new();
     let active = tunnel_state.active.lock()
-        .map_err(|_| "Linux tunnel state is unavailable.")?
+        .map_err(|_| "linux tunnel state is unavailable.")?
         .take();
+
     if let Some(active) = active {
-        // Stop packet forwarding and the SSH/DNS underlay while traffic
-        // is still directed into the TUN. Restore host routes and DNS last.
-        let session_result = active.session.stop().await;
-        let route_result = active.routes.stop();
-        if let Err(error) = session_result {
-            if let Err(route_error) = route_result {
-                return Err(format!("Tunnel stop failed: {error}; route rollback also failed: {route_error}"));
-            }
-            return Err(format!("Tunnel stop reported: {error}"));
+        // Keep the host DNS/underlay bypass in place until packet forwarding,
+        // SSH and the outer DNS tunnel have stopped.
+        if let Err(error) = active.session.stop().await {
+            cleanup_errors.push(format!("Transport stop: {error}"));
         }
-        if let Err(error) = route_result {
-            return Err(format!("Tunnel stopped, but route rollback reported: {error}"));
+        if let Err(error) = active.routes.stop() {
+            cleanup_errors.push(format!("Route/DNS restore: {error}"));
         }
     }
-    let mut tun = tun_state.0.lock().map_err(|_| "Linux TUN state is unavailable.")?;
+
+    // Always close the virtual adapter, even when an earlier cleanup step
+    // reported an error. This avoids leaving an orphaned TUN session.
+    let mut tun = tun_state.0.lock()
+        .map_err(|_| "linux TUN state is unavailable.")?;
     if let Some(device) = tun.take() {
-        etuza_tunnel_core::device::PacketDevice::shutdown(&*device)?;
+        if let Err(error) = etuza_tunnel_core::device::PacketDevice::shutdown(&*device); {
+            cleanup_errors.push(format!("TUN shutdown: {error}"));
+        }
     }
-    Ok("ETUZA tunnel disconnected and route rollback completed.".to_owned())
+
+    if cleanup_errors.is_empty() {
+        Ok("ETUZA tunnel disconnected; transport stopped and route/DNS cleanup completed.".to_owned())
+    } else {
+        Err(format!("ETUZA disconnected with cleanup warnings: {}", cleanup_errors.join("; ")))
+    }
 }
 
 #[tauri::command]
