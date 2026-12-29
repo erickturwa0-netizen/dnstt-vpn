@@ -62,13 +62,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
-        let dnsServer: String
+        let underlayDNS: String
         do {
-            dnsServer = try validatedResolverIPAddress(profile.dnsResolver)
+            underlayDNS = try validatedResolverIPAddress(profile.dnsResolver)
         } catch {
             completionHandler(error)
             return
         }
+        // Keep the outer DNS tunnel resolver outside the VPN. Normal device
+        // DNS uses a different resolver address, which is routed through TUN
+        // and forwarded by the packet engine over the SSH/SOCKS5 connection.
+        let dnsServer = systemDNSResolver(avoiding: underlayDNS)
 
         // The Packet Tunnel extension owns the underlay, SSH and packet engine.
         // DNSTT uses the embedded Go client; Slipstream uses the embedded Rust QUIC runtime.
@@ -179,6 +183,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             subnetMasks: ["255.255.0.0"]
         )
         ipv4.includedRoutes = [NEIPv4Route.default()]
+        if underlayDNS.contains(".") {
+            ipv4.excludedRoutes = [
+                NEIPv4Route(destinationAddress: underlayDNS, subnetMask: "255.255.255.255")
+            ]
+        }
         settings.ipv4Settings = ipv4
 
         let ipv6 = NEIPv6Settings(
@@ -186,6 +195,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             networkPrefixLengths: [64]
         )
         ipv6.includedRoutes = [NEIPv6Route.default()]
+        if underlayDNS.contains(":") {
+            ipv6.excludedRoutes = [
+                NEIPv6Route(destinationAddress: underlayDNS, networkPrefixLength: 128)
+            ]
+        }
         settings.ipv6Settings = ipv6
 
         let dns = NEDNSSettings(servers: [dnsServer])
@@ -357,6 +371,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             code: 7,
             message: "The DNS resolver must be a valid IPv4 or IPv6 address. Set an IP address in the ETUZA server profile; hostname fallback is disabled to avoid DNS routing leaks."
         )
+    }
+
+    private func systemDNSResolver(avoiding underlay: String) -> String {
+        let candidates: [String]
+        if underlay.contains(":") {
+            candidates = [
+                "2606:4700:4700::1111",
+                "2001:4860:4860::8888",
+                "2620:fe::fe"
+            ]
+        } else {
+            candidates = ["1.1.1.1", "8.8.8.8", "9.9.9.9"]
+        }
+        return candidates.first { $0 != underlay } ?? candidates[0]
     }
 
     private func resolverSocketAddress(_ rawValue: String?) -> String {
