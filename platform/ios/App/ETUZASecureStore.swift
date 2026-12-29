@@ -3,11 +3,13 @@ import Security
 
 enum ETUZASecureStore {
     private static let service = "com.etuza.tunnelplus.server-sync"
+    private static let accessGroup = "$(AppIdentifierPrefix)com.etuza.tunnelplus.shared"
 
     static func read(_ account: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
+            kSecAttrAccessGroup as String: accessGroup,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
@@ -23,6 +25,7 @@ enum ETUZASecureStore {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
+            kSecAttrAccessGroup as String: accessGroup,
             kSecAttrAccount as String: account
         ]
         let attributes: [String: Any] = [
