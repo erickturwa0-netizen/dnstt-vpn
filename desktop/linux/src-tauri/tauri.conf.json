@@ -24,6 +24,10 @@
   },
   "bundle": {
     "active": true,
+    "resources": [
+      "binaries/dnstt-client",
+      "binaries/slipstream-client"
+    ],
     "targets": ["deb", "appimage"],
     "shortDescription": "ETUZA Tunnel Plus Linux client",
     "icon": [
