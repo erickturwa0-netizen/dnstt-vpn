@@ -283,7 +283,7 @@ async fn connect_windows_tunnel(
 
     *tunnel_state.active.lock().map_err(|_| "Windows tunnel state is unavailable.")? =
         Some(WindowsActiveTunnel { session, routes });
-    Ok(format!("ETUZA connected through {}. TCP and DNS are routed through the verified SSH/SOCKS5 tunnel; other UDP is not supported.", profile.name))
+    Ok(format!("ETUZA connected through {}. TCP and DNS are routed through the SSH/SOCKS5 tunnel; other UDP is not supported.", profile.name))
 }
 
 #[cfg(windows)]
