@@ -86,9 +86,6 @@ async fn update_servers() -> Result<Vec<etuza_server_sync::ServerProfileSummary>
     Ok(result.profiles)
 }
 
-    Ok(result.profiles)
-}
-
 /// Prepare the signed Wintun virtual interface for the future packet engine.
 /// It intentionally leaves IP addresses, DNS, gateways and routes untouched.
 #[cfg(windows)]
