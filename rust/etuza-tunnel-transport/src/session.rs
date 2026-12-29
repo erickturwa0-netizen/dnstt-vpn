@@ -15,6 +15,21 @@ use etuza_tunnel_core::{
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{sync::oneshot, task::JoinHandle};
 
+#[derive(Debug, Clone, Default)]
+pub struct DesktopTunnelProfile {
+    pub tunnel_type: String,
+    pub domain: Option<String>,
+    pub public_key: Option<String>,
+    pub ssh_host_fingerprint: Option<String>,
+    pub dns_resolver: Option<String>,
+    pub ssh_username: Option<String>,
+    pub ssh_password: Option<String>,
+    pub slipstream_connection_method: Option<String>,
+    pub authoritative_mode: bool,
+    pub slipstream_keep_alive_interval_ms: u32,
+    pub slipstream_congestion_control: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DesktopTunnelConfig {
     pub outer: OuterTunnelConfig,
@@ -26,11 +41,20 @@ pub struct DesktopTunnelConfig {
     pub keepalive_interval: Duration,
 }
 
+
+/// Convert the website's millisecond setting into the Slipstream CLI's
+/// seconds setting, rounding up so a positive sub-second value never becomes 0.
+pub fn slipstream_keepalive_seconds(milliseconds: u32) -> Result<u16, String> {
+    let seconds = milliseconds.max(1).saturating_add(999) / 1000;
+    u16::try_from(seconds.max(1))
+        .map_err(|_| "Slipstream keepalive interval is outside the supported range.".to_owned())
+}
+
 impl DesktopTunnelConfig {
     /// Build a transport configuration from a profile already loaded from the
     /// native credential vault. SSH host-key pinning is mandatory.
-    pub fn from_stored_profile(
-        profile: &etuza_server_sync::StoredServerProfile,
+    pub fn from_profile(
+        profile: &DesktopTunnelProfile,
         resource_directory: &std::path::Path,
     ) -> Result<(Self, TunnelProtocol), String> {
         if profile.tunnel_type == "slipstream_ssh"
@@ -88,14 +112,7 @@ impl DesktopTunnelConfig {
             "slipstream_ssh" => {
                 // The website stores this setting in milliseconds; Slipstream
                 // CLI interprets --keep-alive-interval as seconds.
-                let keepalive_ms = profile.slipstream_keep_alive_interval.max(1);
-                let keepalive_seconds = keepalive_ms
-                    .saturating_add(999)
-                    .checked_div(1000)
-                    .unwrap_or(1)
-                    .max(1);
-                let keepalive_seconds = u16::try_from(keepalive_seconds)
-                    .map_err(|_| "Slipstream keepalive interval is outside the supported range.".to_owned())?;
+                let keepalive_seconds = slipstream_keepalive_seconds(profile.slipstream_keep_alive_interval_ms)?;
                 (
                     TunnelProtocol::SlipstreamSsh,
                     crate::process::OuterTunnelKind::Slipstream {
