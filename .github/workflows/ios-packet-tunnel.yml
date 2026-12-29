@@ -42,6 +42,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Prepare pinned native Slipstream runtime source
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git platform/ios/slipstream-rust
+          git -C platform/ios/slipstream-rust fetch --depth 1 origin 7de506b222c83ae97a19a618e33fe26899af1bd5
+          git -C platform/ios/slipstream-rust checkout --detach 7de506b222c83ae97a19a618e33fe26899af1bd5
+          git -C platform/ios/slipstream-rust submodule update --init --recursive
+          python3 scripts/prepare_slipstream_ios.py platform/ios/slipstream-rust
+
+      - name: Install iOS native transport build tools
+        run: brew install cmake ninja pkg-config nasm
+
       - name: Install Rust target
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -72,6 +84,18 @@ jobs:
         with:
           go-version: "1.24.0"
 
+      - name: Prepare pinned native Slipstream runtime source
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git platform/ios/slipstream-rust
+          git -C platform/ios/slipstream-rust fetch --depth 1 origin 7de506b222c83ae97a19a618e33fe26899af1bd5
+          git -C platform/ios/slipstream-rust checkout --detach 7de506b222c83ae97a19a618e33fe26899af1bd5
+          git -C platform/ios/slipstream-rust submodule update --init --recursive
+          python3 scripts/prepare_slipstream_ios.py platform/ios/slipstream-rust
+
+      - name: Install iOS native transport build tools
+        run: brew install cmake ninja pkg-config nasm
+
       - name: Install Rust targets
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -81,6 +105,15 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ios-bridge
         run: |
+          IOS_SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export PICOQUIC_AUTO_BUILD=1
+          export BUILD_TYPE=Release
+          export CC_aarch64_apple_ios="$(xcrun --sdk iphoneos --find clang)"
+          export AR_aarch64_apple_ios="$(xcrun --sdk iphoneos --find ar)"
+          export CFLAGS_aarch64_apple_ios="-isysroot $IOS_SDKROOT -arch arm64 -miphoneos-version-min=16.0"
+          export CC_aarch64_apple_ios_sim="$(xcrun --sdk iphonesimulator --find clang)"
+          export AR_aarch64_apple_ios_sim="$(xcrun --sdk iphonesimulator --find ar)"
+          export CFLAGS_aarch64_apple_ios_sim="-isysroot $(xcrun --sdk iphonesimulator --show-sdk-path) -arch arm64 -mios-simulator-version-min=16.0"
           cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios
           cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios-sim
           mkdir -p platform/ios/build/iphoneos platform/ios/build/iphonesimulator
