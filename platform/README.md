@@ -34,17 +34,22 @@ profiles using UDP DNS are listed; disabled or unsupported profile types are
 not shown.
 
 The desktop sync command returns display metadata to the WebView, not SSH or
-SOCKS5 passwords. Its anonymous app refresh token is stored in the native
-operating-system credential store: Windows Credential Manager, macOS Keychain
-or Linux Secret Service. The VPN transport, IP/DNS settings and route
-management are separate work and are not activated by a successful server-list
-update. Linux desktop builds include the DBus development package for the
-Secret Service integration.
+SOCKS5 passwords. The anonymous app refresh token and complete website-managed
+profiles are stored in the native operating-system credential store: Windows
+Credential Manager, macOS Keychain or Linux Secret Service. Profiles disabled
+or removed on the website are removed from that local secure profile vault.
+The VPN transport, IP/DNS settings and route management remain separate work
+and are not activated by a successful server-list update. Linux desktop builds
+include the DBus development package for the Secret Service integration.
 
-iPhone/iPad still need the containing iOS app, Xcode project and
-NETunnelProviderManager flow. The Packet Tunnel extension cannot provide a
-user-facing Update Servers button by itself; the containing app must fetch
-the chosen profile and pass the approved connection settings to the extension.
+The iPhone/iPad host app and Packet Tunnel extension are now present in the
+XcodeGen project under platform/ios. The SwiftUI app provides Update Servers,
+uses the same website API and stores full profile credentials in iOS Keychain.
+The unsigned simulator app and extension are built by CI. A signed iPhone/iPad
+install still requires Apple's App ID, Network Extension provisioning profile
+and signing identity. VPN Connect remains unavailable until the local
+DNSTT/SSH or Slipstream/SSH transport service and SOCKS5 endpoint are integrated
+and tested on real iOS/iPadOS devices.
 
 ## Shared core
 
