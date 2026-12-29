@@ -13,6 +13,7 @@ on:
       - "rust/etuza-server-sync/**"
       - "rust/etuza-tunnel-transport/**"
       - "scripts/prepare_slipstream_ios.py"
+      - "scripts/patch_picoquic_bash.py"
       - ".github/workflows/ios-packet-tunnel.yml"
   pull_request:
     branches:
@@ -78,6 +79,7 @@ jobs:
             export AR_aarch64_apple_ios_sim="$(xcrun --sdk iphonesimulator --find ar)"
             export CFLAGS_aarch64_apple_ios_sim="-isysroot $SIMULATOR_SDKROOT -arch arm64 -mios-simulator-version-min=16.0"
           fi
+          export PICOQUIC_BUILD_DIR="$RUNNER_TEMP/picoquic-build-${{ matrix.target }}"
           cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target ${{ matrix.target }}
 
       - name: Upload Rust static library
@@ -130,8 +132,8 @@ jobs:
           export CC_aarch64_apple_ios_sim="$(xcrun --sdk iphonesimulator --find clang)"
           export AR_aarch64_apple_ios_sim="$(xcrun --sdk iphonesimulator --find ar)"
           export CFLAGS_aarch64_apple_ios_sim="-isysroot $(xcrun --sdk iphonesimulator --show-sdk-path) -arch arm64 -mios-simulator-version-min=16.0"
-          cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios
-          cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios-sim
+          PICOQUIC_BUILD_DIR="$RUNNER_TEMP/picoquic-build-aarch64-apple-ios" cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios
+          PICOQUIC_BUILD_DIR="$RUNNER_TEMP/picoquic-build-aarch64-apple-ios-sim" cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios-sim
           mkdir -p platform/ios/build/iphoneos platform/ios/build/iphonesimulator
           cp target/ios-bridge/aarch64-apple-ios/release/libetuza_ios_packet_bridge.a platform/ios/build/iphoneos/
           cp target/ios-bridge/aarch64-apple-ios-sim/release/libetuza_ios_packet_bridge.a platform/ios/build/iphonesimulator/
