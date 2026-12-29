@@ -516,7 +516,6 @@ pub unsafe extern "C" fn etuza_ios_engine_start_slipstream(
                 };
 
                 runtime.block_on(async move {
-                    let resolvers = vec![resolver_spec];
                     let domain = match slipstream_core::normalize_domain(&domain_value) {
                         Ok(value) => value,
                         Err(failure) => {
@@ -526,27 +525,28 @@ pub unsafe extern "C" fn etuza_ios_engine_start_slipstream(
                             return;
                         }
                     };
-                    let congestion_control = if congestion.is_empty() || congestion == "auto" {
-                        None
-                    } else {
-                        Some(congestion.as_str())
-                    };
-                    let slipstream_config = slipstream_ffi::ClientConfig {
-                        tcp_listen_host: "127.0.0.1",
-                        tcp_listen_port: 2223,
-                        resolvers: &resolvers,
-                        domain: &domain,
-                        cert: None,
-                        congestion_control,
-                        gso: false,
-                        keep_alive_interval: usize::from(keep_alive_interval),
-                        debug_poll: false,
-                        debug_streams: false,
-                    };
 
                     let (slipstream_stop_tx, slipstream_stop_rx) = watch::channel(false);
                     let (slipstream_ready_tx, slipstream_ready_rx) = oneshot::channel::<()>();
                     let slipstream_task = tokio::spawn(async move {
+                        let resolvers = vec![resolver_spec];
+                        let congestion_control = if congestion.is_empty() || congestion == "auto" {
+                            None
+                        } else {
+                            Some(congestion.as_str())
+                        };
+                        let slipstream_config = slipstream_ffi::ClientConfig {
+                            tcp_listen_host: "127.0.0.1",
+                            tcp_listen_port: 2223,
+                            resolvers: &resolvers,
+                            domain: &domain,
+                            cert: None,
+                            congestion_control,
+                            gso: false,
+                            keep_alive_interval: usize::from(keep_alive_interval),
+                            debug_poll: false,
+                            debug_streams: false,
+                        };
                         slipstream_client::runtime::run_client_with_shutdown(
                             &slipstream_config,
                             slipstream_stop_rx,
