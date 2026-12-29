@@ -82,6 +82,9 @@ final class ETUZAVPNManager: ObservableObject {
 
         guard profile.enabled,
               profile.tunnelType == "dnstt_ssh" || profile.tunnelType == "slipstream_ssh",
+              (profile.tunnelType != "slipstream_ssh" || (profile.slipstreamConnectionMethod ?? "ssh").lowercased() == "ssh"),
+              (profile.tunnelType != "slipstream_ssh" || (1...Int(UInt16.max)).contains(profile.slipstreamKeepAliveInterval)),
+              (profile.tunnelType != "slipstream_ssh" || ["auto", "bbr", "dcubic"].contains((profile.slipstreamCongestionControl ?? "auto").lowercased())),
               let username = profile.sshUsername, !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let password = profile.sshPassword, !password.isEmpty,
               let fingerprint = profile.sshHostFingerprint,
@@ -89,7 +92,7 @@ final class ETUZAVPNManager: ObservableObject {
               let domain = profile.domain, !domain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               profile.dnsResolver?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         else {
-            statusMessage = "This server profile is incomplete. It needs an enabled DNSTT/SSH or Slipstream/SSH type, DNS resolver, domain, SSH credentials and a verified SHA256 SSH host-key fingerprint."
+            statusMessage = "This server profile is incomplete or unsupported. It needs an enabled DNSTT/SSH or Slipstream+SSH mode, valid DNS resolver/domain, SSH credentials, a verified SHA256 SSH host-key fingerprint and valid Slipstream settings."
             return
         }
 
