@@ -25,6 +25,17 @@ typedef struct EtuzaIosEngineStats {
 EtuzaIosEngineHandle *etuza_ios_engine_start(
     const char *proxy_host, uint16_t proxy_port, uint16_t mtu, uint8_t protocol);
 
+// Connects SSH over an already-running local DNSTT/Slipstream TCP listener,
+// verifies its pinned host-key SHA256 fingerprint, creates a loopback SOCKS5
+// proxy and starts the packet engine. Returns null unless the full path is ready.
+EtuzaIosEngineHandle *etuza_ios_engine_start_ssh(
+    uint16_t transport_port,
+    const char *ssh_username,
+    const char *ssh_password,
+    const char *expected_host_key_sha256,
+    uint16_t mtu,
+    uint8_t protocol);
+
 int32_t etuza_ios_engine_push_packet(
     EtuzaIosEngineHandle *handle, const uint8_t *packet, size_t length);
 
