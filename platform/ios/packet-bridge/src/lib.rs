@@ -24,6 +24,8 @@ use std::{
     thread::{self, JoinHandle},
 };
 use tokio::sync::oneshot;
+use std::time::Duration;
+use etuza_tunnel_transport::{SshSocksTransport, SshTransportConfig};
 
 const INPUT_QUEUE_CAPACITY: usize = 256;
 const OUTPUT_QUEUE_CAPACITY: usize = 256;
@@ -204,6 +206,196 @@ pub unsafe extern "C" fn etuza_ios_engine_start(
             error,
             mtu: usize::from(mtu),
         }))
+    }))
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Start the native iOS SSH + SOCKS5 transport and packet engine.
+///
+/// The DNS underlay client must already be running in this process and expose
+/// its local TCP listener on 127.0.0.1:transport_port. SSH host-key pinning is
+/// mandatory. protocol: 0 = DNSTT + SSH, 1 = Slipstream + SSH.
+///
+/// This function waits until SSH authentication and the packet-engine startup
+/// have succeeded before returning a handle. It never sets Network Extension
+/// routes; Swift does that only after this call succeeds.
+#[no_mangle]
+pub unsafe extern "C" fn etuza_ios_engine_start_ssh(
+    transport_port: u16,
+    ssh_username: *const c_char,
+    ssh_password: *const c_char,
+    expected_host_key_sha256: *const c_char,
+    mtu: u16,
+    protocol: u8,
+) -> *mut EtuzaIosEngineHandle {
+    catch_unwind(AssertUnwindSafe(|| {
+        if transport_port == 0
+            || ssh_username.is_null()
+            || ssh_password.is_null()
+            || expected_host_key_sha256.is_null()
+            || !(576..=1500).contains(&mtu)
+        {
+            return ptr::null_mut();
+        }
+
+        let username = match CStr::from_ptr(ssh_username).to_str() {
+            Ok(value) if !value.trim().is_empty() => value.to_owned(),
+            _ => return ptr::null_mut(),
+        };
+        let password = match CStr::from_ptr(ssh_password).to_str() {
+            Ok(value) if !value.is_empty() => value.to_owned(),
+            _ => return ptr::null_mut(),
+        };
+        let fingerprint = match CStr::from_ptr(expected_host_key_sha256).to_str() {
+            Ok(value) if value.starts_with("SHA256:") => value.to_owned(),
+            _ => return ptr::null_mut(),
+        };
+        let tunnel_protocol = match protocol {
+            0 => TunnelProtocol::DnsttSsh,
+            1 => TunnelProtocol::SlipstreamSsh,
+            _ => return ptr::null_mut(),
+        };
+
+        let config = PacketEngineConfig {
+            protocol: tunnel_protocol,
+            proxy_host: "127.0.0.1".to_owned(),
+            proxy_port: 10880,
+            mtu,
+            slipstream_ssh: protocol == 1,
+        };
+        if config.validate().is_err() {
+            return ptr::null_mut();
+        }
+
+        let (input_tx, input_rx) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
+        let (output_tx, output_rx) = mpsc::sync_channel(OUTPUT_QUEUE_CAPACITY);
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let (ready_tx, ready_rx) = std_mpsc::sync_channel::<Result<(), String>>(1);
+        let stats = Arc::new(PacketEngineStats::default());
+        let error = Arc::new(Mutex::new(None));
+        let device = Arc::new(FfiPacketDevice {
+            input: Mutex::new(input_rx),
+            output: output_tx,
+            mtu: usize::from(mtu),
+            stopped: AtomicBool::new(false),
+        });
+
+        let worker_stats = stats.clone();
+        let worker_error = error.clone();
+        let worker = match thread::Builder::new()
+            .name("etuza-ios-ssh-packet-engine".to_owned())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(failure) => {
+                        let message = format!("Could not start iOS Tokio runtime: {failure}");
+                        set_error(&worker_error, &message);
+                        let _ = ready_tx.send(Err(message));
+                        return;
+                    }
+                };
+
+                runtime.block_on(async move {
+                    let ssh_config = SshTransportConfig {
+                        transport_host: "127.0.0.1".to_owned(),
+                        transport_port,
+                        ssh_username: username,
+                        ssh_password: password,
+                        expected_host_key_sha256: fingerprint,
+                        socks_bind: "127.0.0.1:10880"
+                            .parse()
+                            .expect("valid loopback SOCKS5 address"),
+                        keepalive_interval: Duration::from_secs(20),
+                    };
+
+                    let ssh = match SshSocksTransport::connect(ssh_config).await {
+                        Ok(value) => value,
+                        Err(failure) => {
+                            set_error(&worker_error, &failure);
+                            let _ = ready_tx.send(Err(failure));
+                            return;
+                        }
+                    };
+
+                    let engine_device = device;
+                    let engine_config = config;
+                    let engine_stats = worker_stats;
+                    let engine_task = tokio::spawn(async move {
+                        run_packet_engine(
+                            engine_device,
+                            engine_config,
+                            engine_stats,
+                            shutdown_rx,
+                        )
+                        .await
+                    });
+
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    if engine_task.is_finished() {
+                        let message = match engine_task.await {
+                            Ok(Err(failure)) => failure,
+                            Ok(Ok(())) => "The iOS packet engine stopped during startup.".to_owned(),
+                            Err(failure) => format!("The iOS packet engine task failed: {failure}"),
+                        };
+                        set_error(&worker_error, &message);
+                        let _ = ready_tx.send(Err(message));
+                        ssh.stop().await;
+                        return;
+                    }
+
+                    let _ = ready_tx.send(Ok(()));
+                    match engine_task.await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(failure)) => set_error(&worker_error, failure),
+                        Err(failure) => set_error(&worker_error, format!("The iOS packet engine task failed: {failure}")),
+                    }
+                    ssh.stop().await;
+                });
+            }) {
+            Ok(worker) => worker,
+            Err(failure) => {
+                let message = format!("Could not create iOS tunnel worker: {failure}");
+                set_error(&error, &message);
+                return ptr::null_mut();
+            }
+        };
+
+        match ready_rx.recv_timeout(Duration::from_secs(45)) {
+            Ok(Ok(())) => Box::into_raw(Box::new(EtuzaIosEngineHandle {
+                input: input_tx,
+                output: Mutex::new(output_rx),
+                pending_output: Mutex::new(None),
+                shutdown: Mutex::new(Some(shutdown_tx)),
+                worker: Mutex::new(Some(worker)),
+                stats,
+                error,
+                mtu: usize::from(mtu),
+            })),
+            Ok(Err(failure)) => {
+                let _ = shutdown_tx.send(());
+                let _ = worker.join();
+                set_error(&error, failure);
+                ptr::null_mut()
+            }
+            Err(std_mpsc::RecvTimeoutError::Timeout) => {
+                let message = "Timed out waiting for the iOS SSH/SOCKS5 transport and packet engine to become ready.".to_owned();
+                set_error(&error, &message);
+                let _ = shutdown_tx.send(());
+                let _ = worker.join();
+                ptr::null_mut()
+            }
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                let message = "The iOS transport worker exited before reporting readiness.".to_owned();
+                set_error(&error, &message);
+                let _ = shutdown_tx.send(());
+                let _ = worker.join();
+                ptr::null_mut()
+            }
+        }
     }))
     .unwrap_or(ptr::null_mut())
 }
