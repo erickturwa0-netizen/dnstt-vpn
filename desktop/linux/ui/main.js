@@ -35,6 +35,7 @@ function setSelectedWebsiteServer() {
   const selected = websiteProfiles.find((profile) => profile.id === websiteServerPicker.value);
   if (!selected) {
     server.textContent = "No server selected";
+    updateConnectionControls();
     return;
   }
   server.textContent = selected.name + " · " + selected.host + ":" + (selected.ssh_port || 22);
@@ -140,6 +141,7 @@ prepareTunButton.addEventListener("click", async () => {
       result.interface_name + " ready · interface #" + result.interface_index +
       " · MTU " + result.mtu +
       ". Packet session is ready; VPN routing and tunnel forwarding are not enabled.";
+    stopTunButton.dataset.ready = "true";
     stopTunButton.dataset.ready = "true";
     stopTunButton.disabled = false;
   } catch (error) {
