@@ -12,3 +12,6 @@ crate-type = ["staticlib"]
 etuza-tunnel-core = { path = "../../../rust/etuza-tunnel-core" }
 etuza-tunnel-transport = { path = "../../../rust/etuza-tunnel-transport" }
 tokio = { version = "1", features = ["full"] }
+slipstream-client = { path = "../slipstream-rust/crates/slipstream-client", features = ["openssl-vendored", "picoquic-minimal-build"] }
+slipstream-core = { path = "../slipstream-rust/crates/slipstream-core" }
+slipstream-ffi = { path = "../slipstream-rust/crates/slipstream-ffi" }
