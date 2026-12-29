@@ -41,6 +41,7 @@ struct RemoteProfile {
     #[serde(default)]
     access_code_required: bool,
     public_key: Option<String>,
+    ssh_host_fingerprint: Option<String>,
     ssh_username: Option<String>,
     ssh_password: Option<String>,
     slipstream_connection_method: Option<String>,
@@ -76,6 +77,8 @@ pub struct StoredServerProfile {
     pub ssh_port: u16,
     pub domain: Option<String>,
     pub public_key: Option<String>,
+    #[serde(default)]
+    pub ssh_host_fingerprint: Option<String>,
     pub dns_transport: String,
     pub dns_resolver: Option<String>,
     pub ssh_username: Option<String>,
@@ -280,6 +283,7 @@ pub async fn fetch_enabled_profiles(
             ssh_port,
             domain: profile.domain,
             public_key: profile.public_key,
+            ssh_host_fingerprint: profile.ssh_host_fingerprint,
             dns_transport: profile.dns_transport,
             dns_resolver: profile.dns_resolver,
             ssh_username: profile.ssh_username,
