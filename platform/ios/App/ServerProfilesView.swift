@@ -93,6 +93,39 @@ struct ServerProfilesView: View {
                                     }
                                     .buttonStyle(.bordered)
                                     .disabled(vpnManager.isConfiguring)
+
+                                    if vpnManager.installedProfileID == profile.id {
+                                        HStack(spacing: 10) {
+                                            if vpnManager.isConnected {
+                                                Button {
+                                                    vpnManager.disconnect()
+                                                } label: {
+                                                    Label("DISCONNECT", systemImage: "stop.fill")
+                                                        .font(.caption.bold())
+                                                }
+                                                .buttonStyle(.bordered)
+                                                .tint(.red)
+                                            } else {
+                                                Button {
+                                                    vpnManager.connect()
+                                                } label: {
+                                                    Label(
+                                                        vpnManager.isStarting ? "STARTING..." : "CONNECT",
+                                                        systemImage: "play.fill"
+                                                    )
+                                                    .font(.caption.bold())
+                                                }
+                                                .buttonStyle(.borderedProminent)
+                                                .tint(.green)
+                                                .disabled(!vpnManager.canStart)
+                                            }
+                                            Text(vpnManager.tunnelStatus == .connected ? "CONNECTED" :
+                                                 vpnManager.tunnelStatus == .connecting ? "CONNECTING" :
+                                                 vpnManager.tunnelStatus == .disconnecting ? "STOPPING" : "DISCONNECTED")
+                                                .font(.caption2.bold())
+                                                .foregroundStyle(vpnManager.tunnelStatus == .connected ? .green : .secondary)
+                                        }
+                                    }
                                 }
                                 .padding(.vertical, 5)
                             }
@@ -105,7 +138,7 @@ struct ServerProfilesView: View {
                     Text("Server list is synchronized from the ETUZA admin website.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text("Adding a VPN profile saves it to iOS Settings. Connect remains disabled until the DNSTT/SSH or Slipstream/SSH transport is running inside the Packet Tunnel extension and has passed packet tests.")
+                    Text("CONNECT starts DNSTT + SSH or Slipstream + SSH inside Apple's Packet Tunnel extension. A connection is not considered proven until live traffic is tested on a real iPhone/iPad.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
