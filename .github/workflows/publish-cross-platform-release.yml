@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - "pubspec.yaml"
+      - ".github/workflows/publish-cross-platform-release.yml"
 
 permissions:
   actions: write
@@ -43,25 +44,49 @@ jobs:
           echo "VERSION_NUMBER=$VERSION_NUMBER" >> "$GITHUB_ENV"
           echo "TAG=$TAG" >> "$GITHUB_ENV"
 
-          existing_tag_sha="$(git ls-remote origin "refs/tags/$TAG" | awk '{print $1}')"
-          if [ -n "$existing_tag_sha" ]; then
-            if [ "$existing_tag_sha" != "$GITHUB_SHA" ]; then
-              echo "Release tag $TAG already points to another commit; refusing to move it." >&2
+          existing_tag_ref="$(git ls-remote --refs origin "refs/tags/$TAG" | awk '{print $1}')"
+          if [ -n "$existing_tag_ref" ]; then
+            git fetch origin "refs/tags/$TAG:refs/tags/$TAG"
+            existing_tag_sha="$(git rev-parse "$TAG^{commit}")"
+            if [ "$existing_tag_sha" != "$GITHUB_SHA" ] && ! git merge-base --is-ancestor "$existing_tag_sha" "$GITHUB_SHA"; then
+              echo "Release tag $TAG does not point to this commit or an ancestor; refusing to move it." >&2
               exit 1
             fi
-            echo "Reusing existing tag $TAG at $GITHUB_SHA."
+            SOURCE_SHA="$existing_tag_sha"
+            echo "Reusing existing release tag $TAG at $SOURCE_SHA without moving it."
           else
             git tag "$TAG" "$GITHUB_SHA"
             git push origin "$TAG"
+            SOURCE_SHA="$GITHUB_SHA"
           fi
+          echo "SOURCE_SHA=$SOURCE_SHA" >> "$GITHUB_ENV"
 
-          # A tag pushed with GITHUB_TOKEN does not start push-triggered
-          # workflows, so dispatch every platform explicitly against the tag.
-          gh workflow run build.yml --ref "$TAG"
-          gh workflow run windows-desktop.yml --ref "$TAG"
-          gh workflow run linux-desktop.yml --ref "$TAG"
-          gh workflow run macos-desktop.yml --ref "$TAG"
-          gh workflow run ios-packet-tunnel.yml --ref "$TAG"
+          # Reuse successful/in-progress tag builds when available. This lets a
+          # publication retry collect existing artifacts instead of rebuilding.
+          workflows=(
+            "build.yml"
+            "windows-desktop.yml"
+            "linux-desktop.yml"
+            "macos-desktop.yml"
+            "ios-packet-tunnel.yml"
+          )
+          for workflow in "${workflows[@]}"; do
+            existing_run_json="$(gh run list \
+              --repo "$GITHUB_REPOSITORY" \
+              --workflow "$workflow" \
+              --branch "$TAG" \
+              --commit "$SOURCE_SHA" \
+              --limit 20 \
+              --json databaseId,status,conclusion,headBranch,headSha,event)"
+            existing_run="$(printf '%s' "$existing_run_json" | jq -c --arg tag "$TAG" --arg sha "$SOURCE_SHA" \
+              '[.[] | select(.headSha == $sha and (.headBranch == $tag or .headBranch == ("refs/tags/" + $tag)) and (.status != "completed" or .conclusion == "success"))] | first // empty')"
+            if [ -n "$existing_run" ]; then
+              echo "$workflow: reusing existing run $(printf '%s' "$existing_run" | jq -r '.databaseId') ($(printf '%s' "$existing_run" | jq -r '.status'))."
+            else
+              echo "$workflow: no successful or active run found; dispatching against $TAG."
+              gh workflow run "$workflow" --ref "$TAG"
+            fi
+          done
 
       - name: Wait for every platform build to finish successfully
         env:
@@ -87,11 +112,11 @@ jobs:
                 --repo "$GITHUB_REPOSITORY" \
                 --workflow "$workflow" \
                 --branch "$TAG" \
-                --commit "$GITHUB_SHA" \
+                --commit "$SOURCE_SHA" \
                 --limit 20 \
                 --json databaseId,status,conclusion,headBranch,headSha,event)"
-              run="$(printf '%s' "$run_json" | jq -c --arg tag "$TAG" --arg sha "$GITHUB_SHA" \
-                '[.[] | select(.headSha == $sha and (.headBranch == $tag or .headBranch == ("refs/tags/" + $tag)))] | first // empty')"
+              run="$(printf '%s' "$run_json" | jq -c --arg tag "$TAG" --arg sha "$SOURCE_SHA" \
+                '[.[] | select(.headSha == $sha and (.headBranch == $tag or .headBranch == ("refs/tags/" + $tag)))] | (map(select(.status != "completed")) | first) // (map(select(.status == "completed" and .conclusion == "success")) | first) // first // empty')"
 
               if [ -z "$run" ]; then
                 echo "$workflow: waiting for the run to appear."
