@@ -1,0 +1,231 @@
+name: Publish ETUZA Tunnel Plus cross-platform release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "pubspec.yaml"
+
+permissions:
+  actions: write
+  contents: write
+
+concurrency:
+  group: etuza-cross-platform-release-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build, collect, and publish every platform
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout versioned source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create release tag and start platform builds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_LINE="$(sed -n 's/^version: //p' pubspec.yaml | head -n1)"
+          VERSION_NAME="${VERSION_LINE%%+*}"
+          VERSION_NUMBER="${VERSION_NAME%%.*}"
+          if [[ ! "$VERSION_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "Could not read a numeric release version from pubspec.yaml: $VERSION_LINE" >&2
+            exit 1
+          fi
+          TAG="v$VERSION_NUMBER"
+          echo "VERSION_NUMBER=$VERSION_NUMBER" >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "Release tag $TAG already exists; refusing to retarget or overwrite it." >&2
+            exit 1
+          fi
+
+          git tag "$TAG" "$GITHUB_SHA"
+          git push origin "$TAG"
+
+          # Android's build workflow starts automatically from the v* tag.
+          # The desktop and iOS workflows already support workflow_dispatch.
+          gh workflow run windows-desktop.yml --ref "$TAG"
+          gh workflow run linux-desktop.yml --ref "$TAG"
+          gh workflow run macos-desktop.yml --ref "$TAG"
+          gh workflow run ios-packet-tunnel.yml --ref "$TAG"
+
+      - name: Wait for every platform build to finish successfully
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          workflows=(
+            "windows-desktop.yml"
+            "linux-desktop.yml"
+            "macos-desktop.yml"
+            "ios-packet-tunnel.yml"
+            "build.yml"
+          )
+          declare -A run_ids=()
+          completed=false
+
+          for attempt in $(seq 1 240); do
+            all_success=true
+            for workflow in "${workflows[@]}"; do
+              run_json="$(gh run list \
+                --repo "$GITHUB_REPOSITORY" \
+                --workflow "$workflow" \
+                --branch "$TAG" \
+                --commit "$GITHUB_SHA" \
+                --limit 20 \
+                --json databaseId,status,conclusion,headBranch,headSha,event)"
+              run="$(printf '%s' "$run_json" | jq -c --arg tag "$TAG" --arg sha "$GITHUB_SHA" \
+                '[.[] | select(.headSha == $sha and (.headBranch == $tag or .headBranch == ("refs/tags/" + $tag)))] | first // empty')"
+
+              if [ -z "$run" ]; then
+                echo "$workflow: waiting for the run to appear."
+                all_success=false
+                continue
+              fi
+
+              run_id="$(printf '%s' "$run" | jq -r '.databaseId')"
+              status="$(printf '%s' "$run" | jq -r '.status')"
+              conclusion="$(printf '%s' "$run" | jq -r '.conclusion // empty')"
+
+              if [ "$status" = "completed" ]; then
+                if [ "$conclusion" != "success" ]; then
+                  echo "$workflow run $run_id finished with conclusion: $conclusion" >&2
+                  exit 1
+                fi
+                run_ids["$workflow"]="$run_id"
+                echo "$workflow: success (run $run_id)."
+              else
+                echo "$workflow: $status (run $run_id)."
+                all_success=false
+              fi
+            done
+
+            if [ "$all_success" = true ]; then
+              completed=true
+              break
+            fi
+            sleep 15
+          done
+
+          if [ "$completed" != true ]; then
+            echo "Timed out while waiting for all platform workflows." >&2
+            exit 1
+          fi
+
+          echo "WINDOWS_RUN_ID=${run_ids[windows-desktop.yml]}" >> "$GITHUB_ENV"
+          echo "LINUX_RUN_ID=${run_ids[linux-desktop.yml]}" >> "$GITHUB_ENV"
+          echo "MACOS_RUN_ID=${run_ids[macos-desktop.yml]}" >> "$GITHUB_ENV"
+          echo "IOS_RUN_ID=${run_ids[ios-packet-tunnel.yml]}" >> "$GITHUB_ENV"
+          echo "ANDROID_RUN_ID=${run_ids[build.yml]}" >> "$GITHUB_ENV"
+
+      - name: Download platform artifacts and prepare release files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y zip
+          ROOT="$RUNNER_TEMP/etuza-release"
+          OUT="$GITHUB_WORKSPACE/release-assets"
+          mkdir -p "$ROOT" "$OUT"
+
+          download_artifact() {
+            local run_id="$1"
+            local name="$2"
+            local destination="$3"
+            mkdir -p "$destination"
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$destination"
+          }
+
+          copy_asset() {
+            local directory="$1"
+            local pattern="$2"
+            local destination="$3"
+            local source
+            source="$(find "$directory" -type f -iname "$pattern" -print -quit)"
+            if [ -z "$source" ]; then
+              echo "Expected release file $pattern was not found under $directory." >&2
+              find "$directory" -maxdepth 5 -type f -print || true
+              exit 1
+            fi
+            cp "$source" "$OUT/$destination"
+          }
+
+          # Windows: 32-bit x86, 64-bit x64, and ARM64 NSIS installers.
+          download_artifact "$WINDOWS_RUN_ID" "etuza-tunnel-plus-windows-i686-pc-windows-msvc" "$ROOT/windows-x86"
+          download_artifact "$WINDOWS_RUN_ID" "etuza-tunnel-plus-windows-x86_64-pc-windows-msvc" "$ROOT/windows-x64"
+          download_artifact "$WINDOWS_RUN_ID" "etuza-tunnel-plus-windows-aarch64-pc-windows-msvc" "$ROOT/windows-arm64"
+          copy_asset "$ROOT/windows-x86" "*.exe" "ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-windows-x86.exe"
+          copy_asset "$ROOT/windows-x64" "*.exe" "ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-windows-x64.exe"
+          copy_asset "$ROOT/windows-arm64" "*.exe" "ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-windows-arm64.exe"
+
+          # Linux: x64 and ARM64 Debian and AppImage packages.
+          for arch in x64 arm64; do
+            download_artifact "$LINUX_RUN_ID" "etuza-tunnel-plus-linux-$arch-deb" "$ROOT/linux-$arch-deb"
+            download_artifact "$LINUX_RUN_ID" "etuza-tunnel-plus-linux-$arch-appimage" "$ROOT/linux-$arch-appimage"
+            copy_asset "$ROOT/linux-$arch-deb" "*.deb" "ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-linux-$arch.deb"
+            copy_asset "$ROOT/linux-$arch-appimage" "*.AppImage" "ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-linux-$arch.AppImage"
+          done
+
+          # macOS: one universal installer containing Intel and Apple Silicon.
+          download_artifact "$MACOS_RUN_ID" "etuza-tunnel-plus-macos-universal" "$ROOT/macos"
+          copy_asset "$ROOT/macos" "*.dmg" "ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-macos-universal-unsigned.dmg"
+
+          # iOS: publish developer-test bundles, clearly marked as unsigned.
+          download_artifact "$IOS_RUN_ID" "etuza-tunnel-plus-ios-device-unsigned" "$ROOT/ios-device"
+          download_artifact "$IOS_RUN_ID" "etuza-tunnel-plus-ios-simulator-unsigned" "$ROOT/ios-simulator"
+          download_artifact "$IOS_RUN_ID" "etuza-ios-rust-bridges" "$ROOT/ios-bridges"
+
+          DEVICE_APP="$(find "$ROOT/ios-device" -type d -name '*.app' -print -quit)"
+          SIMULATOR_APP="$(find "$ROOT/ios-simulator" -type d -name '*.app' -print -quit)"
+          if [ -z "$DEVICE_APP" ] || [ -z "$SIMULATOR_APP" ]; then
+            echo "The unsigned iOS device or simulator app bundle is missing." >&2
+            exit 1
+          fi
+          (cd "$(dirname "$DEVICE_APP")" && zip -qr "$OUT/ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-ios-device-unsigned.zip" "$(basename "$DEVICE_APP")")
+          (cd "$(dirname "$SIMULATOR_APP")" && zip -qr "$OUT/ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-ios-simulator-unsigned.zip" "$(basename "$SIMULATOR_APP")")
+          (cd "$ROOT/ios-bridges" && zip -qr "$OUT/ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-ios-bridge-libraries.zip" .)
+
+          cat > "$OUT/PLATFORM-INSTALL-NOTES-v$VERSION_NUMBER.txt" <<EOF
+          ETUZA TUNNEL PLUS v$VERSION_NUMBER platform assets
+
+          Android:
+          - Universal APK contains ARMv7, ARM64, and x86_64.
+
+          Windows:
+          - x86 (32-bit), x64 (64-bit), and ARM64 installers.
+          - Installers are unsigned.
+
+          Linux:
+          - x64 and ARM64 .deb and AppImage packages.
+
+          macOS:
+          - Universal Intel + Apple Silicon DMG.
+          - DMG is unsigned and not notarized.
+
+          iOS/iPadOS:
+          - Device and simulator app bundles are unsigned developer-test artifacts.
+          - They are not installable as a normal App Store/test-device package until signed with an Apple Developer certificate, provisioning profile, and Network Extension entitlement.
+          EOF
+
+          ls -lh "$OUT"
+
+      - name: Upload platform files to the Android-created GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
