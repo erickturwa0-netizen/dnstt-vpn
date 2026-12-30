@@ -252,16 +252,19 @@ jobs:
             LINUX_SIGNING_FINGERPRINT="$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
             test -n "$LINUX_SIGNING_FINGERPRINT" || { echo "No private GPG key was imported." >&2; exit 1; }
 
+            printf '%s' "$ETUZA_LINUX_GPG_PASSPHRASE" > "$RUNNER_TEMP/etuza-linux-signing-passphrase"
+            chmod 600 "$RUNNER_TEMP/etuza-linux-signing-passphrase"
             for asset in "$OUT"/ETUZA-TUNNEL-PLUS-v"$VERSION_NUMBER"-linux-*.deb "$OUT"/ETUZA-TUNNEL-PLUS-v"$VERSION_NUMBER"-linux-*.AppImage; do
               [ -f "$asset" ] || continue
-              gpg --batch --yes --pinentry-mode loopback --passphrase "$ETUZA_LINUX_GPG_PASSPHRASE" --local-user "$LINUX_SIGNING_FINGERPRINT" --armor --detach-sign "$asset"
+              gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/etuza-linux-signing-passphrase" --local-user "$LINUX_SIGNING_FINGERPRINT" --armor --detach-sign "$asset"
               gpg --batch --verify "$asset.asc" "$asset"
             done
 
             gpg --batch --armor --export "$LINUX_SIGNING_FINGERPRINT" > "$OUT/ETUZA-LINUX-SIGNING-PUBLIC-KEY-v$VERSION_NUMBER.asc"
             printf 'SIGNED | OpenPGP fingerprint=%s\n' "$LINUX_SIGNING_FINGERPRINT" > "$OUT/ETUZA-LINUX-SIGNING-STATUS-v$VERSION_NUMBER.txt"
             LINUX_SIGNING_NOTE="All DEB and AppImage packages have verified detached GPG signatures. The matching public key and fingerprint are included."
-            rm -f "$RUNNER_TEMP/etuza-linux-signing-key.asc"
+            rm -f "$RUNNER_TEMP/etuza-linux-signing-key.asc" "$RUNNER_TEMP/etuza-linux-signing-passphrase"
+            rm -rf "$GNUPGHOME"
           else
             printf 'UNSIGNED | Linux GPG signing secrets are not configured.\n' > "$OUT/ETUZA-LINUX-SIGNING-STATUS-v$VERSION_NUMBER.txt"
           fi
