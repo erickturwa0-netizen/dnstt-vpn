@@ -43,16 +43,21 @@ jobs:
           echo "VERSION_NUMBER=$VERSION_NUMBER" >> "$GITHUB_ENV"
           echo "TAG=$TAG" >> "$GITHUB_ENV"
 
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "Release tag $TAG already exists; refusing to retarget or overwrite it." >&2
-            exit 1
+          existing_tag_sha="$(git ls-remote origin "refs/tags/$TAG" | awk '{print $1}')"
+          if [ -n "$existing_tag_sha" ]; then
+            if [ "$existing_tag_sha" != "$GITHUB_SHA" ]; then
+              echo "Release tag $TAG already points to another commit; refusing to move it." >&2
+              exit 1
+            fi
+            echo "Reusing existing tag $TAG at $GITHUB_SHA."
+          else
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "$TAG"
           fi
 
-          git tag "$TAG" "$GITHUB_SHA"
-          git push origin "$TAG"
-
-          # Android's build workflow starts automatically from the v* tag.
-          # The desktop and iOS workflows already support workflow_dispatch.
+          # A tag pushed with GITHUB_TOKEN does not start push-triggered
+          # workflows, so dispatch every platform explicitly against the tag.
+          gh workflow run build.yml --ref "$TAG"
           gh workflow run windows-desktop.yml --ref "$TAG"
           gh workflow run linux-desktop.yml --ref "$TAG"
           gh workflow run macos-desktop.yml --ref "$TAG"
