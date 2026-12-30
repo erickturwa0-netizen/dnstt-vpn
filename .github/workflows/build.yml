@@ -444,6 +444,16 @@ jobs:
           fi
           ls -lh "$APK"
 
+      - name: Verify Android APK release signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$APKSIGNER"
+          "$APKSIGNER" verify --verbose --print-certs "$APK" 2>&1 | tee apk-signature-report.txt
+          grep -q "Signer #1 certificate SHA-256 digest:" apk-signature-report.txt
+
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -454,6 +464,7 @@ jobs:
             analyze_log.txt
             build_log.txt
             apk_contents.txt
+            apk-signature-report.txt
             slipstream_build.log
           if-no-files-found: ignore
 
@@ -482,6 +493,7 @@ jobs:
           APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
           mkdir -p release
           cp "$APK_PATH" "release/$APK_NAME"
+          cp apk-signature-report.txt "release/ETUZA-APK-SIGNATURE-v$VERSION_NUMBER.txt"
           APK_SIZE="$(stat -c%s "$APK_PATH")"
           APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
 
