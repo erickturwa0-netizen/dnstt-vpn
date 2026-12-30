@@ -274,7 +274,7 @@ jobs:
                 throw "The configured PFX does not contain a private signing key."
               }
 
-              $kitBin = Join-Path $env:ProgramFiles'(x86)' "Windows Kits/10/bin"
+              $kitBin = Join-Path [Environment]::GetEnvironmentVariable("ProgramFiles(x86)") "Windows Kits/10/bin"
               $signtool = Get-ChildItem -Path $kitBin -Filter signtool.exe -Recurse -ErrorAction Stop |
                 Where-Object { $_.FullName -match '\\x64\\signtool\.exe } |
                 Sort-Object FullName -Descending |
