@@ -177,18 +177,30 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
  
+      - name: Archive unsigned iPhone and iPad app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$RUNNER_TEMP/etuza-ios-device-derived/Build/Products/Debug-iphoneos/ETUZA Tunnel Plus.app" \
+            "$RUNNER_TEMP/etuza-tunnel-plus-ios-device-unsigned.zip"
+
       - name: Upload unsigned iPhone and iPad app with Packet Tunnel extension
         uses: actions/upload-artifact@v4
         with:
           name: etuza-tunnel-plus-ios-device-unsigned
-          path: "${{ runner.temp }}/etuza-ios-device-derived/Build/Products/Debug-iphoneos/ETUZA Tunnel Plus.app"
+          path: "${{ runner.temp }}/etuza-tunnel-plus-ios-device-unsigned.zip"
           if-no-files-found: error
           retention-days: 14
+
+      - name: Archive unsigned iOS Simulator app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$RUNNER_TEMP/etuza-ios-derived/Build/Products/Debug-iphonesimulator/ETUZA Tunnel Plus.app" \
+            "$RUNNER_TEMP/etuza-tunnel-plus-ios-simulator-unsigned.zip"
 
       - name: Upload unsigned iOS Simulator app with Packet Tunnel extension
         uses: actions/upload-artifact@v4
         with:
           name: etuza-tunnel-plus-ios-simulator-unsigned
-          path: "${{ runner.temp }}/etuza-ios-derived/Build/Products/Debug-iphonesimulator/ETUZA Tunnel Plus.app"
+          path: "${{ runner.temp }}/etuza-tunnel-plus-ios-simulator-unsigned.zip"
           if-no-files-found: error
           retention-days: 14
