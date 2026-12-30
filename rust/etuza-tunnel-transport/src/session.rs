@@ -1,4 +1,4 @@
-//! End-to-end desktop tunnel session: DNS underlay -> pinned SSH -> SOCKS5 -> TUN packet engine.
+//! End-to-end desktop tunnel session: DNS underlay -> SSH -> SOCKS5 -> TUN packet engine.
 //!
 //! This manages data-plane lifecycle only. Platform route/DNS changes are a
 //! separate transaction and must be applied only after start() succeeds.
@@ -51,7 +51,7 @@ pub fn slipstream_keepalive_milliseconds(milliseconds: u32) -> Result<u16, Strin
 
 impl DesktopTunnelConfig {
     /// Build a transport configuration from a profile already loaded from the
-    /// native credential vault. SSH host-key pinning is mandatory.
+    /// native credential vault. Host-key pinning is optional for compatibility.
     pub fn from_profile(
         profile: &DesktopTunnelProfile,
         resource_directory: &std::path::Path,
@@ -76,11 +76,13 @@ impl DesktopTunnelConfig {
             .ok_or_else(|| "The selected server profile has no DNS tunnel domain.".to_owned())?
             .trim()
             .to_owned();
+        // Legacy server profiles do not contain a host-key fingerprint.
+        // Preserve the established SSH username/password authentication flow;
+        // pinning is applied only when the website profile explicitly provides one.
         let fingerprint = profile.ssh_host_fingerprint.as_deref()
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "This server has no verified SSH host-key fingerprint. Add and verify its SHA256 fingerprint in the ETUZA admin website before connecting.".to_owned())?
-            .trim()
-            .to_owned();
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default();
         let username = profile.ssh_username.as_deref()
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "SSH username is missing from this server profile.".to_owned())?

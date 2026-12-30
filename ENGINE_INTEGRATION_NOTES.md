@@ -61,7 +61,8 @@ A new `rust/etuza-tunnel-core/src/packet_engine.rs` module contains a platform-n
 - Tracks upload/download bytes and TCP/DNS failure counters.
 - The Android JNI entry point and its existing DNSTT/Slipstream-specific engine remain unchanged. This shared module is an additional reusable core path and must be integrated/tested per-platform before use.
 
-The Windows UI is not yet starting this engine: Windows still lacks its own DNSTT/SSH and Slipstream/SSH transport service that creates the local SOCKS5 endpoint. Do not enable Connect or install a default route until that service, DNS configuration, route rollback and end-to-end tests exist.
+The Windows desktop Connect command now starts the bundled DNSTT or Slipstream process, opens pinned SSH/SOCKS5, starts this shared packet engine on Wintun, then installs split routes and tunnel DNS transactionally. Disconnect stops the packet engine and SSH/DNS underlay before restoring host routes/DNS and closing Wintun. The UI disables Connect while the server list is being refreshed or cleanup has warned.
+This is an integrated source-code path, not yet proof of internet connectivity: Windows CI must build the x86, x64 and ARM64 installers, then physical Windows hosts must verify DNS, HTTPS transfer, route restoration, sleep/wake and privilege handling.
 
 
 ## Linux TUN adapter
@@ -71,7 +72,8 @@ The Windows UI is not yet starting this engine: Windows still lacks its own DNST
 - It does not assign addresses, DNS servers, gateways or routes. Linux device creation requires root privileges or CAP_NET_ADMIN.
 - Dropping the interface closes the device descriptor; runtime removal still needs testing on a real Linux host.
 - CI checks x86, x64, ARMv7 and ARM64; x64 runs unit tests, cross-architecture jobs run compile checks.
-- The shared packet engine remains separate from per-platform transport bootstrapping. Linux still needs its DNSTT/SSH and Slipstream/SSH local SOCKS5 services, secure credential storage, route lifecycle and end-to-end tests.
+- The Linux desktop Connect command now loads the selected website profile from the OS Secret Service vault, starts the bundled DNSTT or Slipstream underlay, authenticates pinned SSH, exposes local SOCKS5, starts the shared packet engine and only then installs split routes and DNS. Disconnect stops transport before rolling back the route/DNS lease and closing the TUN device.
+Linux CI covers the x64 desktop package and the shared Rust core/transport/route tests. Runtime still requires a real Linux host with /dev/net/tun, CAP_NET_ADMIN/root and a working systemd-resolved service.
 
 ## iOS Network Extension boundary
 

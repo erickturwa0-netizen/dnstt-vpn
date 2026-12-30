@@ -16,6 +16,9 @@ on:
       - "rust/etuza-server-sync/**"
       - "platform/README.md"
       - ".github/workflows/linux-desktop.yml"
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -26,9 +29,23 @@ concurrency:
 
 jobs:
   build:
-    name: Linux x64 Desktop
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    name: Linux ${{ matrix.label }} Desktop
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x64 (64-bit)
+            runner: ubuntu-24.04
+            rust_target: x86_64-unknown-linux-gnu
+            goarch: amd64
+            artifact_suffix: x64
+          - label: ARM64
+            runner: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            goarch: arm64
+            artifact_suffix: arm64
 
     steps:
       - name: Checkout
@@ -54,7 +71,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu
+          targets: ${{ matrix.rust_target }}
 
       - name: Test shared Rust core
         run: cargo test --manifest-path rust/etuza-tunnel-core/Cargo.toml
@@ -83,7 +100,7 @@ jobs:
           git -C "$DNSTT_SRC" checkout --detach FETCH_HEAD
           (
             cd "$DNSTT_SRC/go_src"
-            CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$GITHUB_WORKSPACE/desktop/linux/src-tauri/binaries/dnstt-client" ./dnstt-client
+            GOOS=linux GOARCH=${{ matrix.goarch }} CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$GITHUB_WORKSPACE/desktop/linux/src-tauri/binaries/dnstt-client" ./dnstt-client
           )
 
           SLIPSTREAM_SRC="$RUNNER_TEMP/etuza-slipstream"
@@ -92,9 +109,9 @@ jobs:
           git -C "$SLIPSTREAM_SRC" checkout --detach 7de506b222c83ae97a19a618e33fe26899af1bd5
           (
             cd "$SLIPSTREAM_SRC"
-            cargo build --release --locked -p slipstream-client --features openssl-vendored,picoquic-minimal-build
+            cargo build --release --locked --target ${{ matrix.rust_target }} -p slipstream-client --features openssl-vendored,picoquic-minimal-build
           )
-          install -m 755 "$SLIPSTREAM_SRC/target/release/slipstream-client" desktop/linux/src-tauri/binaries/slipstream-client
+          install -m 755 "$SLIPSTREAM_SRC/target/${{ matrix.rust_target }}/release/slipstream-client" desktop/linux/src-tauri/binaries/slipstream-client
           chmod 755 desktop/linux/src-tauri/binaries/dnstt-client
           test -x desktop/linux/src-tauri/binaries/dnstt-client
           test -x desktop/linux/src-tauri/binaries/slipstream-client
@@ -109,20 +126,20 @@ jobs:
 
       - name: Build Linux packages
         working-directory: desktop/linux
-        run: npm run tauri -- build
+        run: npm run tauri -- build --target ${{ matrix.rust_target }}
 
       - name: Upload Debian package
         uses: actions/upload-artifact@v4
         with:
-          name: etuza-tunnel-plus-linux-x64-deb
-          path: desktop/linux/src-tauri/target/release/bundle/deb/*.deb
+          name: etuza-tunnel-plus-linux-${{ matrix.artifact_suffix }}-deb
+          path: desktop/linux/src-tauri/target/${{ matrix.rust_target }}/release/bundle/deb/*.deb
           if-no-files-found: error
           retention-days: 14
 
       - name: Upload AppImage
         uses: actions/upload-artifact@v4
         with:
-          name: etuza-tunnel-plus-linux-x64-appimage
-          path: desktop/linux/src-tauri/target/release/bundle/appimage/*.AppImage
+          name: etuza-tunnel-plus-linux-${{ matrix.artifact_suffix }}-appimage
+          path: desktop/linux/src-tauri/target/${{ matrix.rust_target }}/release/bundle/appimage/*.AppImage
           if-no-files-found: error
           retention-days: 14

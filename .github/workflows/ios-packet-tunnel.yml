@@ -13,6 +13,7 @@ on:
       - "rust/etuza-server-sync/**"
       - "rust/etuza-tunnel-transport/**"
       - "scripts/prepare_slipstream_ios.py"
+      - "scripts/patch_picoquic_bash.py"
       - ".github/workflows/ios-packet-tunnel.yml"
   pull_request:
     branches:
@@ -27,70 +28,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-rust-bridge:
-    name: iOS Rust bridge ${{ matrix.label }}
-    runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: iPhone / iPad (ARM64)
-            target: aarch64-apple-ios
-          - label: iOS Simulator (Apple Silicon)
-            target: aarch64-apple-ios-sim
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Prepare pinned native Slipstream runtime source
-        run: |
-          set -euo pipefail
-          git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git platform/ios/slipstream-rust
-          git -C platform/ios/slipstream-rust fetch --depth 1 origin 7de506b222c83ae97a19a618e33fe26899af1bd5
-          git -C platform/ios/slipstream-rust checkout --detach 7de506b222c83ae97a19a618e33fe26899af1bd5
-          git -C platform/ios/slipstream-rust submodule update --init --recursive
-          python3 scripts/prepare_slipstream_ios.py platform/ios/slipstream-rust
-
-      - name: Install iOS native transport build tools
-        run: brew install cmake ninja pkg-config nasm
-
-      - name: Install Rust target
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Build iOS static packet bridge
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ios-bridge
-          PICOQUIC_AUTO_BUILD: "1"
-          BUILD_TYPE: Release
-        run: |
-          set -euo pipefail
-          if [ "${{ matrix.target }}" = "aarch64-apple-ios" ]; then
-            IOS_SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
-            export CC_aarch64_apple_ios="$(xcrun --sdk iphoneos --find clang)"
-            export AR_aarch64_apple_ios="$(xcrun --sdk iphoneos --find ar)"
-            export CFLAGS_aarch64_apple_ios="-isysroot $IOS_SDKROOT -arch arm64 -miphoneos-version-min=16.0"
-          else
-            SIMULATOR_SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-            export CC_aarch64_apple_ios_sim="$(xcrun --sdk iphonesimulator --find clang)"
-            export AR_aarch64_apple_ios_sim="$(xcrun --sdk iphonesimulator --find ar)"
-            export CFLAGS_aarch64_apple_ios_sim="-isysroot $SIMULATOR_SDKROOT -arch arm64 -mios-simulator-version-min=16.0"
-          fi
-          cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target ${{ matrix.target }}
-
-      - name: Upload Rust static library
-        uses: actions/upload-artifact@v4
-        with:
-          name: etuza-ios-rust-bridge-${{ matrix.target }}
-          path: target/ios-bridge/${{ matrix.target }}/release/libetuza_ios_packet_bridge.a
-          if-no-files-found: error
-          retention-days: 14
-
   build-ios-host-app:
     name: iPhone and iPad host app + Packet Tunnel extension
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -110,7 +50,7 @@ jobs:
           python3 scripts/prepare_slipstream_ios.py platform/ios/slipstream-rust
 
       - name: Install iOS native transport build tools
-        run: brew install cmake ninja pkg-config nasm
+        run: brew install cmake ninja pkg-config nasm openssl@3
 
       - name: Install Rust targets
         uses: dtolnay/rust-toolchain@stable
@@ -130,8 +70,19 @@ jobs:
           export CC_aarch64_apple_ios_sim="$(xcrun --sdk iphonesimulator --find clang)"
           export AR_aarch64_apple_ios_sim="$(xcrun --sdk iphonesimulator --find ar)"
           export CFLAGS_aarch64_apple_ios_sim="-isysroot $(xcrun --sdk iphonesimulator --show-sdk-path) -arch arm64 -mios-simulator-version-min=16.0"
-          cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios
-          cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios-sim
+          export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          export OPENSSL_INCLUDE_DIR="$OPENSSL_ROOT_DIR/include"
+          export OPENSSL_LIB_DIR="$OPENSSL_ROOT_DIR/lib"
+          export OPENSSL_SSL_LIBRARY="$OPENSSL_ROOT_DIR/lib/libssl.a"
+          export OPENSSL_CRYPTO_LIBRARY="$OPENSSL_ROOT_DIR/lib/libcrypto.a"
+          export PKG_CONFIG_PATH="$OPENSSL_ROOT_DIR/lib/pkgconfig"
+          test -f "$OPENSSL_SSL_LIBRARY"
+          test -f "$OPENSSL_CRYPTO_LIBRARY"
+          export OPENSSL_STATIC=1
+          export OPENSSL_USE_STATIC_LIBS=TRUE
+          export CMAKE_PREFIX_PATH="$OPENSSL_ROOT_DIR"
+          PICOQUIC_BUILD_DIR="$RUNNER_TEMP/picoquic-build-aarch64-apple-ios" cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios
+          PICOQUIC_BUILD_DIR="$RUNNER_TEMP/picoquic-build-aarch64-apple-ios-sim" cargo build --release --manifest-path platform/ios/packet-bridge/Cargo.toml --target aarch64-apple-ios-sim
           mkdir -p platform/ios/build/iphoneos platform/ios/build/iphonesimulator
           cp target/ios-bridge/aarch64-apple-ios/release/libetuza_ios_packet_bridge.a platform/ios/build/iphoneos/
           cp target/ios-bridge/aarch64-apple-ios-sim/release/libetuza_ios_packet_bridge.a platform/ios/build/iphonesimulator/
@@ -165,6 +116,35 @@ jobs:
           test -s platform/ios/build/iphoneos/libetuza_ios_dnstt.a
           file platform/ios/build/iphoneos/libetuza_ios_dnstt.a
 
+      - name: Build simulator-only DNSTT unavailable stub
+        run: |
+          set -euo pipefail
+          mkdir -p platform/ios/build/iphonesimulator
+          SIMULATOR_SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          SIMULATOR_CC="$(xcrun --sdk iphonesimulator --find clang)"
+          SIMULATOR_AR="$(xcrun --sdk iphonesimulator --find ar)"
+          "$SIMULATOR_CC" \
+            -isysroot "$SIMULATOR_SDKROOT" \
+            -arch arm64 \
+            -mios-simulator-version-min=16.0 \
+            -I platform/ios/dnstt-bridge/include \
+            -c platform/ios/dnstt-bridge/simulator_stub.c \
+            -o "$RUNNER_TEMP/etuza_ios_dnstt_simulator_stub.o"
+          "$SIMULATOR_AR" rcs \
+            platform/ios/build/iphonesimulator/libetuza_ios_dnstt.a \
+            "$RUNNER_TEMP/etuza_ios_dnstt_simulator_stub.o"
+          test -s platform/ios/build/iphonesimulator/libetuza_ios_dnstt.a
+
+      - name: Upload iPhone/iPad and Simulator Rust packet bridges
+        uses: actions/upload-artifact@v4
+        with:
+          name: etuza-ios-rust-bridges
+          path: |
+            platform/ios/build/iphoneos/libetuza_ios_packet_bridge.a
+            platform/ios/build/iphonesimulator/libetuza_ios_packet_bridge.a
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -196,3 +176,31 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/etuza-ios-derived" \
             CODE_SIGNING_ALLOWED=NO \
             build
+ 
+      - name: Archive unsigned iPhone and iPad app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$RUNNER_TEMP/etuza-ios-device-derived/Build/Products/Debug-iphoneos/ETUZA Tunnel Plus.app" \
+            "$RUNNER_TEMP/etuza-tunnel-plus-ios-device-unsigned.zip"
+
+      - name: Upload unsigned iPhone and iPad app with Packet Tunnel extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: etuza-tunnel-plus-ios-device-unsigned
+          path: "${{ runner.temp }}/etuza-tunnel-plus-ios-device-unsigned.zip"
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Archive unsigned iOS Simulator app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$RUNNER_TEMP/etuza-ios-derived/Build/Products/Debug-iphonesimulator/ETUZA Tunnel Plus.app" \
+            "$RUNNER_TEMP/etuza-tunnel-plus-ios-simulator-unsigned.zip"
+
+      - name: Upload unsigned iOS Simulator app with Packet Tunnel extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: etuza-tunnel-plus-ios-simulator-unsigned
+          path: "${{ runner.temp }}/etuza-tunnel-plus-ios-simulator-unsigned.zip"
+          if-no-files-found: error
+          retention-days: 14

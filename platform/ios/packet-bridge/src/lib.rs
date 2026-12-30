@@ -214,7 +214,7 @@ pub unsafe extern "C" fn etuza_ios_engine_start(
 ///
 /// The DNS underlay client must already be running in this process and expose
 /// its local TCP listener on 127.0.0.1:transport_port. SSH host-key pinning is
-/// mandatory. protocol: 0 = DNSTT + SSH, 1 = Slipstream + SSH.
+/// optional; a null or empty fingerprint preserves the existing login flow. protocol: 0 = DNSTT + SSH, 1 = Slipstream + SSH.
 ///
 /// This function waits until SSH authentication and the packet-engine startup
 /// have succeeded before returning a handle. It never sets Network Extension
@@ -232,7 +232,6 @@ pub unsafe extern "C" fn etuza_ios_engine_start_ssh(
         if transport_port == 0
             || ssh_username.is_null()
             || ssh_password.is_null()
-            || expected_host_key_sha256.is_null()
             || !(576..=1500).contains(&mtu)
         {
             return ptr::null_mut();
@@ -246,9 +245,13 @@ pub unsafe extern "C" fn etuza_ios_engine_start_ssh(
             Ok(value) if !value.is_empty() => value.to_owned(),
             _ => return ptr::null_mut(),
         };
-        let fingerprint = match CStr::from_ptr(expected_host_key_sha256).to_str() {
-            Ok(value) if value.starts_with("SHA256:") => value.to_owned(),
-            _ => return ptr::null_mut(),
+        let fingerprint = if expected_host_key_sha256.is_null() {
+            String::new()
+        } else {
+            match CStr::from_ptr(expected_host_key_sha256).to_str() {
+                Ok(value) if value.trim().is_empty() || value.starts_with("SHA256:") => value.trim().to_owned(),
+                _ => return ptr::null_mut(),
+            }
         };
         let tunnel_protocol = match protocol {
             0 => TunnelProtocol::DnsttSsh,
@@ -400,11 +403,11 @@ pub unsafe extern "C" fn etuza_ios_engine_start_ssh(
     .unwrap_or(ptr::null_mut())
 }
 
-/// Starts the native Slipstream QUIC client, pinned SSH/SOCKS5 transport,
+/// Starts the native Slipstream QUIC client, SSH/SOCKS5 transport,
 /// and the shared packet engine as one managed iOS session.
 ///
 /// The function returns a handle only after Slipstream DNS/QUIC readiness,
-/// SSH host-key verification, SSH password authentication and packet-engine
+/// optional SSH host-key pinning, SSH password authentication and packet-engine
 /// startup have succeeded. It never launches a child process or changes routes.
 #[no_mangle]
 pub unsafe extern "C" fn etuza_ios_engine_start_slipstream(
@@ -424,7 +427,6 @@ pub unsafe extern "C" fn etuza_ios_engine_start_slipstream(
             || domain.is_null()
             || ssh_username.is_null()
             || ssh_password.is_null()
-            || expected_host_key_sha256.is_null()
             || (authoritative_mode != 0 && authoritative_mode != 1)
             || resolver_port == 0
             || keep_alive_interval == 0
@@ -449,9 +451,13 @@ pub unsafe extern "C" fn etuza_ios_engine_start_slipstream(
             Ok(value) if !value.is_empty() => value.to_owned(),
             _ => return ptr::null_mut(),
         };
-        let fingerprint = match CStr::from_ptr(expected_host_key_sha256).to_str() {
-            Ok(value) if value.starts_with("SHA256:") => value.to_owned(),
-            _ => return ptr::null_mut(),
+        let fingerprint = if expected_host_key_sha256.is_null() {
+            String::new()
+        } else {
+            match CStr::from_ptr(expected_host_key_sha256).to_str() {
+                Ok(value) if value.trim().is_empty() || value.starts_with("SHA256:") => value.trim().to_owned(),
+                _ => return ptr::null_mut(),
+            }
         };
         let congestion = if congestion_control.is_null() {
             String::new()

@@ -2,7 +2,7 @@
  //!
  //! The outer DNS tunnel (DNSTT or Slipstream) must already expose a local
  //! TCP listener. This crate connects SSH through that listener using a
- //! pinned server host-key fingerprint and exposes a loopback SOCKS5 CONNECT
+ //! optional server host-key fingerprint and exposes a loopback SOCKS5 CONNECT
  //! proxy. The platform packet engine can then forward TCP over this proxy.
  //!
  //! It intentionally rejects missing/mismatched fingerprints. It never
@@ -43,7 +43,8 @@ pub struct SshTransportConfig {
     pub transport_port: u16,
     pub ssh_username: String,
     pub ssh_password: String,
-    /// OpenSSH SHA-256 fingerprint in the form SHA256:<base64>.
+    /// Optional OpenSSH SHA-256 fingerprint in the form SHA256:<base64>.
+    /// Empty means use the existing SSH username/password flow without pinning.
     pub expected_host_key_sha256: String,
     /// Loopback address for the packet engine's SOCKS5 client.
     pub socks_bind: SocketAddr,
@@ -58,14 +59,12 @@ impl SshTransportConfig {
         if self.ssh_username.trim().is_empty() || self.ssh_password.is_empty() {
             return Err("SSH username and password are required.".to_owned());
         }
-        if !self.expected_host_key_sha256.starts_with("SHA256:")
-            || self.expected_host_key_sha256.len() < 20
-            || self.expected_host_key_sha256.chars().any(char::is_whitespace)
+        if !self.expected_host_key_sha256.trim().is_empty()
+            && (!self.expected_host_key_sha256.starts_with("SHA256:")
+                || self.expected_host_key_sha256.len() < 20
+                || self.expected_host_key_sha256.chars().any(char::is_whitespace))
         {
-            return Err(
-                "A verified SSH SHA-256 host-key fingerprint is required; refusing unpinned SSH."
-                    .to_owned(),
-            );
+            return Err("The optional SSH host-key fingerprint is malformed.".to_owned());
         }
         if !self.socks_bind.ip().is_loopback() || self.socks_bind.port() == 0 {
             return Err("The local SOCKS5 proxy must bind to a non-zero loopback port.".to_owned());
@@ -80,7 +79,7 @@ impl SshTransportConfig {
 }
 
 struct PinnedHostKey {
-    expected_sha256: String,
+    expected_sha256: Option<String>,
 }
 
 impl client::Handler for PinnedHostKey {
@@ -94,7 +93,7 @@ impl client::Handler for PinnedHostKey {
             .public_key()
             .fingerprint(HashAlg::Sha256)
             .to_string();
-        Ok(actual == self.expected_sha256)
+        Ok(self.expected_sha256.as_ref().map(|expected| actual == *expected).unwrap_or(true))
     }
 }
 
@@ -127,7 +126,11 @@ impl SshSocksTransport {
         let ssh_config = Arc::new(ssh_config);
 
         let handler = PinnedHostKey {
-            expected_sha256: config.expected_host_key_sha256.clone(),
+            expected_sha256: if config.expected_host_key_sha256.trim().is_empty() {
+                None
+            } else {
+                Some(config.expected_host_key_sha256.clone())
+            },
         };
         let mut handle = tokio::time::timeout(
             SSH_CONNECT_TIMEOUT,
@@ -355,7 +358,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_an_unpinned_ssh_host_key() {
+    fn accepts_existing_ssh_profiles_without_a_host_key_pin() {
         let config = SshTransportConfig {
             transport_host: "127.0.0.1".to_owned(),
             transport_port: 2222,
@@ -365,7 +368,7 @@ mod tests {
             socks_bind: "127.0.0.1:10880".parse().expect("valid test address"),
             keepalive_interval: Duration::from_secs(20),
         };
-        assert!(config.validate().is_err());
+        assert!(config.validate().is_ok());
     }
 
     #[test]
