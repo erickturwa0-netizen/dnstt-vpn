@@ -122,11 +122,11 @@ jobs:
             exit 1
           fi
 
-          echo "WINDOWS_RUN_ID=${run_ids[windows-desktop.yml]}" >> "$GITHUB_ENV"
-          echo "LINUX_RUN_ID=${run_ids[linux-desktop.yml]}" >> "$GITHUB_ENV"
-          echo "MACOS_RUN_ID=${run_ids[macos-desktop.yml]}" >> "$GITHUB_ENV"
-          echo "IOS_RUN_ID=${run_ids[ios-packet-tunnel.yml]}" >> "$GITHUB_ENV"
-          echo "ANDROID_RUN_ID=${run_ids[build.yml]}" >> "$GITHUB_ENV"
+          printf 'WINDOWS_RUN_ID=%s\n' "${run_ids["windows-desktop.yml"]}" >> "$GITHUB_ENV"
+          printf 'LINUX_RUN_ID=%s\n' "${run_ids["linux-desktop.yml"]}" >> "$GITHUB_ENV"
+          printf 'MACOS_RUN_ID=%s\n' "${run_ids["macos-desktop.yml"]}" >> "$GITHUB_ENV"
+          printf 'IOS_RUN_ID=%s\n' "${run_ids["ios-packet-tunnel.yml"]}" >> "$GITHUB_ENV"
+          printf 'ANDROID_RUN_ID=%s\n' "${run_ids["build.yml"]}" >> "$GITHUB_ENV"
 
       - name: Download platform artifacts and prepare release files
         env:
@@ -187,14 +187,8 @@ jobs:
           download_artifact "$IOS_RUN_ID" "etuza-tunnel-plus-ios-simulator-unsigned" "$ROOT/ios-simulator"
           download_artifact "$IOS_RUN_ID" "etuza-ios-rust-bridges" "$ROOT/ios-bridges"
 
-          DEVICE_APP="$(find "$ROOT/ios-device" -type d -name '*.app' -print -quit)"
-          SIMULATOR_APP="$(find "$ROOT/ios-simulator" -type d -name '*.app' -print -quit)"
-          if [ -z "$DEVICE_APP" ] || [ -z "$SIMULATOR_APP" ]; then
-            echo "The unsigned iOS device or simulator app bundle is missing." >&2
-            exit 1
-          fi
-          (cd "$(dirname "$DEVICE_APP")" && zip -qr "$OUT/ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-ios-device-unsigned.zip" "$(basename "$DEVICE_APP")")
-          (cd "$(dirname "$SIMULATOR_APP")" && zip -qr "$OUT/ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-ios-simulator-unsigned.zip" "$(basename "$SIMULATOR_APP")")
+          copy_asset "$ROOT/ios-device" "*.zip" "ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-ios-device-unsigned.zip"
+          copy_asset "$ROOT/ios-simulator" "*.zip" "ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-ios-simulator-unsigned.zip"
           (cd "$ROOT/ios-bridges" && zip -qr "$OUT/ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-ios-bridge-libraries.zip" .)
 
           cat > "$OUT/PLATFORM-INSTALL-NOTES-v$VERSION_NUMBER.txt" <<EOF
