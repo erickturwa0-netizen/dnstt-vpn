@@ -79,7 +79,8 @@ jobs:
           declare -A run_ids=()
           completed=false
 
-          for attempt in $(seq 1 240); do
+          # Allow slow native macOS/iOS builds to finish; the job itself has a 6-hour ceiling.
+          for attempt in $(seq 1 720); do
             all_success=true
             for workflow in "${workflows[@]}"; do
               run_json="$(gh run list \
