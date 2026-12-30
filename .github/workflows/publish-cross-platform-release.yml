@@ -162,11 +162,13 @@ jobs:
       - name: Download platform artifacts and prepare release files
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ETUZA_LINUX_GPG_PRIVATE_KEY: ${{ secrets.ETUZA_LINUX_GPG_PRIVATE_KEY }}
+          ETUZA_LINUX_GPG_PASSPHRASE: ${{ secrets.ETUZA_LINUX_GPG_PASSPHRASE }}
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y zip
+          sudo apt-get install -y zip gnupg
           ROOT="$RUNNER_TEMP/etuza-release"
           OUT="$GITHUB_WORKSPACE/release-assets"
           mkdir -p "$ROOT" "$OUT"
@@ -201,6 +203,33 @@ jobs:
           copy_asset "$ROOT/windows-x64" "*.exe" "ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-windows-x64.exe"
           copy_asset "$ROOT/windows-arm64" "*.exe" "ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-windows-arm64.exe"
 
+          WINDOWS_SIGNED=true
+          WINDOWS_THUMBPRINT=""
+          for arch in x86 x64 arm64; do
+            status_file="$ROOT/windows-$arch/WINDOWS-SIGNING-STATUS.txt"
+            if [ ! -s "$status_file" ] || ! grep -q '^SIGNED ' "$status_file"; then
+              WINDOWS_SIGNED=false
+              continue
+            fi
+            thumbprint="$(sed -n 's/.*SHA1-thumbprint=//p' "$status_file" | tr -d '\r' | head -n 1)"
+            if [ -z "$thumbprint" ]; then
+              WINDOWS_SIGNED=false
+            elif [ -z "$WINDOWS_THUMBPRINT" ]; then
+              WINDOWS_THUMBPRINT="$thumbprint"
+            elif [ "$WINDOWS_THUMBPRINT" != "$thumbprint" ]; then
+              echo "Windows architecture installers were signed with different certificates." >&2
+              exit 1
+            fi
+          done
+          if [ "$WINDOWS_SIGNED" = true ]; then
+            copy_asset "$ROOT/windows-x64" "*.cer" "ETUZA-WINDOWS-CODE-SIGNING-CERT-v$VERSION_NUMBER.cer"
+            cp "$ROOT/windows-x64/WINDOWS-SIGNING-STATUS.txt" "$OUT/ETUZA-WINDOWS-SIGNING-STATUS-v$VERSION_NUMBER.txt"
+            WINDOWS_SIGNING_NOTE="All three installers are digitally signed with the same certificate; its public .cer is included. Self-signed certificates may still trigger SmartScreen until the verified certificate is trusted."
+          else
+            printf 'UNSIGNED | One or more Windows architecture builds have no verified Authenticode signature.\n' > "$OUT/ETUZA-WINDOWS-SIGNING-STATUS-v$VERSION_NUMBER.txt"
+            WINDOWS_SIGNING_NOTE="Installers are unsigned. Configure both Windows signing secrets to sign future releases."
+          fi
+
           # Linux: x64 and ARM64 Debian and AppImage packages.
           for arch in x64 arm64; do
             download_artifact "$LINUX_RUN_ID" "etuza-tunnel-plus-linux-$arch-deb" "$ROOT/linux-$arch-deb"
@@ -208,6 +237,34 @@ jobs:
             copy_asset "$ROOT/linux-$arch-deb" "*.deb" "ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-linux-$arch.deb"
             copy_asset "$ROOT/linux-$arch-appimage" "*.AppImage" "ETUZA-TUNNEL-PLUS-v$VERSION_NUMBER-linux-$arch.AppImage"
           done
+
+          LINUX_SIGNING_NOTE="Packages are unsigned. Configure both Linux GPG signing secrets to sign future releases."
+          if [ -n "${ETUZA_LINUX_GPG_PRIVATE_KEY:-}" ] || [ -n "${ETUZA_LINUX_GPG_PASSPHRASE:-}" ]; then
+            test -n "${ETUZA_LINUX_GPG_PRIVATE_KEY:-}" || { echo "Missing ETUZA_LINUX_GPG_PRIVATE_KEY secret." >&2; exit 1; }
+            test -n "${ETUZA_LINUX_GPG_PASSPHRASE:-}" || { echo "Missing ETUZA_LINUX_GPG_PASSPHRASE secret." >&2; exit 1; }
+
+            GNUPGHOME="$RUNNER_TEMP/etuza-release-gnupg"
+            install -d -m 700 "$GNUPGHOME"
+            export GNUPGHOME
+            printf '%s\n' "$ETUZA_LINUX_GPG_PRIVATE_KEY" > "$RUNNER_TEMP/etuza-linux-signing-key.asc"
+            chmod 600 "$RUNNER_TEMP/etuza-linux-signing-key.asc"
+            gpg --batch --import "$RUNNER_TEMP/etuza-linux-signing-key.asc"
+            LINUX_SIGNING_FINGERPRINT="$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
+            test -n "$LINUX_SIGNING_FINGERPRINT" || { echo "No private GPG key was imported." >&2; exit 1; }
+
+            for asset in "$OUT"/ETUZA-TUNNEL-PLUS-v"$VERSION_NUMBER"-linux-*.deb "$OUT"/ETUZA-TUNNEL-PLUS-v"$VERSION_NUMBER"-linux-*.AppImage; do
+              [ -f "$asset" ] || continue
+              gpg --batch --yes --pinentry-mode loopback --passphrase "$ETUZA_LINUX_GPG_PASSPHRASE" --local-user "$LINUX_SIGNING_FINGERPRINT" --armor --detach-sign "$asset"
+              gpg --batch --verify "$asset.asc" "$asset"
+            done
+
+            gpg --batch --armor --export "$LINUX_SIGNING_FINGERPRINT" > "$OUT/ETUZA-LINUX-SIGNING-PUBLIC-KEY-v$VERSION_NUMBER.asc"
+            printf 'SIGNED | OpenPGP fingerprint=%s\n' "$LINUX_SIGNING_FINGERPRINT" > "$OUT/ETUZA-LINUX-SIGNING-STATUS-v$VERSION_NUMBER.txt"
+            LINUX_SIGNING_NOTE="All DEB and AppImage packages have verified detached GPG signatures. The matching public key and fingerprint are included."
+            rm -f "$RUNNER_TEMP/etuza-linux-signing-key.asc"
+          else
+            printf 'UNSIGNED | Linux GPG signing secrets are not configured.\n' > "$OUT/ETUZA-LINUX-SIGNING-STATUS-v$VERSION_NUMBER.txt"
+          fi
 
           # macOS: one universal installer containing Intel and Apple Silicon.
           download_artifact "$MACOS_RUN_ID" "etuza-tunnel-plus-macos-universal" "$ROOT/macos"
@@ -230,10 +287,11 @@ jobs:
 
           Windows:
           - x86 (32-bit), x64 (64-bit), and ARM64 installers.
-          - Installers are unsigned.
+          - $WINDOWS_SIGNING_NOTE
 
           Linux:
           - x64 and ARM64 .deb and AppImage packages.
+          - $LINUX_SIGNING_NOTE
 
           macOS:
           - Universal Intel + Apple Silicon DMG.
