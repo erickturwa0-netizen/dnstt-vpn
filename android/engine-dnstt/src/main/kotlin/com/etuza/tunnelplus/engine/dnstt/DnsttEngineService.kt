@@ -1,0 +1,107 @@
+package com.etuza.tunnelplus.engine.dnstt
+
+import android.app.Service
+import android.content.Intent
+import android.os.IBinder
+import android.util.Log
+import com.etuza.engine.api.IEtuzaEngine
+import mobile.Mobile
+
+class DnsttEngineService : Service() {
+    companion object {
+        private const val TAG = "EtuzaDnsttEngine"
+        private const val BIND_PERMISSION = "com.dnstt.vpn.permission.BIND_ETUZA_ENGINE"
+        private const val API_VERSION = 1
+    }
+
+    @Volatile private var client: mobile.DnsttClient? = null
+    @Volatile private var lastError: String = ""
+
+    private val binder = object : IEtuzaEngine.Stub() {
+        override fun getProtocolVersion(): Int = API_VERSION
+        override fun getEngineId(): String = "dnstt"
+
+        @Synchronized
+        override fun startDnstt(
+            dnsServer: String,
+            tunnelDomain: String,
+            publicKeyHex: String,
+            listenAddress: String
+        ): Boolean {
+            stopCurrent()
+            if (dnsServer.isBlank() || tunnelDomain.isBlank() || publicKeyHex.isBlank() || listenAddress.isBlank()) {
+                lastError = "DNSTT resolver, domain, public key and local TCP endpoint are required."
+                return false
+            }
+            return try {
+                val next = Mobile.newClient(dnsServer, tunnelDomain, publicKeyHex, listenAddress)
+                client = next
+                next.start()
+                if (next.isRunning != true) {
+                    throw IllegalStateException("DNSTT did not enter running state.")
+                }
+                lastError = ""
+                Log.i(TAG, "DNSTT engine started on $listenAddress")
+                true
+            } catch (error: Exception) {
+                lastError = error.message ?: error.javaClass.simpleName
+                Log.e(TAG, "DNSTT engine startup failed: $lastError", error)
+                stopCurrent()
+                false
+            }
+        }
+
+        override fun startSlipstream(
+            domain: String,
+            dnsServer: String,
+            preferredPort: Int,
+            authoritative: Boolean,
+            resolverCandidates: Array<out String>,
+            keepAliveInterval: Int,
+            congestionControl: String,
+            gso: Boolean
+        ): Boolean {
+            lastError = "This package contains the DNSTT engine only."
+            return false
+        }
+
+        override fun getBoundPort(): Int = 0
+        override fun getLastError(): String = lastError
+        override fun isRunning(): Boolean = client?.isRunning == true
+        override fun updateKeepAliveInterval(intervalMs: Int): Boolean = false
+
+        @Synchronized
+        override fun stopEngine() {
+            stopCurrent()
+        }
+    }
+
+    @Synchronized
+    private fun stopCurrent() {
+        val current = client
+        client = null
+        try {
+            current?.stop()
+            if (current != null) Thread.sleep(250)
+        } catch (error: Exception) {
+            Log.w(TAG, "DNSTT stop warning: ${error.message}")
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? {
+        if (checkCallingPermission(BIND_PERMISSION) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        return binder
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        stopCurrent()
+        return false
+    }
+
+    override fun onDestroy() {
+        stopCurrent()
+        super.onDestroy()
+    }
+}

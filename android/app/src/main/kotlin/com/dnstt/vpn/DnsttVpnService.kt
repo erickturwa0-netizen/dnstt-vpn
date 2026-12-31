@@ -27,7 +27,6 @@ import org.json.JSONObject
 import java.net.ServerSocket
 import java.net.Socket
 import com.jcraft.jsch.ChannelDirectTCPIP
-import mobile.Mobile
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.UserInfo
 import com.jcraft.jsch.UIKeyboardInteractive
@@ -213,7 +212,7 @@ class DnsttVpnService : VpnService() {
     @Volatile private var trafficStatsThread: Thread? = null
 
     // Go-based dnstt client from gomobile library
-    private var dnsttClient: mobile.DnsttClient? = null
+    private var dnsttClient: DnsttEngineBridge? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -643,17 +642,18 @@ class DnsttVpnService : VpnService() {
                 "INFO",
                 "DNSTT attempt $attempt/$total: resolver=$resolver:53 domain=$tunnelDomain local=127.0.0.1:$dnsttPort"
             )
-            val client = Mobile.newClient(
-                "$resolver:53",
-                tunnelDomain,
-                normalizedPublicKey,
-                "127.0.0.1:$dnsttPort"
-            )
-            dnsttClient = client
-            client.start()
-
-            if (client.isRunning != true) {
-                throw IllegalStateException("DNSTT client did not enter running state")
+            val bridge = DnsttEngineBridge(this)
+            dnsttClient = bridge
+            if (!bridge.startClient(
+                    "$resolver:53",
+                    tunnelDomain,
+                    normalizedPublicKey,
+                    "127.0.0.1:$dnsttPort"
+                )) {
+                throw IllegalStateException(bridge.lastError ?: "DNSTT engine module failed to start")
+            }
+            if (!bridge.isRunning()) {
+                throw IllegalStateException("DNSTT engine module did not remain running")
             }
 
             // Start() completes the DNSTT session setup. A dummy TCP connect here
@@ -757,14 +757,13 @@ class DnsttVpnService : VpnService() {
     }
 
     private fun stopDnsttClient() {
-        dnsttClient?.let { client ->
+        dnsttClient?.let { bridge ->
             try {
-                client.stop()
-                Log.d(TAG, "DNSTT client stopped")
-                // Wait for port to be released
-                Thread.sleep(500)
+                bridge.stopClient()
+                Log.d(TAG, "Modular DNSTT engine stopped")
+                Thread.sleep(250)
             } catch (e: Exception) {
-                Log.e(TAG, "Error stopping dnstt client", e)
+                Log.e(TAG, "Error stopping modular DNSTT engine", e)
             }
         }
         dnsttClient = null
@@ -2391,7 +2390,18 @@ class DnsttVpnService : VpnService() {
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dnsServer).setMtu(activeMtu).setBlocking(false)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                builder.addDisallowedApplication(packageName)
+                // Outer DNS and QUIC engine sockets must bypass this VPN to avoid routing loops.
+                listOf(
+                    EngineModuleClient.DNSTT_PACKAGE to "dnstt",
+                    EngineModuleClient.SLIPSTREAM_PACKAGE to "slipstream"
+                ).forEach { (enginePackage, engineId) ->
+                    if (EngineModuleClient.isInstalledAndTrusted(this, engineId, 1L)) {
+                        builder.addDisallowedApplication(enginePackage)
+                    }
+                }
+            }
             val establishedTun = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
             if (!isConnectionActive(generation)) {
                 try { establishedTun.close() } catch (_: Exception) {}

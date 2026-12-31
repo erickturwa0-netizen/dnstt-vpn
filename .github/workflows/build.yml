@@ -5,7 +5,7 @@ on:
   pull_request:
     branches: [ main, master, tune/dnstt-fallback-and-rust-performance ]
   push:
-    branches: [ main, master, feature/windows-desktop-tauri ]
+    branches: [ main, master, feature/windows-desktop-tauri, feature/modular-android-engines ]
     tags: [ 'v*' ]
   workflow_dispatch:
 
@@ -20,7 +20,7 @@ jobs:
   build:
     name: Build Universal ARMv7 + ARM64 + x86_64 Release APK
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v4
@@ -87,6 +87,7 @@ jobs:
             sed -i 's/shrinkResources false/shrinkResources true/' android/app/build.gradle
           fi
           find android/app/src/main -type f \( -name 'MainActivity.kt' -o -name 'MainActivity.java' \) ! -path '*/com/dnstt/vpn/*' -delete || true
+          python3 scripts/configure_modular_android.py
 
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "flutter.sdk=$FLUTTER_ROOT" >> android/local.properties
@@ -133,13 +134,13 @@ jobs:
           go install "golang.org/x/mobile/cmd/gomobile@$GO_MOBILE_VERSION"
           go install "golang.org/x/mobile/cmd/gobind@$GO_MOBILE_VERSION"
           gomobile init
-          mkdir -p "$GITHUB_WORKSPACE/android/app/libs"
+          mkdir -p "$GITHUB_WORKSPACE/android/engine-dnstt/libs"
           GOFLAGS="-trimpath" gomobile bind -v -ldflags="-s -w -buildid= -checklinkname=0" \
             -androidapi 24 -target=android \
-            -o "$GITHUB_WORKSPACE/android/app/libs/dnstt.aar" ./mobile
+            -o "$GITHUB_WORKSPACE/android/engine-dnstt/libs/dnstt.aar" ./mobile
 
-          test -s "$GITHUB_WORKSPACE/android/app/libs/dnstt.aar"
-          unzip -l "$GITHUB_WORKSPACE/android/app/libs/dnstt.aar" | tee "$GITHUB_WORKSPACE/dnstt-aar-contents.txt"
+          test -s "$GITHUB_WORKSPACE/android/engine-dnstt/libs/dnstt.aar"
+          unzip -l "$GITHUB_WORKSPACE/android/engine-dnstt/libs/dnstt.aar" | tee "$GITHUB_WORKSPACE/dnstt-aar-contents.txt"
           for ABI in armeabi-v7a arm64-v8a x86_64; do
             grep -q "jni/$ABI/" "$GITHUB_WORKSPACE/dnstt-aar-contents.txt" || {
               echo "DNSTT AAR is missing $ABI"
@@ -163,8 +164,8 @@ jobs:
           git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git "$SLIPSTREAM_SRC"
           cd "$SLIPSTREAM_SRC"
           python3 "$GITHUB_WORKSPACE/scripts/apply_slipstream_keepalive_control.py" "$SLIPSTREAM_SRC"
-          JNI_LIBS="$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
-          mkdir -p "$JNI_LIBS/arm64-v8a" "$JNI_LIBS/armeabi-v7a" "$JNI_LIBS/x86_64"
+          ENGINE_JNI_LIBS="$GITHUB_WORKSPACE/android/engine-slipstream/src/main/jniLibs"
+          mkdir -p "$ENGINE_JNI_LIBS/arm64-v8a" "$ENGINE_JNI_LIBS/armeabi-v7a" "$ENGINE_JNI_LIBS/x86_64"
           export PICOQUIC_AUTO_BUILD=1
           export BUILD_TYPE=Release
           export ANDROID_PLATFORM=android-24
@@ -318,13 +319,13 @@ jobs:
           echo "x86_64 native compiler: $CC"
           cargo ndk -t x86_64 --platform 24 build --target-dir "$SLIPSTREAM_SRC/target" -p slipstream-client --bin slipstream-client --release --features openssl-vendored,picoquic-minimal-build 2>&1 | tee -a "$GITHUB_WORKSPACE/slipstream_build.log"
 
-          install -m 755 "$SLIPSTREAM_SRC/target/aarch64-linux-android/release/slipstream-client" "$JNI_LIBS/arm64-v8a/libslipstream_client.so"
-          install -m 755 "$SLIPSTREAM_SRC/target/armv7-linux-androideabi/release/slipstream-client" "$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
-          install -m 755 "$SLIPSTREAM_SRC/target/x86_64-linux-android/release/slipstream-client" "$JNI_LIBS/x86_64/libslipstream_client.so"
-          file "$JNI_LIBS/arm64-v8a/libslipstream_client.so" "$JNI_LIBS/armeabi-v7a/libslipstream_client.so" "$JNI_LIBS/x86_64/libslipstream_client.so"
-          test -x "$JNI_LIBS/arm64-v8a/libslipstream_client.so"
-          test -x "$JNI_LIBS/armeabi-v7a/libslipstream_client.so"
-          test -x "$JNI_LIBS/x86_64/libslipstream_client.so"
+          install -m 755 "$SLIPSTREAM_SRC/target/aarch64-linux-android/release/slipstream-client" "$ENGINE_JNI_LIBS/arm64-v8a/libslipstream_client.so"
+          install -m 755 "$SLIPSTREAM_SRC/target/armv7-linux-androideabi/release/slipstream-client" "$ENGINE_JNI_LIBS/armeabi-v7a/libslipstream_client.so"
+          install -m 755 "$SLIPSTREAM_SRC/target/x86_64-linux-android/release/slipstream-client" "$ENGINE_JNI_LIBS/x86_64/libslipstream_client.so"
+          file "$ENGINE_JNI_LIBS/arm64-v8a/libslipstream_client.so" "$ENGINE_JNI_LIBS/armeabi-v7a/libslipstream_client.so" "$ENGINE_JNI_LIBS/x86_64/libslipstream_client.so"
+          test -x "$ENGINE_JNI_LIBS/arm64-v8a/libslipstream_client.so"
+          test -x "$ENGINE_JNI_LIBS/armeabi-v7a/libslipstream_client.so"
+          test -x "$ENGINE_JNI_LIBS/x86_64/libslipstream_client.so"
 
       - name: Rust TUN-to-SOCKS5 unit tests
         run: cargo test --manifest-path android/app/src/main/rust/etuza-tun2socks/Cargo.toml --lib
@@ -387,7 +388,7 @@ jobs:
         run: yes | sdkmanager --licenses || true
 
       - name: Prepare stable release signing key
-        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/modular-android-engines'
         env:
           ETUZA_KEYSTORE_BASE64: ${{ secrets.ETUZA_KEYSTORE_BASE64 }}
           ETUZA_KEYSTORE_PASSWORD: ${{ secrets.ETUZA_KEYSTORE_PASSWORD }}
@@ -403,6 +404,25 @@ jobs:
           echo "ETUZA_KEYSTORE_PASSWORD=$ETUZA_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
           echo "ETUZA_KEY_ALIAS=$ETUZA_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ETUZA_KEY_PASSWORD=$ETUZA_KEY_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: Build signed modular DNSTT and Slipstream engine APKs
+        run: |
+          set -euo pipefail
+          VERSION_LINE="$(sed -n 's/^version: //p' pubspec.yaml | head -n1)"
+          VERSION_NAME="$(printf '%s' "$VERSION_LINE" | cut -d+ -f1)"
+          VERSION_CODE="$(printf '%s' "$VERSION_LINE" | cut -d+ -f2)"
+          test -n "$VERSION_NAME" && test -n "$VERSION_CODE"
+          cd android
+          ./gradlew --no-daemon :engine-dnstt:assembleRelease :engine-slipstream:assembleRelease -PengineVersionCode="$VERSION_CODE" -PengineVersionName="$VERSION_NAME"
+          cd "$GITHUB_WORKSPACE"
+          DNSTT_APK="build/engine-dnstt/outputs/apk/release/engine-dnstt-release.apk"
+          SLIPSTREAM_APK="build/engine-slipstream/outputs/apk/release/engine-slipstream-release.apk"
+          test -s "$DNSTT_APK"
+          test -s "$SLIPSTREAM_APK"
+          mkdir -p engine-release
+          cp "$DNSTT_APK" engine-release/ETUZA-ENGINE-DNSTT.apk
+          cp "$SLIPSTREAM_APK" engine-release/ETUZA-ENGINE-SLIPSTREAM.apk
+          ls -lh engine-release
 
       - name: Build universal ARMv7 + ARM64 + x86_64 APK
         run: |
@@ -428,13 +448,15 @@ jobs:
               echo "APK is missing native libraries for $ABI"
               exit 1
             }
-            for LIB in libgojni.so libslipstream_client.so libetuza_tun2socks.so; do
-              grep -q "lib/$ABI/$LIB" apk_contents.txt || {
-                echo "APK is missing $LIB for $ABI"
-                exit 1
-              }
-            done
+            grep -q "lib/$ABI/libetuza_tun2socks.so" apk_contents.txt || {
+              echo "Main APK is missing the Rust TUN engine for $ABI"
+              exit 1
+            }
           done
+          if grep -Eq 'lib/(arm64-v8a|armeabi-v7a|x86_64)/(libgojni.so|libslipstream_client.so)' apk_contents.txt; then
+            echo "DNSTT or Slipstream engine was incorrectly bundled into the main APK"
+            exit 1
+          fi
           SIZE=$(stat -c%s "$APK")
           MAX=$((85 * 1024 * 1024))
           echo "APK size: $SIZE bytes (maximum: $MAX bytes)"
@@ -445,7 +467,7 @@ jobs:
           ls -lh "$APK"
 
       - name: Verify Android APK release signature
-        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/modular-android-engines'
         shell: bash
         run: |
           set -euo pipefail
@@ -460,6 +482,28 @@ jobs:
             cat apk-signature-report.txt
             exit 1
           fi
+
+      - name: Verify modular engine APK signatures and shared ETUZA signing identity
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/modular-android-engines'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$APKSIGNER"
+          digests=()
+          for apk in build/app/outputs/flutter-apk/app-release.apk engine-release/ETUZA-ENGINE-DNSTT.apk engine-release/ETUZA-ENGINE-SLIPSTREAM.apk; do
+            test -s "$apk"
+            report="$RUNNER_TEMP/$(basename "$apk").signature.txt"
+            "$APKSIGNER" verify --verbose --print-certs "$apk" 2>&1 | tee "$report"
+            digest="$(sed -nE 's/.*certificate SHA-256 digest: *([[:xdigit:]]+).*/\1/p' "$report" | head -n 1)"
+            test -n "$digest" || { echo "No signer certificate SHA-256 digest reported for $apk"; exit 1; }
+            digests+=("$digest")
+          done
+          test "\${digests[0]}" = "\${digests[1]}" && test "\${digests[0]}" = "\${digests[2]}" || {
+            echo "Main app and modular engine APKs are not signed with the same ETUZA certificate."
+            exit 1
+          }
+          echo "Main APK and both engine APKs have matching verified signing certificates."
 
       - name: Upload logs on failure
         if: failure()
@@ -484,6 +528,17 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Upload modular engine APK artifacts
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: etuza-tunnel-plus-modular-engines-armv7-arm64-x86_64
+          path: |
+            engine-release/ETUZA-ENGINE-DNSTT.apk
+            engine-release/ETUZA-ENGINE-SLIPSTREAM.apk
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Prepare release APK, delta patch, and manifest
         id: release_meta
         if: startsWith(github.ref, 'refs/tags/v')
@@ -501,6 +556,37 @@ jobs:
           mkdir -p release
           cp "$APK_PATH" "release/$APK_NAME"
           cp apk-signature-report.txt "release/ETUZA-APK-SIGNATURE-v$VERSION_NUMBER.txt"
+          DNSTT_ENGINE_NAME="ETUZA-ENGINE-DNSTT-v$VERSION_NUMBER.apk"
+          SLIPSTREAM_ENGINE_NAME="ETUZA-ENGINE-SLIPSTREAM-v$VERSION_NUMBER.apk"
+          cp engine-release/ETUZA-ENGINE-DNSTT.apk "release/$DNSTT_ENGINE_NAME"
+          cp engine-release/ETUZA-ENGINE-SLIPSTREAM.apk "release/$SLIPSTREAM_ENGINE_NAME"
+          DNSTT_ENGINE_SHA="$(sha256sum "release/$DNSTT_ENGINE_NAME" | awk '{print $1}')"
+          SLIPSTREAM_ENGINE_SHA="$(sha256sum "release/$SLIPSTREAM_ENGINE_NAME" | awk '{print $1}')"
+          export VERSION_NUMBER VERSION_CODE DNSTT_ENGINE_NAME SLIPSTREAM_ENGINE_NAME DNSTT_ENGINE_SHA SLIPSTREAM_ENGINE_SHA
+          python3 - <<'PY'
+          import json, os
+          manifest = {
+              "version": os.environ["VERSION_NUMBER"],
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "engines": {
+                  "dnstt": {
+                      "packageName": "com.etuza.tunnelplus.engine.dnstt",
+                      "assetName": os.environ["DNSTT_ENGINE_NAME"],
+                      "sha256": os.environ["DNSTT_ENGINE_SHA"],
+                      "versionCode": int(os.environ["VERSION_CODE"]),
+                  },
+                  "slipstream": {
+                      "packageName": "com.etuza.tunnelplus.engine.slipstream",
+                      "assetName": os.environ["SLIPSTREAM_ENGINE_NAME"],
+                      "sha256": os.environ["SLIPSTREAM_ENGINE_SHA"],
+                      "versionCode": int(os.environ["VERSION_CODE"]),
+                  },
+              },
+          }
+          with open("release/ETUZA-ENGINE-MANIFEST-v" + manifest["version"] + ".json", "w", encoding="utf-8") as output:
+              json.dump(manifest, output, indent=2)
+              output.write("\n")
+          PY
           APK_SIZE="$(stat -c%s "$APK_PATH")"
           APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
 

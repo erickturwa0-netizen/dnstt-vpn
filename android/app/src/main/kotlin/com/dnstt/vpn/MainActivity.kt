@@ -18,6 +18,9 @@ class MainActivity : FlutterActivity() {
     private val UPDATE_CHANNEL = "com.dnstt.vpn/updater"
     private val SHARE_CHANNEL = "com.dnstt.vpn/share"
     private val VPN_REQUEST_CODE = 1001
+    private val ENGINE_INSTALL_PERMISSION_REQUEST_CODE = 1002
+
+    private var pendingEngineId: String? = null
 
     private var pendingResult: MethodChannel.Result? = null
     private var pendingArgs: Map<String, Any?>? = null
@@ -238,15 +241,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "start" -> {
                         val args = call.arguments as? Map<String, Any?>
-                        val intent = VpnService.prepare(this)
-                        if (intent != null) {
-                            pendingResult = result
-                            pendingArgs = args
-                            startActivityForResult(intent, VPN_REQUEST_CODE)
-                        } else {
-                            startVpnService(args)
-                            result.success(true)
-                        }
+                        requestVpnStart(args, result)
                     }
                     "getVpnState" -> {
                         result.success(DnsttVpnService.currentState)
@@ -450,10 +445,19 @@ class MainActivity : FlutterActivity() {
         // If the user has just enabled "Allow from this source", resume a
         // downloaded update without requiring them to press Download again.
         UpdateDownloadReceiver.resumePendingUpdate(this)
+        resumeEngineModuleInstall()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == ENGINE_INSTALL_PERMISSION_REQUEST_CODE) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.canRequestPackageInstalls()) {
+                resumeEngineModuleInstall()
+            } else {
+                failPendingEngineInstall("ETUZA cannot install its engine module until you allow installs from this source.")
+            }
+            return
+        }
         if (requestCode == VPN_REQUEST_CODE) {
             val ok = resultCode == Activity.RESULT_OK
             if (ok && pendingArgs != null) {
@@ -463,6 +467,111 @@ class MainActivity : FlutterActivity() {
             pendingResult = null
             pendingArgs = null
         }
+    }
+
+    private fun requestVpnStart(args: Map<String, Any?>?, result: MethodChannel.Result) {
+        val tunnelType = (args?.get("tunnel_type") as? String)?.trim()?.lowercase() ?: "dnstt"
+        val engineId = if (tunnelType.contains("slipstream")) "slipstream" else "dnstt"
+        if (!EngineModuleClient.isInstalledAndTrusted(this, engineId, BuildConfig.VERSION_CODE.toLong())) {
+            if (pendingResult != null) {
+                result.error("ENGINE_BUSY", "Another ETUZA engine installation is already in progress.", null)
+                return
+            }
+            pendingResult = result
+            pendingArgs = args
+            pendingEngineId = engineId
+            getSharedPreferences(EngineModuleInstaller.PREFS, MODE_PRIVATE).edit()
+                .putString(EngineInstallReceiver.PREF_STATE, "downloading")
+                .putString(EngineInstallReceiver.PREF_ENGINE_ID, engineId)
+                .remove("error")
+                .apply()
+            Thread {
+                try {
+                    val apk = EngineModuleInstaller.download(applicationContext, engineId)
+                    runOnUiThread {
+                        getSharedPreferences(EngineModuleInstaller.PREFS, MODE_PRIVATE).edit()
+                            .putString(EngineInstallReceiver.PREF_APK_PATH, apk.absolutePath)
+                            .putString(EngineInstallReceiver.PREF_STATE, "downloaded")
+                            .apply()
+                        resumeEngineModuleInstall()
+                    }
+                } catch (error: Exception) {
+                    runOnUiThread { failPendingEngineInstall(error.message ?: "Could not download the ETUZA engine module.") }
+                }
+            }.apply { name = "EtuzaEngineModuleDownload"; isDaemon = true; start() }
+            return
+        }
+        continueVpnStart(args, result)
+    }
+
+    private fun continueVpnStart(args: Map<String, Any?>?, result: MethodChannel.Result) {
+        val intent = VpnService.prepare(this)
+        if (intent != null) {
+            pendingResult = result
+            pendingArgs = args
+            startActivityForResult(intent, VPN_REQUEST_CODE)
+        } else {
+            startVpnService(args)
+            result.success(true)
+        }
+    }
+
+    private fun resumeEngineModuleInstall() {
+        val prefs = getSharedPreferences(EngineModuleInstaller.PREFS, MODE_PRIVATE)
+        val state = prefs.getString(EngineInstallReceiver.PREF_STATE, "") ?: ""
+        if (state == "downloaded" || state == "awaiting_permission") {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                if (state != "awaiting_permission") {
+                    prefs.edit().putString(EngineInstallReceiver.PREF_STATE, "awaiting_permission").apply()
+                    val settings = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:$packageName"))
+                    startActivityForResult(settings, ENGINE_INSTALL_PERMISSION_REQUEST_CODE)
+                }
+                return
+            }
+            val path = prefs.getString(EngineInstallReceiver.PREF_APK_PATH, null)
+            val file = path?.let { File(it) }
+            if (file == null || !file.isFile || file.length() == 0L) {
+                failPendingEngineInstall("The downloaded ETUZA engine APK is missing. Please retry the connection.")
+                return
+            }
+            prefs.edit().putString(EngineInstallReceiver.PREF_STATE, "installing").apply()
+            Thread {
+                try {
+                    EngineModuleInstaller.install(applicationContext, file)
+                } catch (error: Exception) {
+                    runOnUiThread { failPendingEngineInstall(error.message ?: "Android could not install the engine module.") }
+                }
+            }.apply { name = "EtuzaEngineModuleInstall"; isDaemon = true; start() }
+            return
+        }
+        if (state == "installed") {
+            val engineId = pendingEngineId ?: prefs.getString(EngineInstallReceiver.PREF_ENGINE_ID, null)
+            if (engineId != null && EngineModuleClient.isInstalledAndTrusted(this, engineId, BuildConfig.VERSION_CODE.toLong())) {
+                prefs.edit().putString(EngineInstallReceiver.PREF_STATE, "ready").remove(EngineInstallReceiver.PREF_APK_PATH).apply()
+                pendingEngineId = null
+                val args = pendingArgs
+                val callback = pendingResult
+                pendingArgs = null
+                pendingResult = null
+                if (callback != null) continueVpnStart(args, callback)
+            }
+            return
+        }
+        if (state == "failed" && pendingResult != null) {
+            failPendingEngineInstall(prefs.getString("error", "Android could not install the ETUZA engine module.") ?: "Engine module installation failed.")
+        }
+    }
+
+    private fun failPendingEngineInstall(message: String) {
+        val callback = pendingResult
+        pendingResult = null
+        pendingArgs = null
+        pendingEngineId = null
+        getSharedPreferences(EngineModuleInstaller.PREFS, MODE_PRIVATE).edit()
+            .putString(EngineInstallReceiver.PREF_STATE, "failed")
+            .putString("error", message)
+            .apply()
+        callback?.error("ENGINE_INSTALL_FAILED", message, null)
     }
 
     private fun startVpnService(args: Map<String, Any?>?) {

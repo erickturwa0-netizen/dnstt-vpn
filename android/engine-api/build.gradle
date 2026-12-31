@@ -1,0 +1,16 @@
+plugins {
+    id "com.android.library"
+}
+
+android {
+    namespace "com.etuza.engine.api"
+    compileSdk 34
+
+    defaultConfig {
+        minSdk 24
+    }
+
+    buildFeatures {
+        aidl true
+    }
+}
