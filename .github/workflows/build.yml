@@ -453,7 +453,11 @@ jobs:
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           test -x "$APKSIGNER"
           "$APKSIGNER" verify --verbose --print-certs "$APK" 2>&1 | tee apk-signature-report.txt
-          grep -q "Signer #1 certificate SHA-256 digest:" apk-signature-report.txt
+          if ! grep -Eiq "Signer.*certificate SHA-256 digest:" apk-signature-report.txt; then
+  echo "APK signature verification returned success, but no signer certificate digest was reported." >&2
+  cat apk-signature-report.txt
+  exit 1
+fi
 
       - name: Upload logs on failure
         if: failure()
