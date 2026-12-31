@@ -1,0 +1,1 @@
+plugins {\n    id "com.android.library"\n}\n\nandroid {\n    namespace "com.etuza.tunnelplus.engine.catalog"\n    compileSdk 34\n    defaultConfig { minSdk 24 }\n}\n
