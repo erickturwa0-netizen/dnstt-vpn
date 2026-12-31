@@ -268,6 +268,8 @@ jobs:
             $pfxPath = Join-Path $env:RUNNER_TEMP "etuza-windows-code-signing.pfx"
             [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($pfxBase64))
             $certificate = $null
+            $rootStore = $null
+            $certificateAddedToRoot = $false
             try {
               # Modern PowerShell/.NET treats X509Certificate2 as immutable;
               # load the PFX with its constructor instead of the removed Import() mutation.
@@ -294,12 +296,7 @@ jobs:
               if ($LASTEXITCODE -ne 0) {
                 throw "signtool failed to sign the Windows installer."
               }
-              & $signtool.FullName verify /pa /all /v $installers[0].FullName
-              if ($LASTEXITCODE -ne 0) {
-                throw "signtool could not verify the signed Windows installer."
-              }
-
-                $publicCertPath = Join-Path $artifactDir "ETUZA-WINDOWS-CODE-SIGNING-CERT.cer"
+              $publicCertPath = Join-Path $artifactDir "ETUZA-WINDOWS-CODE-SIGNING-CERT.cer"
               [System.IO.File]::WriteAllBytes($publicCertPath, $certificate.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
 
               # The project's certificate is self-signed. Trust this exact
