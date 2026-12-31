@@ -56,9 +56,11 @@ class SlipstreamEngineService : Service() {
 
         override fun getBoundPort(): Int = localBoundPort
         override fun getLastError(): String = engineLastError
+        @Synchronized
         override fun isRunning(): Boolean =
             nativeHandle != 0L && try { SlipstreamNative.nativeIsRunning(nativeHandle) } catch (_: Exception) { false }
 
+        @Synchronized
         override fun updateKeepAliveInterval(intervalMs: Int): Boolean {
             val handle = nativeHandle
             if (handle == 0L || intervalMs !in 1..65535) return false

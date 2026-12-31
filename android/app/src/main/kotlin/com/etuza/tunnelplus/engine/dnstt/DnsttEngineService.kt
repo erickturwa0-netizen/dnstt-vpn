@@ -66,6 +66,7 @@ class DnsttEngineService : Service() {
 
         override fun getBoundPort(): Int = 0
         override fun getLastError(): String = engineLastError
+        @Synchronized
         override fun isRunning(): Boolean = client?.isRunning == true
         override fun updateKeepAliveInterval(intervalMs: Int): Boolean = false
 
