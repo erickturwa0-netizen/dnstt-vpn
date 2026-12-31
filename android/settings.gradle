@@ -23,7 +23,4 @@ plugins {
     id "org.jetbrains.kotlin.android" version "1.9.22" apply false
 }
 
-include ":app", ":engine-api", ":engine-dnstt", ":engine-slipstream", ":engine-api", ":engine-dnstt", ":engine-slipstream"
-project(":engine-api").projectDir = file("engine-api")
-project(":engine-dnstt").projectDir = file("engine-dnstt")
-project(":engine-slipstream").projectDir = file("engine-slipstream")
+include ":app", ":engine-api", ":engine-dnstt", ":engine-slipstream", ":engine-catalog"
