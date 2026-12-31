@@ -169,7 +169,6 @@ jobs:
           git clone --depth 1 --recurse-submodules https://github.com/Mygod/slipstream-rust.git "$SLIPSTREAM_SRC"
           cd "$SLIPSTREAM_SRC"
           python3 "$GITHUB_WORKSPACE/scripts/prepare_slipstream_android.py" "$SLIPSTREAM_SRC"
-          python3 "$GITHUB_WORKSPACE/scripts/fix_slipstream_runtime_scope.py" "$SLIPSTREAM_SRC"
           ENGINE_LIB_ROOT="$GITHUB_WORKSPACE/build/engine-modules/payloads/slipstream/lib"
           mkdir -p "$ENGINE_LIB_ROOT/arm64-v8a" "$ENGINE_LIB_ROOT/armeabi-v7a" "$ENGINE_LIB_ROOT/x86_64"
           export PICOQUIC_AUTO_BUILD=1

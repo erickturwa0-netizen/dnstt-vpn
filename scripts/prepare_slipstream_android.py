@@ -223,18 +223,26 @@ pub async fn run_client_with_keepalive(
 ) -> Result<i32, ClientError> {""",
         "Expose JNI-callable runtime control")
     replace_once(runtime,
-        """            if config.keep_alive_interval > 0 {
+        """        unsafe {
+            picoquic_set_callback(cnx, Some(client_callback), state_ptr as *mut _);
+            picoquic_enable_path_callbacks(cnx, 1);
+            if config.keep_alive_interval > 0 {
                 picoquic_enable_keep_alive(cnx, config.keep_alive_interval as u64 * 1000);
             } else {
                 picoquic_disable_keep_alive(cnx);
-            }""",
-        """            let initial_keep_alive_interval = live_keep_alive.load(Ordering::SeqCst);
+            }
+        }""",
+        """        let initial_keep_alive_interval = live_keep_alive.load(Ordering::SeqCst);
+        unsafe {
+            picoquic_set_callback(cnx, Some(client_callback), state_ptr as *mut _);
+            picoquic_enable_path_callbacks(cnx, 1);
             if initial_keep_alive_interval > 0 {
                 picoquic_enable_keep_alive(cnx, initial_keep_alive_interval as u64 * 1000);
             } else {
                 picoquic_disable_keep_alive(cnx);
-            }""",
-        "Read dynamic interval on new QUIC connection")
+            }
+        }""",
+        "Read dynamic interval outside unsafe block")
     replace_once(runtime,
         """        let mut last_flow_block_log_at = 0u64;
 
