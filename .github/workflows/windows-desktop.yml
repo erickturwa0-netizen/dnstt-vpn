@@ -33,6 +33,7 @@ jobs:
   build:
     name: Windows ${{ matrix.label }}
     runs-on: windows-2022
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -292,7 +293,10 @@ jobs:
                 throw "Windows SDK signtool.exe was not found on the runner."
               }
 
-              & $signtool.FullName sign /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 /f $pfxPath /p $pfxPassword $installers[0].FullName
+              # Keep signing local and deterministic. The configured self-signed certificate
+              # does not have a public timestamping trust chain; avoid a network
+              # timestamp request that can leave all architecture jobs waiting.
+              & $signtool.FullName sign /fd SHA256 /f $pfxPath /p $pfxPassword $installers[0].FullName
               if ($LASTEXITCODE -ne 0) {
                 throw "signtool failed to sign the Windows installer."
               }
