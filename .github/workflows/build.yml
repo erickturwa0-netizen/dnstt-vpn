@@ -521,11 +521,13 @@ jobs:
             test -n "$digest" || { echo "No signer certificate SHA-256 digest reported for $apk"; exit 1; }
             digests+=("$digest")
           done
-          test "${digests[0]}" = "${digests[1]}" && test "${digests[0]}" = "${digests[2]}" || {
-            echo "Main app and modular engine APKs are not signed with the same ETUZA certificate."
-            exit 1
-          }
-          echo "Main APK and both engine APKs have matching verified signing certificates."
+          for ((index=1; index<${#digests[@]}; index++)); do
+            test "${digests[0]}" = "${digests[$index]}" || {
+              echo "Main app and every modular engine APK must use the same ETUZA signing certificate."
+              exit 1
+            }
+          done
+          echo "Main APK and all four modular engine APKs have matching verified signing certificates."
 
       - name: Upload logs on failure
         if: failure()
