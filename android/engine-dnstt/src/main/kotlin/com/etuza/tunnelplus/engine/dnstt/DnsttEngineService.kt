@@ -15,7 +15,7 @@ class DnsttEngineService : Service() {
     }
 
     @Volatile private var client: mobile.DnsttClient? = null
-    @Volatile private var lastError: String = ""
+    @Volatile private var engineLastError: String = ""
 
     private val binder = object : IEtuzaEngine.Stub() {
         override fun getProtocolVersion(): Int = API_VERSION
@@ -30,7 +30,7 @@ class DnsttEngineService : Service() {
         ): Boolean {
             stopCurrent()
             if (dnsServer.isBlank() || tunnelDomain.isBlank() || publicKeyHex.isBlank() || listenAddress.isBlank()) {
-                lastError = "DNSTT resolver, domain, public key and local TCP endpoint are required."
+                engineLastError = "DNSTT resolver, domain, public key and local TCP endpoint are required."
                 return false
             }
             return try {
@@ -40,12 +40,12 @@ class DnsttEngineService : Service() {
                 if (next.isRunning != true) {
                     throw IllegalStateException("DNSTT did not enter running state.")
                 }
-                lastError = ""
+                engineLastError = ""
                 Log.i(TAG, "DNSTT engine started on $listenAddress")
                 true
             } catch (error: Exception) {
-                lastError = error.message ?: error.javaClass.simpleName
-                Log.e(TAG, "DNSTT engine startup failed: $lastError", error)
+                engineLastError = error.message ?: error.javaClass.simpleName
+                Log.e(TAG, "DNSTT engine startup failed: $engineLastError", error)
                 stopCurrent()
                 false
             }
@@ -61,12 +61,12 @@ class DnsttEngineService : Service() {
             congestionControl: String,
             gso: Boolean
         ): Boolean {
-            lastError = "This package contains the DNSTT engine only."
+            engineLastError = "This package contains the DNSTT engine only."
             return false
         }
 
         override fun getBoundPort(): Int = 0
-        override fun getLastError(): String = lastError
+        override fun getLastError(): String = engineLastError
         override fun isRunning(): Boolean = client?.isRunning == true
         override fun updateKeepAliveInterval(intervalMs: Int): Boolean = false
 

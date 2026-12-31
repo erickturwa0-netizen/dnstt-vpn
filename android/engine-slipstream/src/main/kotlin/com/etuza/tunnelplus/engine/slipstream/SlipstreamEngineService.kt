@@ -25,8 +25,8 @@ class SlipstreamEngineService : Service() {
     @Volatile private var process: Process? = null
     @Volatile private var outputThread: Thread? = null
     @Volatile private var controlWriter: java.io.OutputStream? = null
-    @Volatile private var boundPort: Int = 0
-    @Volatile private var lastError: String = ""
+    @Volatile private var localBoundPort: Int = 0
+    @Volatile private var engineLastError: String = ""
     @Volatile private var stopRequested: Boolean = false
 
     private val binder = object : IEtuzaEngine.Stub() {
@@ -40,7 +40,7 @@ class SlipstreamEngineService : Service() {
             publicKeyHex: String,
             listenAddress: String
         ): Boolean {
-            lastError = "This package contains the Slipstream engine only."
+            engineLastError = "This package contains the Slipstream engine only."
             return false
         }
 
@@ -59,8 +59,8 @@ class SlipstreamEngineService : Service() {
             resolverCandidates.toList(), keepAliveInterval, congestionControl, gso
         )
 
-        override fun getBoundPort(): Int = boundPort
-        override fun getLastError(): String = lastError
+        override fun getBoundPort(): Int = localBoundPort
+        override fun getLastError(): String = engineLastError
         override fun isRunning(): Boolean = isProcessRunning()
         override fun updateKeepAliveInterval(intervalMs: Int): Boolean {
             if (intervalMs !in 0..65535) return false
@@ -70,7 +70,7 @@ class SlipstreamEngineService : Service() {
                 writer.flush()
                 true
             } catch (error: Exception) {
-                lastError = "Could not update QUIC keep-alive interval: ${error.message}"
+                engineLastError = "Could not update QUIC keep-alive interval: ${error.message}"
                 false
             }
         }
@@ -118,17 +118,17 @@ class SlipstreamEngineService : Service() {
         if (domain.isBlank() || preferredPort !in 1024..65535 ||
             keepAliveInterval !in 1..65535 ||
             congestionControl.trim().lowercase() !in setOf("auto", "bbr", "dcubic")) {
-            lastError = "Slipstream domain, local port and QUIC settings are invalid."
+            engineLastError = "Slipstream domain, local port and QUIC settings are invalid."
             return false
         }
         val configuredResolver = normalizeResolver(dnsServer)
         if (configuredResolver == null) {
-            lastError = "Slipstream DNS resolver is invalid."
+            engineLastError = "Slipstream DNS resolver is invalid."
             return false
         }
         val binary = File(applicationInfo.nativeLibraryDir, "libslipstream_client.so")
         if (!binary.isFile || !binary.canExecute()) {
-            lastError = "The installed Slipstream engine binary is missing or not executable."
+            engineLastError = "The installed Slipstream engine binary is missing or not executable."
             return false
         }
         val port = choosePort(preferredPort)
@@ -166,7 +166,7 @@ class SlipstreamEngineService : Service() {
                         while (true) {
                             val line = reader.readLine() ?: break
                             Log.i(TAG, line)
-                            if (line.contains("error", true) || line.contains("fatal", true)) lastError = line
+                            if (line.contains("error", true) || line.contains("fatal", true)) engineLastError = line
                         }
                     }
                 } catch (error: Exception) {
@@ -178,7 +178,7 @@ class SlipstreamEngineService : Service() {
             var ready = false
             while (System.currentTimeMillis() < deadline) {
                 if (!isProcessRunning()) {
-                    throw IllegalStateException(lastError.ifBlank { "Slipstream exited during startup." })
+                    throw IllegalStateException(engineLastError.ifBlank { "Slipstream exited during startup." })
                 }
                 ready = try {
                     ServerSocket().use { probe ->
@@ -191,11 +191,11 @@ class SlipstreamEngineService : Service() {
                 Thread.sleep(150)
             }
             if (!ready) throw IllegalStateException("Slipstream did not open its local TCP listener.")
-            boundPort = port
-            lastError = ""
+            localBoundPort = port
+            engineLastError = ""
             true
         } catch (error: Exception) {
-            lastError = error.message ?: error.javaClass.simpleName
+            engineLastError = error.message ?: error.javaClass.simpleName
             stopClient()
             false
         }
@@ -233,7 +233,7 @@ class SlipstreamEngineService : Service() {
         controlWriter = null
         outputThread?.interrupt()
         outputThread = null
-        boundPort = 0
+        localBoundPort = 0
     }
 
     override fun onBind(intent: Intent?): IBinder? = binder
