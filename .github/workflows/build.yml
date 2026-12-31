@@ -333,6 +333,7 @@ jobs:
           GO_MOBILE_VERSION="v0.0.0-20261117202452-47699113848a"
           go install "golang.org/x/mobile/cmd/gomobile@$GO_MOBILE_VERSION"
           go install "golang.org/x/mobile/cmd/gobind@$GO_MOBILE_VERSION"
+          export PATH="$(go env GOPATH)/bin:$PATH"
           gomobile init
           cd "$GITHUB_WORKSPACE/android/engine-xray/go"
           go mod tidy
