@@ -1,0 +1,142 @@
+{
+  "schemaVersion": 1,
+  "engines": [
+    {
+      "id": "dnstt",
+      "name": "DNSTT",
+      "library": "libdnstt.so",
+      "status": "available",
+      "module": "engine-dnstt",
+      "abi": [
+        "armeabi-v7a",
+        "arm64-v8a",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "slipstream",
+      "name": "Slipstream",
+      "library": "libslipstream.so",
+      "status": "available",
+      "module": "engine-slipstream",
+      "abi": [
+        "armeabi-v7a",
+        "arm64-v8a",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "ssh-stripe",
+      "name": "SSH Stripe",
+      "library": "libsshstripe.so",
+      "status": "planned",
+      "module": "engine-ssh-stripe"
+    },
+    {
+      "id": "udp-custom",
+      "name": "UDP Custom",
+      "library": "libudpcustom.so",
+      "status": "planned",
+      "module": "engine-udp-custom"
+    },
+    {
+      "id": "xray",
+      "name": "Xray",
+      "library": "libxray.so",
+      "status": "planned",
+      "module": "engine-xray"
+    },
+    {
+      "id": "wireguard",
+      "name": "WireGuard",
+      "library": "libwg.so",
+      "status": "planned",
+      "module": "engine-wireguard"
+    },
+    {
+      "id": "wireguard-go",
+      "name": "WireGuard Go",
+      "library": "libwg-go.so",
+      "status": "planned",
+      "module": "engine-wireguard-go",
+      "variantOf": "wireguard"
+    },
+    {
+      "id": "openvpn-bridge",
+      "name": "OpenVPN Bridge",
+      "library": "libovpn_bridge.so",
+      "status": "planned",
+      "module": "engine-openvpn-bridge"
+    },
+    {
+      "id": "eclipse",
+      "name": "Eclipse",
+      "library": "libeclipse.so",
+      "status": "planned",
+      "module": "engine-eclipse"
+    },
+    {
+      "id": "am-go",
+      "name": "AM Go",
+      "library": "libam-go.so",
+      "status": "planned",
+      "module": "engine-am-go"
+    },
+    {
+      "id": "hysteria2",
+      "name": "Hysteria 2",
+      "library": null,
+      "status": "planned",
+      "module": "engine-hysteria2"
+    },
+    {
+      "id": "dnsx",
+      "name": "DNSX",
+      "library": null,
+      "status": "needs-upstream-identification",
+      "module": "engine-dnsx"
+    },
+    {
+      "id": "magic-dns",
+      "name": "Magic DNS",
+      "library": null,
+      "status": "needs-specification",
+      "module": "engine-magic-dns"
+    },
+    {
+      "id": "xhttpudp",
+      "name": "XHTTPUDP",
+      "library": null,
+      "status": "needs-upstream-identification",
+      "module": "engine-xhttpudp"
+    },
+    {
+      "id": "smartuk",
+      "name": "SmartUK",
+      "library": null,
+      "status": "needs-upstream-identification",
+      "module": "engine-smartuk"
+    },
+    {
+      "id": "magic-http",
+      "name": "Magic HTTP",
+      "library": null,
+      "status": "needs-specification",
+      "module": "engine-magic-http"
+    },
+    {
+      "id": "magic-ws",
+      "name": "Magic WS",
+      "library": null,
+      "status": "needs-specification",
+      "module": "engine-magic-ws"
+    },
+    {
+      "id": "magic-udp",
+      "name": "Magic UDP",
+      "library": null,
+      "status": "needs-specification",
+      "module": "engine-magic-udp"
+    }
+  ]
+}
