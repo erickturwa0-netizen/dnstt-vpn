@@ -102,11 +102,11 @@ object EngineModuleInstaller {
         return file
     }
 
+    @Suppress("DEPRECATION")
     private fun signingDigests(packageInfo: android.content.pm.PackageInfo): Set<String> {
         val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             packageInfo.signingInfo?.apkContentsSigners
         } else {
-            @Suppress("DEPRECATION")
             packageInfo.signatures
         }
         return signatures?.map { signature ->

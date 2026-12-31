@@ -499,7 +499,7 @@ jobs:
             test -n "$digest" || { echo "No signer certificate SHA-256 digest reported for $apk"; exit 1; }
             digests+=("$digest")
           done
-          test "\${digests[0]}" = "\${digests[1]}" && test "\${digests[0]}" = "\${digests[2]}" || {
+          test "${digests[0]}" = "${digests[1]}" && test "${digests[0]}" = "${digests[2]}" || {
             echo "Main app and modular engine APKs are not signed with the same ETUZA certificate."
             exit 1
           }

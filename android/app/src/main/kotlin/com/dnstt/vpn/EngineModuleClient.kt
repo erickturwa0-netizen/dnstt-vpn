@@ -50,15 +50,14 @@ class EngineModuleClient private constructor(
             }?.toSet() ?: emptySet()
         }
 
+        @Suppress("DEPRECATION")
         fun isInstalledAndTrusted(context: Context, engineId: String, minimumVersionCode: Long): Boolean {
             return try {
                 val packageName = packageFor(engineId)
-                @Suppress("DEPRECATION")
                 val info = context.packageManager.getPackageInfo(packageName, 0)
                 val installedVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     info.longVersionCode
                 } else {
-                    @Suppress("DEPRECATION")
                     info.versionCode.toLong()
                 }
                 val expected = signatures(context, context.packageName)
