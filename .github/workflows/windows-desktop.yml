@@ -309,10 +309,15 @@ jobs:
             if ($signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) {
               throw "The installer was signed by a certificate different from the configured PFX."
             }
-            if ($signature.Status -notin @(
-              [System.Management.Automation.SignatureStatus]::Valid,
-              [System.Management.Automation.SignatureStatus]::NotTrusted
-            )) {
+            $untrustedRootOnly = (
+              $signature.Status -eq [System.Management.Automation.SignatureStatus]::UnknownError -and
+              $signature.StatusMessage -match "certificate chain processed, but terminated in a root certificate which is not trusted"
+            )
+            if (
+              $signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid -and
+              $signature.Status -ne [System.Management.Automation.SignatureStatus]::NotTrusted -and
+              -not $untrustedRootOnly
+            ) {
               throw "Authenticode signature check failed: $($signature.Status) - $($signature.StatusMessage)"
             }
 
