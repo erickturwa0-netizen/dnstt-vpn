@@ -267,9 +267,15 @@ jobs:
           else {
             $pfxPath = Join-Path $env:RUNNER_TEMP "etuza-windows-code-signing.pfx"
             [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($pfxBase64))
-            $certificate = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2
+            $certificate = $null
             try {
-              $certificate.Import($pfxPath, $pfxPassword, [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable)
+              # Modern PowerShell/.NET treats X509Certificate2 as immutable;
+              # load the PFX with its constructor instead of the removed Import() mutation.
+              $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+                $pfxPath,
+                $pfxPassword,
+                [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
+              )
               if (-not $certificate.HasPrivateKey) {
                 throw "The configured PFX does not contain a private signing key."
               }
@@ -299,7 +305,9 @@ jobs:
               Write-Host "Windows installer signed and verified. Certificate thumbprint: $($certificate.Thumbprint)"
             }
             finally {
-              $certificate.Dispose()
+              if ($null -ne $certificate) {
+                $certificate.Dispose()
+              }
               Remove-Item -Path $pfxPath -Force -ErrorAction SilentlyContinue
             }
           }
