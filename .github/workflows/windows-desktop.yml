@@ -299,12 +299,38 @@ jobs:
                 throw "signtool could not verify the signed Windows installer."
               }
 
-              $publicCertPath = Join-Path $artifactDir "ETUZA-WINDOWS-CODE-SIGNING-CERT.cer"
+                $publicCertPath = Join-Path $artifactDir "ETUZA-WINDOWS-CODE-SIGNING-CERT.cer"
               [System.IO.File]::WriteAllBytes($publicCertPath, $certificate.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
-              "SIGNED | Subject=$($certificate.Subject) | SHA1-thumbprint=$($certificate.Thumbprint)" | Set-Content -Path $statusPath -Encoding utf8
-              Write-Host "Windows installer signed and verified. Certificate thumbprint: $($certificate.Thumbprint)"
+
+              # The project's certificate is self-signed. Trust this exact
+              # certificate temporarily on the ephemeral runner so SignTool
+              # can validate the Authenticode chain as well as the signature.
+              $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new(
+                [System.Security.Cryptography.X509Certificates.StoreName]::Root,
+                [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
+              )
+              $rootStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+              $rootStore.Add($certificate)
+              $rootStore.Close()
+              $certificateAddedToRoot = $true
+
+              & $signtool.FullName verify /pa /all /v $installers[0].FullName
+              if ($LASTEXITCODE -ne 0) {
+                throw "signtool could not verify the signed Windows installer after temporarily trusting its self-signed certificate."
+              }
+
+              "SIGNED | Subject=$($certificate.Subject) | SHA1-thumbprint=$($certificate.Thumbprint) | Verification=Authenticode signature valid; self-signed root trusted only during CI" | Set-Content -Path $statusPath -Encoding utf8
+              Write-Host "Windows installer signature verified. The self-signed root was trusted temporarily on this CI runner only."
             }
             finally {
+              if ($certificateAddedToRoot -and $null -ne $rootStore -and $null -ne $certificate) {
+                $rootStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+                $rootStore.Remove($certificate)
+                $rootStore.Close()
+              }
+              if ($null -ne $rootStore) {
+                $rootStore.Dispose()
+              }
               if ($null -ne $certificate) {
                 $certificate.Dispose()
               }
