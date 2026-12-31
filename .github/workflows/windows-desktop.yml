@@ -238,7 +238,7 @@ jobs:
         working-directory: desktop/windows
         run: npm run tauri -- build --target ${{ matrix.target }}
 
-      - name: Sign Windows installer with the configured code-signing certificate
+      - name: Sign Windows installer (best effort; always keep the build artifact)
         shell: pwsh
         env:
           ETUZA_WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.ETUZA_WINDOWS_SIGNING_PFX_BASE64 }}
@@ -253,27 +253,80 @@ jobs:
 
           $artifactDir = Join-Path $env:RUNNER_TEMP "etuza-release-artifacts"
           New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
-          Copy-Item $installers[0].FullName $artifactDir
+          $artifactInstaller = Join-Path $artifactDir $installers[0].Name
+          Copy-Item -LiteralPath $installers[0].FullName -Destination $artifactInstaller -Force
+          $unsignedBackup = "$artifactInstaller.unsigned-backup"
+          Copy-Item -LiteralPath $artifactInstaller -Destination $unsignedBackup -Force
           $statusPath = Join-Path $artifactDir "WINDOWS-SIGNING-STATUS.txt"
+          $publicCertPath = Join-Path $artifactDir "ETUZA-WINDOWS-CODE-SIGNING-CERT.cer"
+          $pfxPath = Join-Path $env:RUNNER_TEMP "etuza-windows-code-signing.pfx"
+          $status = $null
+
+          function Invoke-SignToolWithTimeout {
+            param(
+              [Parameter(Mandatory = $true)][string[]]$Arguments,
+              [Parameter(Mandatory = $true)][int]$TimeoutSeconds
+            )
+
+            $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+            $startInfo.FileName = $script:signtool.FullName
+            $startInfo.UseShellExecute = $false
+            $startInfo.CreateNoWindow = $true
+            $startInfo.RedirectStandardOutput = $true
+            $startInfo.RedirectStandardError = $true
+            foreach ($argument in $Arguments) {
+              [void]$startInfo.ArgumentList.Add($argument)
+            }
+
+            $process = [System.Diagnostics.Process]::new()
+            $process.StartInfo = $startInfo
+            try {
+              if (-not $process.Start()) {
+                throw "Could not start signtool.exe."
+              }
+              $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+              $stderrTask = $process.StandardError.ReadToEndAsync()
+              if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+                try { $process.Kill($true) } catch { try { $process.Kill() } catch {} }
+                $process.WaitForExit()
+                $stdout = $stdoutTask.GetAwaiter().GetResult()
+                $stderr = $stderrTask.GetAwaiter().GetResult()
+                return [pscustomobject]@{
+                  TimedOut = $true
+                  ExitCode = $null
+                  StdOut = $stdout
+                  StdErr = $stderr
+                }
+              }
+
+              $process.WaitForExit()
+              return [pscustomobject]@{
+                TimedOut = $false
+                ExitCode = $process.ExitCode
+                StdOut = $stdoutTask.GetAwaiter().GetResult()
+                StdErr = $stderrTask.GetAwaiter().GetResult()
+              }
+            }
+            finally {
+              $process.Dispose()
+            }
+          }
+
           $pfxBase64 = $env:ETUZA_WINDOWS_SIGNING_PFX_BASE64
           $pfxPassword = $env:ETUZA_WINDOWS_SIGNING_PFX_PASSWORD
 
           if ([string]::IsNullOrWhiteSpace($pfxBase64) -and [string]::IsNullOrWhiteSpace($pfxPassword)) {
-            "UNSIGNED: configure ETUZA_WINDOWS_SIGNING_PFX_BASE64 and ETUZA_WINDOWS_SIGNING_PFX_PASSWORD in GitHub Actions secrets." | Set-Content -Path $statusPath -Encoding utf8
-            Write-Host "No Windows signing certificate configured; publishing this build as unsigned."
+            $status = "UNSIGNED | No Windows signing certificate secrets are configured. Original installer is included."
           }
           elseif ([string]::IsNullOrWhiteSpace($pfxBase64) -or [string]::IsNullOrWhiteSpace($pfxPassword)) {
-            throw "Both Windows signing secrets must be configured together."
+            $status = "UNSIGNED | Windows signing secrets are incomplete. Configure both PFX_BASE64 and PFX_PASSWORD. Original installer is included."
           }
           else {
-            $pfxPath = Join-Path $env:RUNNER_TEMP "etuza-windows-code-signing.pfx"
-            [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($pfxBase64))
             $certificate = $null
             $rootStore = $null
             $certificateAddedToRoot = $false
             try {
-              # Modern PowerShell/.NET treats X509Certificate2 as immutable;
-              # load the PFX with its constructor instead of the removed Import() mutation.
+              [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($pfxBase64))
               $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
                 $pfxPath,
                 $pfxPassword,
@@ -292,52 +345,81 @@ jobs:
               if (-not $signtool) {
                 throw "Windows SDK signtool.exe was not found on the runner."
               }
+              $script:signtool = $signtool
 
-              # Keep signing local and deterministic. The configured self-signed certificate
-              # does not have a public timestamping trust chain; avoid a network
-              # timestamp request that can leave all architecture jobs waiting.
-              & $signtool.FullName sign /fd SHA256 /f $pfxPath /p $pfxPassword $installers[0].FullName
-              if ($LASTEXITCODE -ne 0) {
-                throw "signtool failed to sign the Windows installer."
+              # Sign only the copy destined for upload, preserving an unsigned
+              # backup so a failed or timed-out signer can never block artifacts.
+              $signResult = Invoke-SignToolWithTimeout -Arguments @(
+                "sign", "/fd", "SHA256", "/f", $pfxPath, "/p", $pfxPassword, $artifactInstaller
+              ) -TimeoutSeconds 60
+              if ($signResult.TimedOut) {
+                throw "signtool sign timed out after 60 seconds."
               }
-              $publicCertPath = Join-Path $artifactDir "ETUZA-WINDOWS-CODE-SIGNING-CERT.cer"
-              [System.IO.File]::WriteAllBytes($publicCertPath, $certificate.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+              if ($signResult.ExitCode -ne 0) {
+                throw "signtool sign exited with code $($signResult.ExitCode)."
+              }
 
-              # The project's certificate is self-signed. Trust this exact
-              # certificate temporarily on the ephemeral runner so SignTool
-              # can validate the Authenticode chain as well as the signature.
+              [System.IO.File]::WriteAllBytes(
+                $publicCertPath,
+                $certificate.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert)
+              )
+
+              # The configured certificate is self-signed. Trust it only on this
+              # ephemeral runner while checking the Authenticode signature.
               $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new(
                 [System.Security.Cryptography.X509Certificates.StoreName]::Root,
                 [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
               )
               $rootStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
               $rootStore.Add($certificate)
-              $rootStore.Close()
               $certificateAddedToRoot = $true
+              $rootStore.Close()
 
-              & $signtool.FullName verify /pa /all /v $installers[0].FullName
-              if ($LASTEXITCODE -ne 0) {
-                throw "signtool could not verify the signed Windows installer after temporarily trusting its self-signed certificate."
+              $verifyResult = Invoke-SignToolWithTimeout -Arguments @(
+                "verify", "/pa", "/all", "/v", $artifactInstaller
+              ) -TimeoutSeconds 30
+              if ($verifyResult.TimedOut) {
+                throw "signtool verify timed out after 30 seconds."
+              }
+              if ($verifyResult.ExitCode -ne 0) {
+                throw "signtool verify exited with code $($verifyResult.ExitCode)."
               }
 
-              "SIGNED | Subject=$($certificate.Subject) | SHA1-thumbprint=$($certificate.Thumbprint) | Verification=Authenticode signature valid; self-signed root trusted only during CI" | Set-Content -Path $statusPath -Encoding utf8
-              Write-Host "Windows installer signature verified. The self-signed root was trusted temporarily on this CI runner only."
+              $status = "SIGNED | Subject=$($certificate.Subject) | SHA1-thumbprint=$($certificate.Thumbprint) | Verification=passed on CI runner; self-signed root trusted only during CI."
+              Write-Host "Windows installer signature and verification succeeded."
+            }
+            catch {
+              Copy-Item -LiteralPath $unsignedBackup -Destination $artifactInstaller -Force
+              Remove-Item -LiteralPath $publicCertPath -Force -ErrorAction SilentlyContinue
+              $reason = ($_.Exception.Message -replace '[\r\n]+', ' ').Trim()
+              $status = "UNSIGNED | Signing or verification failed; original installer retained. Reason=$reason"
+              Write-Warning $status
             }
             finally {
               if ($certificateAddedToRoot -and $null -ne $rootStore -and $null -ne $certificate) {
-                $rootStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-                $rootStore.Remove($certificate)
-                $rootStore.Close()
+                try {
+                  $rootStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+                  $rootStore.Remove($certificate)
+                  $rootStore.Close()
+                }
+                catch {
+                  Write-Warning "Could not remove the temporary self-signed root certificate from this ephemeral runner."
+                }
               }
-              if ($null -ne $rootStore) {
-                $rootStore.Dispose()
+              elseif ($null -ne $rootStore) {
+                try { $rootStore.Close() } catch {}
               }
-              if ($null -ne $certificate) {
-                $certificate.Dispose()
-              }
-              Remove-Item -Path $pfxPath -Force -ErrorAction SilentlyContinue
+              if ($null -ne $rootStore) { $rootStore.Dispose() }
+              if ($null -ne $certificate) { $certificate.Dispose() }
+              Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
             }
           }
+
+          if (Test-Path -LiteralPath $unsignedBackup) {
+            Remove-Item -LiteralPath $unsignedBackup -Force
+          }
+          $status | Set-Content -LiteralPath $statusPath -Encoding utf8
+          Write-Host $status
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
