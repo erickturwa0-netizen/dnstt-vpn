@@ -236,10 +236,7 @@ class SlipstreamEngineService : Service() {
         boundPort = 0
     }
 
-    override fun onBind(intent: Intent?): IBinder? {
-        if (checkCallingPermission(BIND_PERMISSION) != android.content.pm.PackageManager.PERMISSION_GRANTED) return null
-        return binder
-    }
+    override fun onBind(intent: Intent?): IBinder? = binder
 
     override fun onUnbind(intent: Intent?): Boolean {
         stopClient()
