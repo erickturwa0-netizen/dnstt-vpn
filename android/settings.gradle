@@ -23,4 +23,4 @@ plugins {
     id "org.jetbrains.kotlin.android" version "1.9.22" apply false
 }
 
-include ":app", ":engine-api", ":engine-dnstt", ":engine-slipstream", ":engine-catalog"
+include ":app", ":engine-api", ":engine-dnstt", ":engine-slipstream", ":engine-xray", ":engine-hysteria2", ":engine-catalog"

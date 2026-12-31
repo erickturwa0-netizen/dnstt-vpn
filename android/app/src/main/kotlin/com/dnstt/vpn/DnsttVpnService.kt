@@ -2395,7 +2395,9 @@ class DnsttVpnService : VpnService() {
                 // Outer DNS and QUIC engine sockets must bypass this VPN to avoid routing loops.
                 listOf(
                     EngineModuleClient.DNSTT_PACKAGE to "dnstt",
-                    EngineModuleClient.SLIPSTREAM_PACKAGE to "slipstream"
+                    EngineModuleClient.SLIPSTREAM_PACKAGE to "slipstream",
+                    EngineModuleClient.XRAY_PACKAGE to "xray",
+                    EngineModuleClient.HYSTERIA2_PACKAGE to "hysteria2"
                 ).forEach { (enginePackage, engineId) ->
                     if (EngineModuleClient.isInstalledAndTrusted(this, engineId, 1L)) {
                         builder.addDisallowedApplication(enginePackage)

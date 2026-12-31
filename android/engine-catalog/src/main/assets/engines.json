@@ -43,8 +43,13 @@
       "id": "xray",
       "name": "Xray",
       "library": "libxray.so",
-      "status": "planned",
-      "module": "engine-xray"
+      "status": "available",
+      "module": "engine-xray",
+      "abi": [
+        "armeabi-v7a",
+        "arm64-v8a",
+        "x86_64"
+      ]
     },
     {
       "id": "wireguard",
@@ -86,8 +91,13 @@
       "id": "hysteria2",
       "name": "Hysteria 2",
       "library": null,
-      "status": "planned",
-      "module": "engine-hysteria2"
+      "status": "available",
+      "module": "engine-hysteria2",
+      "abi": [
+        "armeabi-v7a",
+        "arm64-v8a",
+        "x86_64"
+      ]
     },
     {
       "id": "dnsx",

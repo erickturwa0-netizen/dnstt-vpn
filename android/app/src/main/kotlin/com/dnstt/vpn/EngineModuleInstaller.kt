@@ -66,7 +66,7 @@ object EngineModuleInstaller {
     }
 
     fun download(context: Context, engineId: String): File {
-        require(engineId == "dnstt" || engineId == "slipstream") { "Unknown ETUZA engine module." }
+        require(engineId in setOf("dnstt", "slipstream", "xray", "hysteria2")) { "Unknown ETUZA engine module." }
         val version = releaseVersion(context)
         val tag = "v$version"
         val cacheDirectory = File(context.cacheDir, "etuza-engine-modules").apply { mkdirs() }

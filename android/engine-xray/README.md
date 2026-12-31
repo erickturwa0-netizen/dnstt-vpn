@@ -1,0 +1,1 @@
+ETUZA Xray Android engine. Embeds XTLS/libXray v1.261222.0 (MIT) in a separate signed APK. Exposes a loopback SOCKS5 inbound on 127.0.0.1:10880. The main ETUZA app remains responsible for TUN packet routing. Do not load the Go runtime into the main app process.

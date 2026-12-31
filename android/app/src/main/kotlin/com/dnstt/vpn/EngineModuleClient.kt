@@ -24,10 +24,14 @@ class EngineModuleClient private constructor(
         const val API_VERSION = 1
         const val DNSTT_PACKAGE = "com.etuza.tunnelplus.engine.dnstt"
         const val SLIPSTREAM_PACKAGE = "com.etuza.tunnelplus.engine.slipstream"
+        const val XRAY_PACKAGE = "com.etuza.tunnelplus.engine.xray"
+        const val HYSTERIA2_PACKAGE = "com.etuza.tunnelplus.engine.hysteria2"
 
         fun packageFor(engineId: String): String = when (engineId.lowercase()) {
             "dnstt" -> DNSTT_PACKAGE
             "slipstream" -> SLIPSTREAM_PACKAGE
+            "xray" -> XRAY_PACKAGE
+            "hysteria2" -> HYSTERIA2_PACKAGE
             else -> throw IllegalArgumentException("Unknown ETUZA engine: $engineId")
         }
 
@@ -74,10 +78,12 @@ class EngineModuleClient private constructor(
             require(isInstalledAndTrusted(appContext, engineId, 1L)) {
                 "The signed ETUZA $engineId engine module is not installed. Reconnect to download it from the official ETUZA GitHub Release."
             }
-            val serviceClass = if (engineId == "dnstt") {
-                "com.etuza.tunnelplus.engine.dnstt.DnsttEngineService"
-            } else {
-                "com.etuza.tunnelplus.engine.slipstream.SlipstreamEngineService"
+            val serviceClass = when (engineId.lowercase()) {
+                "dnstt" -> "com.etuza.tunnelplus.engine.dnstt.DnsttEngineService"
+                "slipstream" -> "com.etuza.tunnelplus.engine.slipstream.SlipstreamEngineService"
+                "xray" -> "com.etuza.tunnelplus.engine.xray.XrayEngineService"
+                "hysteria2" -> "com.etuza.tunnelplus.engine.hysteria2.Hysteria2EngineService"
+                else -> throw IllegalArgumentException("Unknown ETUZA engine: $engineId")
             }
             val latch = CountDownLatch(1)
             var connected: IEtuzaEngine? = null

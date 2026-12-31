@@ -6,7 +6,7 @@ root = Path(__file__).resolve().parents[1] / 'android'
 settings_path = root / 'settings.gradle'
 settings_lines = settings_path.read_text(encoding='utf-8').splitlines()
 settings_lines = [line for line in settings_lines if not (line.strip().startswith('include ') and ':engine-' in line)]
-settings_lines.append('include ":engine-api", ":engine-dnstt", ":engine-slipstream", ":engine-catalog"')
+settings_lines.append('include ":engine-api", ":engine-dnstt", ":engine-slipstream", ":engine-xray", ":engine-hysteria2", ":engine-catalog"')
 settings_path.write_text(chr(10).join(settings_lines) + chr(10), encoding='utf-8')
 
 catalog = root / 'engine-catalog'
@@ -31,13 +31,13 @@ engines = [
  {"id":"slipstream","name":"Slipstream","library":"libslipstream.so","status":"available","module":"engine-slipstream","abi":["armeabi-v7a","arm64-v8a","x86_64"]},
  {"id":"ssh-stripe","name":"SSH Stripe","library":"libsshstripe.so","status":"planned","module":"engine-ssh-stripe"},
  {"id":"udp-custom","name":"UDP Custom","library":"libudpcustom.so","status":"planned","module":"engine-udp-custom"},
- {"id":"xray","name":"Xray","library":"libxray.so","status":"planned","module":"engine-xray"},
+ {"id":"xray","name":"Xray","library":"libxray.so","status":"available","module":"engine-xray","abi":["armeabi-v7a","arm64-v8a","x86_64"]},
  {"id":"wireguard","name":"WireGuard","library":"libwg.so","status":"planned","module":"engine-wireguard"},
  {"id":"wireguard-go","name":"WireGuard Go","library":"libwg-go.so","status":"planned","module":"engine-wireguard-go","variantOf":"wireguard"},
  {"id":"openvpn-bridge","name":"OpenVPN Bridge","library":"libovpn_bridge.so","status":"planned","module":"engine-openvpn-bridge"},
  {"id":"eclipse","name":"Eclipse","library":"libeclipse.so","status":"planned","module":"engine-eclipse"},
  {"id":"am-go","name":"AM Go","library":"libam-go.so","status":"planned","module":"engine-am-go"},
- {"id":"hysteria2","name":"Hysteria 2","library":None,"status":"planned","module":"engine-hysteria2"},
+ {"id":"hysteria2","name":"Hysteria 2","library":None,"status":"available","module":"engine-hysteria2","abi":["armeabi-v7a","arm64-v8a","x86_64"]},
  {"id":"dnsx","name":"DNSX","library":None,"status":"needs-upstream-identification","module":"engine-dnsx"},
  {"id":"magic-dns","name":"Magic DNS","library":None,"status":"needs-specification","module":"engine-magic-dns"},
  {"id":"xhttpudp","name":"XHTTPUDP","library":None,"status":"needs-upstream-identification","module":"engine-xhttpudp"},
@@ -73,7 +73,7 @@ build_lines = build_path.read_text(encoding='utf-8').splitlines()
 updated = []
 for line in build_lines:
     if 'project.name in [' in line and 'engine-api' in line:
-        updated.append('    if (!(project.name in ["engine-api", "engine-dnstt", "engine-slipstream", "engine-catalog"])) {')
+        updated.append('    if (!(project.name in ["engine-api", "engine-dnstt", "engine-slipstream", "engine-xray", "engine-hysteria2", "engine-catalog"])) {')
     else:
         updated.append(line)
 build_path.write_text(chr(10).join(updated) + chr(10), encoding='utf-8')
