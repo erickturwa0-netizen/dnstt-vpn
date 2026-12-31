@@ -1,18 +1,69 @@
 #!/usr/bin/env python3
+"""Recreate the Android single-APK modular engine Gradle wiring after flutter create."""
 import json
 from pathlib import Path
 
-root = Path(__file__).resolve().parents[1] / 'android'
-settings_path = root / 'settings.gradle'
-settings_lines = settings_path.read_text(encoding='utf-8').splitlines()
-settings_lines = [line for line in settings_lines if not (line.strip().startswith('include ') and ':engine-' in line)]
-settings_lines.append('include ":engine-api", ":engine-dnstt", ":engine-slipstream", ":engine-xray", ":engine-hysteria2", ":engine-catalog"')
-settings_path.write_text(chr(10).join(settings_lines) + chr(10), encoding='utf-8')
+root = Path(__file__).resolve().parents[1] / "android"
 
-catalog = root / 'engine-catalog'
-(catalog / 'src/main/assets').mkdir(parents=True, exist_ok=True)
-(catalog / 'src/main').mkdir(parents=True, exist_ok=True)
-(catalog / 'build.gradle').write_text('''plugins {
+# Keep the Flutter app project and attach only Android library modules.
+settings_path = root / "settings.gradle"
+settings_lines = settings_path.read_text(encoding="utf-8").splitlines()
+settings_lines = [
+    line for line in settings_lines
+    if not (line.strip().startswith("include ") and ":engine-" in line)
+]
+if not any(line.strip() == 'include ":app"' or line.strip().startswith('include ":app",') for line in settings_lines):
+    settings_lines.append('include ":app"')
+settings_lines.append('include ":engine-api", ":engine-catalog"')
+settings_path.write_text("\n".join(settings_lines) + "\n", encoding="utf-8")
+
+# The AIDL interface is a library inside the main app build, not an installable package.
+api = root / "engine-api"
+(api / "src/main/aidl/com/etuza/engine/api").mkdir(parents=True, exist_ok=True)
+(api / "src/main").mkdir(parents=True, exist_ok=True)
+(api / "build.gradle").write_text("""plugins {
+    id "com.android.library"
+}
+android {
+    namespace "com.etuza.engine.api"
+    compileSdk 34
+    defaultConfig { minSdk 24 }
+    buildFeatures { aidl = true }
+}
+""", encoding="utf-8")
+(api / "src/main/AndroidManifest.xml").write_text("""<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:allowBackup="false" />
+</manifest>
+""", encoding="utf-8")
+aidl = api / "src/main/aidl/com/etuza/engine/api/IEtuzaEngine.aidl"
+aidl.write_text("""package com.etuza.engine.api;
+
+interface IEtuzaEngine {
+    int getProtocolVersion();
+    String getEngineId();
+    boolean startDnstt(String dnsServer, String tunnelDomain, String publicKeyHex, String listenAddress);
+    boolean startSlipstream(
+        String domain,
+        String dnsServer,
+        int preferredPort,
+        boolean authoritative,
+        in String[] resolverCandidates,
+        int keepAliveInterval,
+        String congestionControl,
+        boolean gso
+    );
+    int getBoundPort();
+    String getLastError();
+    boolean isRunning();
+    boolean updateKeepAliveInterval(int intervalMs);
+    void stopEngine();
+}
+""", encoding="utf-8")
+
+catalog = root / "engine-catalog"
+(catalog / "src/main/assets").mkdir(parents=True, exist_ok=True)
+(catalog / "src/main").mkdir(parents=True, exist_ok=True)
+(catalog / "build.gradle").write_text("""plugins {
     id "com.android.library"
 }
 android {
@@ -20,24 +71,24 @@ android {
     compileSdk 34
     defaultConfig { minSdk 24 }
 }
-''', encoding='utf-8')
-(catalog / 'src/main/AndroidManifest.xml').write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+""", encoding="utf-8")
+(catalog / "src/main/AndroidManifest.xml").write_text("""<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application android:allowBackup="false" />
 </manifest>
-''', encoding='utf-8')
+""", encoding="utf-8")
 
 engines = [
- {"id":"dnstt","name":"DNSTT","library":"libdnstt.so","status":"available","module":"engine-dnstt","abi":["armeabi-v7a","arm64-v8a","x86_64"]},
- {"id":"slipstream","name":"Slipstream","library":"libslipstream.so","status":"available","module":"engine-slipstream","abi":["armeabi-v7a","arm64-v8a","x86_64"]},
+ {"id":"dnstt","name":"DNSTT","library":"libgojni.so","status":"downloadable","module":"engine-dnstt","abi":["armeabi-v7a","arm64-v8a","x86_64"]},
+ {"id":"slipstream","name":"Slipstream","library":"libetuza_slipstream.so","status":"downloadable","module":"engine-slipstream","abi":["armeabi-v7a","arm64-v8a","x86_64"]},
  {"id":"ssh-stripe","name":"SSH Stripe","library":"libsshstripe.so","status":"planned","module":"engine-ssh-stripe"},
  {"id":"udp-custom","name":"UDP Custom","library":"libudpcustom.so","status":"planned","module":"engine-udp-custom"},
- {"id":"xray","name":"Xray","library":"libxray.so","status":"available","module":"engine-xray","abi":["armeabi-v7a","arm64-v8a","x86_64"]},
+ {"id":"xray","name":"Xray","library":"libxray.so","status":"planned","module":"engine-xray","note":"Requires a dedicated in-process modular runtime before it can be enabled."},
  {"id":"wireguard","name":"WireGuard","library":"libwg.so","status":"planned","module":"engine-wireguard"},
  {"id":"wireguard-go","name":"WireGuard Go","library":"libwg-go.so","status":"planned","module":"engine-wireguard-go","variantOf":"wireguard"},
  {"id":"openvpn-bridge","name":"OpenVPN Bridge","library":"libovpn_bridge.so","status":"planned","module":"engine-openvpn-bridge"},
  {"id":"eclipse","name":"Eclipse","library":"libeclipse.so","status":"planned","module":"engine-eclipse"},
  {"id":"am-go","name":"AM Go","library":"libam-go.so","status":"planned","module":"engine-am-go"},
- {"id":"hysteria2","name":"Hysteria 2","library":None,"status":"available","module":"engine-hysteria2","abi":["armeabi-v7a","arm64-v8a","x86_64"]},
+ {"id":"hysteria2","name":"Hysteria 2","library":None,"status":"planned","module":"engine-hysteria2","note":"Depends on a compatible Xray core integration."},
  {"id":"dnsx","name":"DNSX","library":None,"status":"needs-upstream-identification","module":"engine-dnsx"},
  {"id":"magic-dns","name":"Magic DNS","library":None,"status":"needs-specification","module":"engine-magic-dns"},
  {"id":"xhttpudp","name":"XHTTPUDP","library":None,"status":"needs-upstream-identification","module":"engine-xhttpudp"},
@@ -65,22 +116,53 @@ transports = [
  {"id":"alpn","name":"ALPN","layer":"tls-extension","status":"planned"},
  {"id":"sni-fragmentation","name":"SNI Fragmentation","layer":"tls-option","status":"planned"}
 ]
-(catalog / 'src/main/assets/engines.json').write_text(json.dumps({"schemaVersion":1,"engines":engines}, indent=2) + chr(10), encoding='utf-8')
-(catalog / 'src/main/assets/transports.json').write_text(json.dumps({"schemaVersion":1,"transports":transports}, indent=2) + chr(10), encoding='utf-8')
+(catalog / "src/main/assets/engines.json").write_text(
+    json.dumps({"schemaVersion": 1, "engines": engines}, indent=2) + "\n", encoding="utf-8")
+(catalog / "src/main/assets/transports.json").write_text(
+    json.dumps({"schemaVersion": 1, "transports": transports}, indent=2) + "\n", encoding="utf-8")
 
-build_path = root / 'build.gradle'
-build_lines = build_path.read_text(encoding='utf-8').splitlines()
-updated = []
-for line in build_lines:
-    if 'project.name in [' in line and 'engine-api' in line:
-        updated.append('    if (!(project.name in ["engine-api", "engine-dnstt", "engine-slipstream", "engine-xray", "engine-hysteria2", "engine-catalog"])) {')
-    else:
-        updated.append(line)
-build_path.write_text(chr(10).join(updated) + chr(10), encoding='utf-8')
+# Remove any old Flutter Gradle evaluation special-case block and append the
+# two library modules that must not evaluate the app project.
+build_path = root / "build.gradle"
+lines = build_path.read_text(encoding="utf-8").splitlines()
+cleaned = []
+i = 0
+while i < len(lines):
+    if lines[i].strip() == "subprojects {":
+        j = i
+        depth = 0
+        contains_eval = False
+        while j < len(lines):
+            contains_eval = contains_eval or "evaluationDependsOn" in lines[j]
+            depth += lines[j].count("{") - lines[j].count("}")
+            j += 1
+            if depth == 0:
+                break
+        if contains_eval:
+            i = j
+            continue
+    cleaned.append(lines[i])
+    i += 1
+cleaned.extend([
+    "",
+    "subprojects {",
+    '    if (!(project.name in ["engine-api", "engine-catalog"])) {',
+    '        project.evaluationDependsOn(":app")',
+    "    }",
+    "}",
+])
+build_path.write_text("\n".join(cleaned) + "\n", encoding="utf-8")
 
-app_build = root / 'app/build.gradle'
-app_text = app_build.read_text(encoding='utf-8')
+app_build = root / "app/build.gradle"
+app_text = app_build.read_text(encoding="utf-8")
+if 'implementation project(":engine-api")' not in app_text:
+    app_text = app_text.replace("dependencies {", 'dependencies {\n    implementation project(":engine-api")', 1)
 if 'implementation project(":engine-catalog")' not in app_text:
-    app_text = app_text.replace('implementation project(":engine-api")', 'implementation project(":engine-api")\n    implementation project(":engine-catalog")')
-app_build.write_text(app_text, encoding='utf-8')
-print('Configured ETUZA engine catalog with all requested engines and transport/security options.')
+    app_text = app_text.replace('implementation project(":engine-api")',
+        'implementation project(":engine-api")\n    implementation project(":engine-catalog")', 1)
+if 'implementation files("libs/dnstt-classes.jar")' not in app_text:
+    app_text = app_text.replace("dependencies {",
+        'dependencies {\n    implementation files("libs/dnstt-classes.jar")', 1)
+app_build.write_text(app_text, encoding="utf-8")
+
+print("Configured a single ETUZA APK with an in-app AIDL API and downloadable DNSTT/Slipstream modules.")

@@ -5,16 +5,15 @@ import android.content.Intent
 import android.os.IBinder
 import android.util.Log
 import com.etuza.engine.api.IEtuzaEngine
-import java.io.BufferedReader
-import java.io.File
-import java.io.InputStreamReader
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.Socket
 
 class SlipstreamEngineService : Service() {
     companion object {
         private const val TAG = "EtuzaSlipstreamEngine"
-        private const val BIND_PERMISSION = "com.dnstt.vpn.permission.BIND_ETUZA_ENGINE"
         private const val API_VERSION = 1
         private val PUBLIC_RECURSIVE_DNS = setOf(
             "8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1",
@@ -22,25 +21,21 @@ class SlipstreamEngineService : Service() {
         )
     }
 
-    @Volatile private var process: Process? = null
-    @Volatile private var outputThread: Thread? = null
-    @Volatile private var controlWriter: java.io.OutputStream? = null
+    @Volatile private var nativeHandle: Long = 0L
     @Volatile private var localBoundPort: Int = 0
     @Volatile private var engineLastError: String = ""
-    @Volatile private var stopRequested: Boolean = false
 
     private val binder = object : IEtuzaEngine.Stub() {
         override fun getProtocolVersion(): Int = API_VERSION
         override fun getEngineId(): String = "slipstream"
 
-        @Synchronized
         override fun startDnstt(
             dnsServer: String,
             tunnelDomain: String,
             publicKeyHex: String,
             listenAddress: String
         ): Boolean {
-            engineLastError = "This package contains the Slipstream engine only."
+            engineLastError = "This service contains the Slipstream engine only."
             return false
         }
 
@@ -61,24 +56,17 @@ class SlipstreamEngineService : Service() {
 
         override fun getBoundPort(): Int = localBoundPort
         override fun getLastError(): String = engineLastError
-        override fun isRunning(): Boolean = isProcessRunning()
+        override fun isRunning(): Boolean =
+            nativeHandle != 0L && try { SlipstreamNative.nativeIsRunning(nativeHandle) } catch (_: Exception) { false }
+
         override fun updateKeepAliveInterval(intervalMs: Int): Boolean {
-            if (intervalMs !in 0..65535) return false
-            val writer = controlWriter ?: return false
-            return try {
-                writer.write("KEEPALIVE=$intervalMs\n".toByteArray(Charsets.US_ASCII))
-                writer.flush()
-                true
-            } catch (error: Exception) {
-                engineLastError = "Could not update QUIC keep-alive interval: ${error.message}"
-                false
-            }
+            val handle = nativeHandle
+            if (handle == 0L || intervalMs !in 1..65535) return false
+            return try { SlipstreamNative.nativeUpdateKeepAliveInterval(handle, intervalMs) } catch (_: Exception) { false }
         }
 
         @Synchronized
-        override fun stopEngine() {
-            stopClient()
-        }
+        override fun stopEngine() { stopClient() }
     }
 
     private fun normalizeResolver(value: String): String? {
@@ -114,7 +102,6 @@ class SlipstreamEngineService : Service() {
         gso: Boolean
     ): Boolean {
         stopClient()
-        stopRequested = false
         if (domain.isBlank() || preferredPort !in 1024..65535 ||
             keepAliveInterval !in 1..65535 ||
             congestionControl.trim().lowercase() !in setOf("auto", "bbr", "dcubic")) {
@@ -126,77 +113,64 @@ class SlipstreamEngineService : Service() {
             engineLastError = "Slipstream DNS resolver is invalid."
             return false
         }
-        val binary = File(applicationInfo.nativeLibraryDir, "libslipstream_client.so")
-        if (!binary.isFile || !binary.canExecute()) {
-            engineLastError = "The installed Slipstream engine binary is missing or not executable."
-            return false
-        }
-        val port = choosePort(preferredPort)
-        val args = mutableListOf(
-            binary.absolutePath,
-            "--tcp-listen-host", "127.0.0.1",
-            "--tcp-listen-port", port.toString(),
-            "--domain", domain.trim().trimEnd('.')
-        )
         val resolverHost = if (configuredResolver.startsWith("[")) {
             configuredResolver.substringAfter('[').substringBefore(']')
         } else configuredResolver.substringBeforeLast(':')
         val useAuthoritative = authoritative && resolverHost !in PUBLIC_RECURSIVE_DNS
-        if (useAuthoritative) {
-            args.add("--authoritative"); args.add(configuredResolver)
-        } else {
-            args.add("--resolver"); args.add(configuredResolver)
-        }
         val candidates = linkedSetOf<String>()
-        resolverCandidates.forEach { normalizeResolver(it)?.let { normalized -> candidates.add(normalized) } }
-        candidates.forEach { args.add("--resolver"); args.add(it) }
-        if (congestionControl != "auto") {
-            args.add("--congestion-control"); args.add(congestionControl.trim().lowercase())
-        }
-        args.add("--keep-alive-interval"); args.add(keepAliveInterval.toString())
-        if (gso) args.add("--gso")
+        resolverCandidates.forEach { normalizeResolver(it)?.let { value -> if (value != configuredResolver) candidates.add(value) } }
+
+        val port = choosePort(preferredPort)
+        val config = JSONObject()
+            .put("listenHost", "127.0.0.1")
+            .put("listenPort", port)
+            .put("domain", domain.trim().trimEnd('.'))
+            .put("resolver", configuredResolver)
+            .put("authoritative", useAuthoritative)
+            .put("resolverCandidates", JSONArray(candidates.toList()))
+            .put("keepAliveInterval", keepAliveInterval)
+            .put("congestionControl", congestionControl.trim().lowercase())
+            .put("gso", gso)
 
         return try {
-            val started = ProcessBuilder(args).redirectErrorStream(true).start()
-            process = started
-            controlWriter = started.outputStream
-            outputThread = Thread({
-                try {
-                    BufferedReader(InputStreamReader(started.inputStream)).use { reader ->
-                        while (true) {
-                            val line = reader.readLine() ?: break
-                            Log.i(TAG, line)
-                            if (line.contains("error", true) || line.contains("fatal", true)) engineLastError = line
-                        }
-                    }
-                } catch (error: Exception) {
-                    Log.w(TAG, "Slipstream log reader stopped: ${error.message}")
-                }
-            }, "EtuzaSlipstreamEngineOutput").apply { isDaemon = true; start() }
+            val handle = SlipstreamNative.nativeStart(config.toString())
+            if (handle == 0L) throw IllegalStateException("Could not create the native Slipstream engine.")
+            nativeHandle = handle
 
-            val deadline = System.currentTimeMillis() + 7000L
+            val deadline = System.currentTimeMillis() + 10_000L
             var ready = false
             while (System.currentTimeMillis() < deadline) {
-                if (!isProcessRunning()) {
-                    throw IllegalStateException(engineLastError.ifBlank { "Slipstream exited during startup." })
+                if (!SlipstreamNative.nativeIsRunning(handle)) {
+                    val detail = try { SlipstreamNative.nativeLastError(handle) } catch (_: Exception) { "" }
+                    throw IllegalStateException(detail.ifBlank { "Slipstream stopped during startup." })
                 }
-                ready = try {
-                    ServerSocket().use { probe ->
-                        probe.reuseAddress = true
-                        probe.bind(InetSocketAddress("127.0.0.1", port))
-                        false
-                    }
-                } catch (_: Exception) { true }
+                ready = probePort(port)
                 if (ready) break
-                Thread.sleep(150)
+                Thread.sleep(100)
             }
-            if (!ready) throw IllegalStateException("Slipstream did not open its local TCP listener.")
+            if (!ready) {
+                val detail = try { SlipstreamNative.nativeLastError(handle) } catch (_: Exception) { "" }
+                throw IllegalStateException(detail.ifBlank { "Slipstream did not open its local TCP listener." })
+            }
             localBoundPort = port
             engineLastError = ""
+            Log.i(TAG, "Native Slipstream engine started on 127.0.0.1:$port")
             true
         } catch (error: Exception) {
             engineLastError = error.message ?: error.javaClass.simpleName
+            Log.e(TAG, "Native Slipstream startup failed: $engineLastError", error)
             stopClient()
+            false
+        }
+    }
+
+    private fun probePort(port: Int): Boolean {
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", port), 250)
+                true
+            }
+        } catch (_: Exception) {
             false
         }
     }
@@ -213,30 +187,19 @@ class SlipstreamEngineService : Service() {
         }
     }
 
-    private fun isProcessRunning(): Boolean {
-        val current = process ?: return false
-        return try { current.exitValue(); false } catch (_: IllegalThreadStateException) { true } catch (_: Exception) { false }
-    }
-
     @Synchronized
     private fun stopClient() {
-        stopRequested = true
-        val current = process
-        process = null
-        try {
-            current?.destroy()
-            if (current != null && !current.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)) current.destroyForcibly()
-        } catch (error: Exception) {
-            Log.w(TAG, "Slipstream stop warning: ${error.message}")
+        val current = nativeHandle
+        nativeHandle = 0L
+        if (current != 0L) {
+            try { SlipstreamNative.nativeStop(current) } catch (error: Exception) {
+                Log.w(TAG, "Slipstream stop warning: ${error.message}")
+            }
         }
-        try { controlWriter?.close() } catch (_: Exception) {}
-        controlWriter = null
-        outputThread?.interrupt()
-        outputThread = null
         localBoundPort = 0
     }
 
-    override fun onBind(intent: Intent?): IBinder? = binder
+    override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onUnbind(intent: Intent?): Boolean {
         stopClient()

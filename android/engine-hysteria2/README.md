@@ -1,1 +1,0 @@
-ETUZA Hysteria 2 Android engine. Uses XTLS/libXray v1.261222.0 (MIT), validates a Hysteria v2 outbound (protocol hysteria, version 2), and exposes loopback SOCKS5 on 127.0.0.1:10880. The module runs in its own app process.

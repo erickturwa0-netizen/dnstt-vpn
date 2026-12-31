@@ -10,7 +10,7 @@ subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
 }
 subprojects {
-    if (!(project.name in ["engine-api", "engine-dnstt", "engine-slipstream", "engine-xray", "engine-hysteria2", "engine-catalog"])) {
+    if (!(project.name in ["engine-api", "engine-catalog"])) {
         project.evaluationDependsOn(":app")
     }
 }

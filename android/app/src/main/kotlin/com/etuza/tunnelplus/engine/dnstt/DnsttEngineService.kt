@@ -10,7 +10,6 @@ import mobile.Mobile
 class DnsttEngineService : Service() {
     companion object {
         private const val TAG = "EtuzaDnsttEngine"
-        private const val BIND_PERMISSION = "com.dnstt.vpn.permission.BIND_ETUZA_ENGINE"
         private const val API_VERSION = 1
     }
 
@@ -61,7 +60,7 @@ class DnsttEngineService : Service() {
             congestionControl: String,
             gso: Boolean
         ): Boolean {
-            engineLastError = "This package contains the DNSTT engine only."
+            engineLastError = "This service contains the DNSTT engine only."
             return false
         }
 
@@ -88,7 +87,7 @@ class DnsttEngineService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder? = binder
+    override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onUnbind(intent: Intent?): Boolean {
         stopCurrent()

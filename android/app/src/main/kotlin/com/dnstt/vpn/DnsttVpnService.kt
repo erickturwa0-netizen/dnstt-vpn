@@ -2391,18 +2391,8 @@ class DnsttVpnService : VpnService() {
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dnsServer).setMtu(activeMtu).setBlocking(false)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                // All engines run inside this app package, which is excluded from the VPN TUN.
                 builder.addDisallowedApplication(packageName)
-                // Outer DNS and QUIC engine sockets must bypass this VPN to avoid routing loops.
-                listOf(
-                    EngineModuleClient.DNSTT_PACKAGE to "dnstt",
-                    EngineModuleClient.SLIPSTREAM_PACKAGE to "slipstream",
-                    EngineModuleClient.XRAY_PACKAGE to "xray",
-                    EngineModuleClient.HYSTERIA2_PACKAGE to "hysteria2"
-                ).forEach { (enginePackage, engineId) ->
-                    if (EngineModuleClient.isInstalledAndTrusted(this, engineId, 1L)) {
-                        builder.addDisallowedApplication(enginePackage)
-                    }
-                }
             }
             val establishedTun = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
             if (!isConnectionActive(generation)) {
