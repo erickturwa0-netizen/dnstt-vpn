@@ -265,9 +265,6 @@ jobs:
           $statusPath = Join-Path $artifactDir "WINDOWS-SIGNING-STATUS.txt"
           New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
 
-          $certificate = $null
-          $rootStore = $null
-          $certificateAddedToRoot = $false
           try {
             Write-Host "Preparing the configured Windows code-signing certificate."
             [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($pfxBase64))
@@ -280,8 +277,6 @@ jobs:
               throw "The configured PFX does not contain a private signing key."
             }
 
-            # Search only the SDK version folders. A recursive scan of the
-            # entire Windows Kits tree can stall the hosted runner.
             $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
             $kitBin = Join-Path $programFilesX86 "Windows Kits/10/bin"
             if (-not (Test-Path -LiteralPath $kitBin)) {
@@ -297,36 +292,35 @@ jobs:
             }
             Write-Host "Using Windows SDK signing tool: $signtoolPath"
 
-            # No timestamp server is used: the signing operation is local and
-            # cannot hang on an external timestamp endpoint.
             Write-Host "Signing installer: $($installer.Name)"
             & $signtoolPath sign /fd SHA256 /f $pfxPath /p $pfxPassword $installer.FullName
             if ($LASTEXITCODE -ne 0) {
               throw "signtool sign failed with exit code $LASTEXITCODE."
             }
 
-            # Trust a self-signed certificate only on this temporary CI runner
-            # so Authenticode verification can validate the generated signature.
-            $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new(
-              [System.Security.Cryptography.X509Certificates.StoreName]::Root,
-              [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
-            )
-            $rootStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-            $rootStore.Add($certificate)
-            $certificateAddedToRoot = $true
-            $rootStore.Close()
-
-            Write-Host "Verifying Authenticode signature."
-            & $signtoolPath verify /pa /all /v $installer.FullName
-            if ($LASTEXITCODE -ne 0) {
-              throw "signtool verify failed with exit code $LASTEXITCODE."
+            # Get-AuthenticodeSignature checks the embedded signature and file digest.
+            # A self-signed certificate reports NotTrusted because its chain is not
+            # publicly trusted; that is distinct from an invalid or modified signature.
+            Write-Host "Checking the embedded Authenticode signature and signer identity."
+            $signature = Get-AuthenticodeSignature -FilePath $installer.FullName
+            if ($null -eq $signature.SignerCertificate) {
+              throw "No Authenticode signer certificate was found on the installer."
+            }
+            if ($signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) {
+              throw "The installer was signed by a certificate different from the configured PFX."
+            }
+            if ($signature.Status -notin @(
+              [System.Management.Automation.SignatureStatus]::Valid,
+              [System.Management.Automation.SignatureStatus]::NotTrusted
+            )) {
+              throw "Authenticode signature check failed: $($signature.Status) - $($signature.StatusMessage)"
             }
 
             [System.IO.File]::WriteAllBytes(
               $publicCertPath,
               $certificate.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert)
             )
-            $status = "SIGNED | Subject=$($certificate.Subject) | SHA1-thumbprint=$($certificate.Thumbprint) | Authenticode verification passed on CI runner. Certificate trust depends on the issuing CA; a self-signed certificate is not publicly trusted by default."
+            $status = "SIGNED | Subject=$($certificate.Subject) | SHA1-thumbprint=$($certificate.Thumbprint) | Signature status=$($signature.Status). NotTrusted means the certificate chain is not publicly trusted; the embedded signature and signer identity were checked."
             $status | Set-Content -LiteralPath $statusPath -Encoding utf8
 
             $signedInstaller = Join-Path $artifactDir $installer.Name
@@ -334,20 +328,6 @@ jobs:
             Write-Host $status
           }
           finally {
-            if ($certificateAddedToRoot -and $null -ne $rootStore -and $null -ne $certificate) {
-              try {
-                $rootStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-                $rootStore.Remove($certificate)
-                $rootStore.Close()
-              }
-              catch {
-                Write-Warning "Could not remove the temporary self-signed root certificate from this ephemeral runner."
-              }
-            }
-            elseif ($null -ne $rootStore) {
-              try { $rootStore.Close() } catch {}
-            }
-            if ($null -ne $rootStore) { $rootStore.Dispose() }
             if ($null -ne $certificate) { $certificate.Dispose() }
             Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
           }
