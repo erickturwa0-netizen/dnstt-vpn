@@ -23,9 +23,9 @@ class Hysteria2EngineService: Service() {
   val valid=(0 until outs.length()).any { i ->
    val o=outs.optJSONObject(i) ?: return@any false
    val s=o.optJSONObject("settings"); val t=o.optJSONObject("streamSettings")
-   o.optString("protocol")=="hysteria" && s?.optInt("version",-1)==2 &&
+   o.optString("protocol")=="hysteria" && s != null && s.optInt("version",-1)==2 &&
    s.optString("address").isNotBlank() && s.optInt("port",0) in 1..65535 &&
-   t?.optString("network")=="hysteria" && t.optJSONObject("hysteriaSettings")?.optInt("version",-1)==2
+   t != null && t.optString("network")=="hysteria" && t.optJSONObject("hysteriaSettings")?.optInt("version",-1)==2
   }
   require(valid){"Valid Hysteria 2 outbound (protocol=hysteria, version=2) is required"}
   val ins=root.optJSONArray("inbounds") ?: JSONArray()

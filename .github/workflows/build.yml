@@ -611,6 +611,18 @@ jobs:
                       "sha256": os.environ["SLIPSTREAM_ENGINE_SHA"],
                       "versionCode": int(os.environ["VERSION_CODE"]),
                   },
+                  "xray": {
+                      "packageName": "com.etuza.tunnelplus.engine.xray",
+                      "assetName": os.environ["XRAY_ENGINE_NAME"],
+                      "sha256": os.environ["XRAY_ENGINE_SHA"],
+                      "versionCode": int(os.environ["VERSION_CODE"]),
+                  },
+                  "hysteria2": {
+                      "packageName": "com.etuza.tunnelplus.engine.hysteria2",
+                      "assetName": os.environ["HYSTERIA2_ENGINE_NAME"],
+                      "sha256": os.environ["HYSTERIA2_ENGINE_SHA"],
+                      "versionCode": int(os.environ["VERSION_CODE"]),
+                  },
               },
           }
           with open("release/ETUZA-ENGINE-MANIFEST-v" + manifest["version"] + ".json", "w", encoding="utf-8") as output:
