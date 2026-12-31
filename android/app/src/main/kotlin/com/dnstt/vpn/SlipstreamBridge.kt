@@ -11,11 +11,11 @@ import java.net.ServerSocket
 class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit = {}) {
     companion object {
         private const val TAG = "EtuzaSlipstream"
-        fun binaryAvailable(context: Context): Boolean =
-            File(context.applicationInfo.nativeLibraryDir, "libslipstream_client.so").isFile
+        fun prepareBinary(context: Context): File =
+            EngineModuleManager(context).ensureSlipstreamInstalled()
     }
 
-    private val binary = File(context.applicationInfo.nativeLibraryDir, "libslipstream_client.so")
+    private val engineModules = EngineModuleManager(context)
     @Volatile private var process: Process? = null
     @Volatile private var outputThread: Thread? = null
     @Volatile private var controlWriter: java.io.OutputStream? = null
@@ -84,8 +84,15 @@ class SlipstreamBridge(context: Context, private val onOutput: (String) -> Unit 
             lastError = "Slipstream startup was cancelled"
             return false
         }
-        if (!binary.isFile) {
-            lastError = "Bundled libslipstream_client.so was not found"
+        val binary = try {
+            engineModules.ensureSlipstreamInstalled()
+        } catch (error: Exception) {
+            lastError = error.message ?: "Slipstream engine module could not be installed"
+            onOutput("Engine module unavailable: $lastError")
+            return false
+        }
+        if (!binary.isFile || !binary.canExecute()) {
+            lastError = "Slipstream engine module is missing or is not executable"
             return false
         }
         if (process != null) {
