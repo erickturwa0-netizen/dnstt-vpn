@@ -5,6 +5,11 @@ plugins {
 }
 
 android {
+    buildFeatures {
+        // AGP 8 disables BuildConfig generation by default; ETUZA's
+        // modular-engine installer and version checks use BuildConfig.
+        buildConfig = true
+    }
     packagingOptions {
         resources {
             // These Java 23 multi-release manifests are duplicated by JSch and BouncyCastle.
