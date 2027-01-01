@@ -1,6 +1,5 @@
 package com.dnstt.vpn
 
-import android.app.Service
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -15,14 +14,16 @@ class EngineModuleClient private constructor(
     private val connection: ServiceConnection,
     val remote: IEtuzaEngine
 ) {
-    fun close() { try { context.unbindService(connection) } catch (_: Exception) {} }
+    fun close() {
+        try { context.unbindService(connection) } catch (_: Exception) {}
+    }
 
     companion object {
         const val API_VERSION = 2
 
-        @Suppress("UNUSED_PARAMETER")
         fun isInstalledAndTrusted(context: Context, engineId: String, minimumVersionCode: Long): Boolean =
-            EngineModuleInstaller.isSupported(engineId)
+            minimumVersionCode <= BuildConfig.VERSION_CODE.toLong() &&
+                EngineModuleInstaller.isInstalled(context.applicationContext, engineId)
 
         fun bind(context: Context, engineId: String, timeoutSeconds: Long = 15): EngineModuleClient {
             val appContext = context.applicationContext
@@ -33,32 +34,58 @@ class EngineModuleClient private constructor(
                 "xray" -> "com.etuza.tunnelplus.engine.xray.XrayEngineService"
                 else -> throw IllegalArgumentException("Unsupported ETUZA engine: $engineId")
             }
-            // Native libraries are loaded by their isolated engine service process,
-            // never by the main application process.
-            val serviceClass = Class.forName(serviceClassName).asSubclass(Service::class.java)
+
+            // Use an explicit component name instead of Class.forName(). This keeps
+            // the engine implementation class out of the VPN/UI process; Android
+            // loads it only inside its declared :dnstt_engine/:slipstream_engine/
+            // :xray_engine process.
+            val serviceIntent = Intent().setClassName(appContext.packageName, serviceClassName)
             val latch = CountDownLatch(1)
-            var connected: IEtuzaEngine? = null
-            var failed = false
+            @Volatile var connected: IEtuzaEngine? = null
+            @Volatile var failed = false
             val serviceConnection = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
                     connected = IEtuzaEngine.Stub.asInterface(service)
                     latch.countDown()
                 }
-                override fun onServiceDisconnected(name: ComponentName?) { connected = null }
-                override fun onBindingDied(name: ComponentName?) { failed = true; latch.countDown() }
-                override fun onNullBinding(name: ComponentName?) { failed = true; latch.countDown() }
+                override fun onServiceDisconnected(name: ComponentName?) {
+                    connected = null
+                }
+                override fun onBindingDied(name: ComponentName?) {
+                    failed = true
+                    latch.countDown()
+                }
+                override fun onNullBinding(name: ComponentName?) {
+                    failed = true
+                    latch.countDown()
+                }
             }
-            if (!appContext.bindService(Intent(appContext, serviceClass), serviceConnection, Context.BIND_AUTO_CREATE)) {
+
+            if (!appContext.bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)) {
                 throw IllegalStateException("Android refused to start the in-app $normalizedId engine service.")
             }
-            if (!latch.await(timeoutSeconds, TimeUnit.SECONDS) || failed || connected == null) {
+            val ready = try {
+                latch.await(timeoutSeconds.coerceIn(1, 60), TimeUnit.SECONDS)
+            } catch (error: InterruptedException) {
+                try { appContext.unbindService(serviceConnection) } catch (_: Exception) {}
+                Thread.currentThread().interrupt()
+                throw IllegalStateException("Waiting for the $normalizedId engine service was interrupted.", error)
+            }
+            if (!ready || failed || connected == null) {
                 try { appContext.unbindService(serviceConnection) } catch (_: Exception) {}
                 throw IllegalStateException("Timed out connecting to the in-app $normalizedId engine service.")
             }
             val remote = connected!!
-            if (remote.getProtocolVersion() != API_VERSION || remote.getEngineId() != normalizedId) {
+            try {
+                if (remote.getProtocolVersion() != API_VERSION || remote.getEngineId() != normalizedId) {
+                    throw IllegalStateException("The $normalizedId engine module API is incompatible with this app.")
+                }
+            } catch (error: Exception) {
                 try { appContext.unbindService(serviceConnection) } catch (_: Exception) {}
-                throw IllegalStateException("The $normalizedId engine module API is incompatible with this app.")
+                throw error
+            } catch (error: LinkageError) {
+                try { appContext.unbindService(serviceConnection) } catch (_: Exception) {}
+                throw IllegalStateException("The $normalizedId engine service has a native/class-linkage problem: ${error.message}", error)
             }
             return EngineModuleClient(appContext, serviceConnection, remote)
         }
