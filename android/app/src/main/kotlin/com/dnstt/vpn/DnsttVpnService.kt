@@ -2301,7 +2301,7 @@ class DnsttVpnService : VpnService() {
 
             if (useSlipstream) {
                 stage = "Slipstream"
-                if (!SlipstreamBridge.binaryAvailable(this)) throw IllegalStateException("Slipstream native client is missing from this APK.")
+                if (!SlipstreamBridge.binaryAvailable(this)) throw IllegalStateException("Slipstream engine module is not supported on this device ABI.")
                 // Clean up any stale child process before starting a fresh Slipstream client.
                 try { slipstreamBridge?.stopClient() } catch (_: Exception) {}
                 slipstreamBridge = null
