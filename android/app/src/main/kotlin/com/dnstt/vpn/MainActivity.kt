@@ -15,6 +15,7 @@ import java.io.FileOutputStream
 class MainActivity : FlutterActivity() {
     private val METHOD_CHANNEL = "com.dnstt.vpn/engine"
     private val EVENT_CHANNEL = "vpn_status"
+    private val ENGINE_EVENT_CHANNEL = "com.dnstt.vpn/engine-events"
     private val UPDATE_CHANNEL = "com.dnstt.vpn/updater"
     private val SHARE_CHANNEL = "com.dnstt.vpn/share"
     private val VPN_REQUEST_CODE = 1001
@@ -23,6 +24,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         var eventSink: EventChannel.EventSink? = null
+        var engineEventSink: EventChannel.EventSink? = null
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -178,9 +180,61 @@ class MainActivity : FlutterActivity() {
                 }
             })
 
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, ENGINE_EVENT_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    engineEventSink = events
+                }
+                override fun onCancel(arguments: Any?) {
+                    engineEventSink = null
+                }
+            })
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getEngineModuleStatuses" -> {
+                        try {
+                            result.success(EngineModuleInstaller.moduleStatuses(this))
+                        } catch (error: Exception) {
+                            result.error("ENGINE_CATALOG_FAILED", error.message, null)
+                        }
+                    }
+                    "downloadEngineModule" -> {
+                        val engineId = call.argument<String>("engineId")?.trim()?.lowercase().orEmpty()
+                        if (!EngineModuleInstaller.isSupported(engineId)) {
+                            result.error("ENGINE_NOT_READY", "This engine does not have a downloadable native implementation yet.", null)
+                        } else {
+                            Thread {
+                                try {
+                                    EngineModuleInstaller.ensureLoaded(applicationContext, engineId) { progress ->
+                                        runOnUiThread {
+                                            engineEventSink?.success(mapOf(
+                                                "engineId" to engineId,
+                                                "progress" to progress.coerceIn(0, 100)
+                                            ))
+                                        }
+                                    }
+                                    runOnUiThread { result.success(true) }
+                                } catch (error: Exception) {
+                                    val message = error.message ?: error.javaClass.simpleName
+                                    runOnUiThread { result.error("ENGINE_DOWNLOAD_FAILED", message, null) }
+                                }
+                            }.apply { name = "EtuzaEngineDownload-$engineId"; isDaemon = true; start() }
+                        }
+                    }
+                    "removeEngineModule" -> {
+                        val engineId = call.argument<String>("engineId")?.trim()?.lowercase().orEmpty()
+                        if (DnsttVpnService.isRunning.get()) {
+                            result.error("VPN_RUNNING", "Disconnect ETUZA TUNNEL PLUS before removing an engine module.", null)
+                        } else {
+                            try {
+                                result.success(EngineModuleInstaller.remove(this, engineId))
+                            } catch (error: Exception) {
+                                result.error("ENGINE_REMOVE_FAILED", error.message, null)
+                            }
+                        }
+                    }
                     "getNetworkOperatorName" -> {
                         try {
                             val connectivity = getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager

@@ -2,6 +2,7 @@ package com.dnstt.vpn
 
 import android.content.Context
 import android.os.Build
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -32,17 +33,19 @@ object EngineModuleInstaller {
         return file.isFile && file.length() in 1..MAX_LIBRARY_BYTES && isElfSharedObject(file, abi)
     }
 
-    fun ensureLoaded(context: Context, engineId: String) {
+    fun ensureLoaded(context: Context, engineId: String, onProgress: ((Int) -> Unit)? = null) {
         val id = engineId.trim().lowercase()
         val library = libraries[id] ?: throw IllegalArgumentException("Unsupported ETUZA engine module: $engineId")
         synchronized(lock) {
+            onProgress?.invoke(0)
             val version = releaseVersion()
             val abi = supportedAbi() ?: throw IllegalStateException("This Android CPU ABI is not supported.")
             val output = installedFile(context, version, id, abi, library)
             val loadKey = "$id:$version:$abi"
-            if (loadKey in loaded) return
+            if (loadKey in loaded) { onProgress?.invoke(100); return }
 
             val manifest = loadManifest(context, version)
+            onProgress?.invoke(5)
             require(manifest.optInt("schemaVersion", -1) == 1) { "ETUZA module manifest schema is unsupported." }
             require(manifest.optString("version") == version &&
                 manifest.optInt("versionCode", -1) == BuildConfig.VERSION_CODE) {
@@ -69,8 +72,14 @@ object EngineModuleInstaller {
             val archive = File(cache, assetName)
             if (!archive.isFile || archive.length() !in 1..maxBytes || sha256(archive) != digest) {
                 archive.delete()
-                download(RELEASE_BASE + "v$version/" + assetName, archive, maxBytes)
+                download(RELEASE_BASE + "v$version/" + assetName, archive, maxBytes) { downloaded, total ->
+                    val percent = if (total > 0L) 5 + (downloaded * 75L / total).toInt() else 5
+                    onProgress?.invoke(percent.coerceIn(5, 80))
+                }
+            } else {
+                onProgress?.invoke(80)
             }
+            onProgress?.invoke(82)
             require(sha256(archive) == digest) { "The $id engine package failed SHA-256 verification." }
             verifyJarSignature(context, archive)
 
@@ -83,9 +92,11 @@ object EngineModuleInstaller {
                     throw IllegalStateException("Android could not load the cached $id engine library: ${error.message}", error)
                 }
                 loaded.add(loadKey)
+                onProgress?.invoke(100)
                 return
             }
 
+            onProgress?.invoke(88)
             val entryName = "lib/$abi/$library"
             output.parentFile?.mkdirs()
             val temporary = File(output.parentFile, "$library.part")
@@ -119,6 +130,55 @@ object EngineModuleInstaller {
                 throw IllegalStateException("Android could not load the $id engine library: ${error.message}", error)
             }
             loaded.add(loadKey)
+            onProgress?.invoke(100)
+        }
+    }
+
+    fun moduleStatuses(context: Context): List<Map<String, Any?>> {
+        val catalog = context.assets.open("engines.json").bufferedReader().use { JSONObject(it.readText()) }
+        val engines = catalog.optJSONArray("engines") ?: JSONArray()
+        return (0 until engines.length()).mapNotNull { index ->
+            val item = engines.optJSONObject(index) ?: return@mapNotNull null
+            val id = item.optString("id").trim().lowercase()
+            if (id.isBlank()) return@mapNotNull null
+            val supported = isSupported(id)
+            val installed = supported && isInstalled(context, id)
+            val catalogStatus = item.optString("status", "planned")
+            val state = when {
+                installed -> "installed"
+                supported -> "available"
+                catalogStatus == "needs-upstream-identification" || catalogStatus == "needs-specification" -> "needs_source"
+                else -> "planned"
+            }
+            mapOf(
+                "id" to id,
+                "name" to item.optString("name", id),
+                "state" to state,
+                "supported" to supported,
+                "installed" to installed,
+                "note" to item.optString("note", ""),
+                "abi" to (supportedAbi() ?: "")
+            )
+        }
+    }
+
+    fun remove(context: Context, engineId: String): Boolean {
+        val id = engineId.trim().lowercase()
+        val library = libraries[id] ?: throw IllegalArgumentException("Unsupported ETUZA engine module: $engineId")
+        synchronized(lock) {
+            val version = releaseVersion()
+            val abi = supportedAbi() ?: throw IllegalStateException("This Android CPU ABI is not supported.")
+            val installed = installedFile(context, version, id, abi, library)
+            if (installed.exists() && !installed.delete()) {
+                throw IllegalStateException("Could not remove the cached $id engine library.")
+            }
+            val label = if (id == "dnstt") "DNSTT" else "SLIPSTREAM"
+            val archive = File(context.noBackupFilesDir, "engine-modules/cache/ETUZA-ENGINE-$label-v$version.jar")
+            if (archive.exists() && !archive.delete()) {
+                throw IllegalStateException("Could not remove the cached $id engine package.")
+            }
+            loaded.remove("$id:$version:$abi")
+            return true
         }
     }
 
@@ -156,7 +216,7 @@ object EngineModuleInstaller {
         }
     }
 
-    private fun download(url: String, destination: File, maxBytes: Long) {
+    private fun download(url: String, destination: File, maxBytes: Long, onProgress: ((Long, Long) -> Unit)? = null) {
         require(url.startsWith("https://")) { "ETUZA engine modules must be downloaded over HTTPS." }
         destination.parentFile?.mkdirs()
         val temporary = File(destination.parentFile, destination.name + ".part")
@@ -182,6 +242,7 @@ object EngineModuleInstaller {
                         total += count
                         require(total <= maxBytes) { "ETUZA engine package exceeds the download size limit." }
                         output.write(buffer, 0, count)
+                        onProgress?.invoke(total, connection.contentLengthLong)
                     }
                     output.fd.sync()
                 }
