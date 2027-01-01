@@ -477,6 +477,7 @@ class VpnProvider extends ChangeNotifier {
         sshPort: server.sshPort,
         transport: 'udp',
         tunnelType: server.type,
+        xrayConfigJson: server.xrayConfigJson,
         authoritativeMode: server.authoritativeMode,
         slipstreamKeepAliveInterval: server.slipstreamKeepAliveInterval,
         slipstreamCongestionControl: server.slipstreamCongestionControl,
