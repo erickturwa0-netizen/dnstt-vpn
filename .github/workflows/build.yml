@@ -397,7 +397,7 @@ jobs:
         run: yes | sdkmanager --licenses || true
 
       - name: Prepare stable release signing key
-        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/modular-android-engines'
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/modular-android-engines' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         env:
           ETUZA_KEYSTORE_BASE64: ${{ secrets.ETUZA_KEYSTORE_BASE64 }}
           ETUZA_KEYSTORE_PASSWORD: ${{ secrets.ETUZA_KEYSTORE_PASSWORD }}
@@ -479,7 +479,7 @@ jobs:
           ls -lh "$APK"
 
       - name: Verify Android APK release signature
-        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/modular-android-engines'
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/modular-android-engines' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         shell: bash
         run: |
           set -euo pipefail
@@ -496,7 +496,7 @@ jobs:
           fi
 
       - name: Verify signed on-demand engine module archives
-        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/modular-android-engines'
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/modular-android-engines' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         shell: bash
         run: |
           set -euo pipefail
