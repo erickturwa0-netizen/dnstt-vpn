@@ -243,10 +243,16 @@ class VpnProvider extends ChangeNotifier {
     });
   }
 
+  Future<String?> _activeAccessServerProfileId() async {
+    final connectedId = _connectedServer?.id;
+    if (connectedId != null && connectedId.isNotEmpty) return connectedId;
+    return _vpnService.getActiveServerProfileId();
+  }
+
   Future<bool> _refreshAccessGateState() async {
     if (!_accessCodeRequired) return true;
     try {
-      final serverProfileId = _connectedServer?.id;
+      final serverProfileId = await _activeAccessServerProfileId();
       if (serverProfileId == null || serverProfileId.isEmpty) {
         _lastError = 'Server profile ID is missing; cannot verify server-specific access.';
         _addLog('ACCESS POLICY ERROR: $_lastError');
@@ -409,9 +415,9 @@ class VpnProvider extends ChangeNotifier {
     }
     _addLog('ACCESS CODE: submitting one-time code for this device');
     try {
-      final serverProfileId = _connectedServer?.id;
+      final serverProfileId = await _activeAccessServerProfileId();
       if (serverProfileId == null || serverProfileId.isEmpty) {
-        throw Exception('Server profile ID is missing. Reconnect to the selected server and try again.');
+        throw Exception('The active VPN server profile could not be recovered. Keep the VPN running and try again.');
       }
       final expiresAt = await AccessCodeService.redeem(code, serverProfileId);
       _accessCodeRequired = false;
