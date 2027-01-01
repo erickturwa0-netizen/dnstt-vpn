@@ -39,7 +39,7 @@ class DnsttVpnService : VpnService() {
         const val TAG = "DnsttVpnService"
         const val NOTIFICATION_CHANNEL_ID = "dnstt_vpn_channel_v2"
         const val NOTIFICATION_ID = 1
-        const val ACCESS_CODE_GRACE_MS = 10_000L
+        const val ACCESS_CODE_GRACE_MS = 90_000L
         const val SUPABASE_USAGE_ENDPOINT = "https://vfdiuratrukfsubwldaq.supabase.co/functions/v1/usage-event"
         const val SUPABASE_USAGE_PUBLISHABLE_KEY = "sb_publishable_t_cOZ0Z0Z9QlIRQF-2YaLA_xJvLHxc8"
 
@@ -537,16 +537,16 @@ class DnsttVpnService : VpnService() {
         if (!shouldRun.get()) return
         if (!accessGracePending) {
             accessGracePending = true
-            emitLog("WARN", "Access Code Gate is ON. VPN remains connected for 10 seconds while waiting for a one-time code.")
+            emitLog("WARN", "Access Code Gate is ON. VPN remains connected for 90 seconds while waiting for a one-time code.")
             emitState("access_code_required")
             AccessCodeNotification.showRequired(
                 this,
                 serverProfileId.orEmpty(),
-                "Enter the one-time access code within 10 seconds. VPN stays connected while you enter it."
+                "Enter the one-time access code within 90 seconds. VPN stays connected while you enter it."
             )
             val deadline = Runnable {
                 if (!shouldRun.get() || !accessGracePending || hasValidAccessGrant) return@Runnable
-                emitLog("WARN", "Access code was not accepted within 10 seconds; disconnecting VPN")
+                emitLog("WARN", "Access code was not accepted within 90 seconds; disconnecting VPN")
                 accessGracePending = false
                 accessGraceRunnable = null
                 disconnect()
