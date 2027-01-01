@@ -59,7 +59,8 @@ object AccessCodeNotification {
             context,
             2004 + (profileId.hashCode() and 0x3fff),
             replyIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
         )
         val remoteInput = androidx.core.app.RemoteInput.Builder(REMOTE_INPUT_KEY)
             .setLabel("Enter ETUZA access code")
