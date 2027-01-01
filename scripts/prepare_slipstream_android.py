@@ -148,7 +148,7 @@ pub extern "system" fn Java_com_etuza_tunnelplus_engine_slipstream_SlipstreamNat
     unsafe {
         let boxed = Box::from_raw(handle as *mut EngineHandle);
         if let Ok(mut tx) = boxed.stop_tx.lock() { if let Some(tx) = tx.take() { let _ = tx.send(()); } }
-        if let Ok(mut join) = boxed.join.lock() { if let Some(join) = join.take() { let _ = join.join(); } }
+        if let Ok(mut join) = boxed.join.lock() { if let Some(join) = join.take() { let _ = join.join(); } };
     }
 }
 
