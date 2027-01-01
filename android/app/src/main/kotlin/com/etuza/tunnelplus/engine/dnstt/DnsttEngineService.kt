@@ -3,6 +3,7 @@ package com.etuza.tunnelplus.engine.dnstt
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.etuza.engine.api.IEtuzaEngine
 import mobile.Mobile
@@ -10,7 +11,7 @@ import mobile.Mobile
 class DnsttEngineService : Service() {
     companion object {
         private const val TAG = "EtuzaDnsttEngine"
-        private const val API_VERSION = 1
+        private const val API_VERSION = 2
     }
 
     @Volatile private var client: mobile.DnsttClient? = null
@@ -60,6 +61,11 @@ class DnsttEngineService : Service() {
             congestionControl: String,
             gso: Boolean
         ): Boolean {
+            engineLastError = "This service contains the DNSTT engine only."
+            return false
+        }
+
+        override fun startXray(configJson: String, tunFile: ParcelFileDescriptor): Boolean {
             engineLastError = "This service contains the DNSTT engine only."
             return false
         }

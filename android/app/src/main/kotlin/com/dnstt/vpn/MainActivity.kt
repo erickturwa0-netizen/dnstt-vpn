@@ -207,7 +207,11 @@ class MainActivity : FlutterActivity() {
                         } else {
                             Thread {
                                 try {
-                                    EngineModuleInstaller.ensureLoaded(applicationContext, engineId) { progress ->
+                                    EngineModuleInstaller.ensureLoaded(
+                                        applicationContext,
+                                        engineId,
+                                        loadLibrary = engineId != "xray"
+                                    ) { progress ->
                                         runOnUiThread {
                                             engineEventSink?.success(mapOf(
                                                 "engineId" to engineId,

@@ -1,5 +1,7 @@
 package com.etuza.engine.api;
 
+import android.os.ParcelFileDescriptor;
+
 interface IEtuzaEngine {
     int getProtocolVersion();
     String getEngineId();
@@ -14,6 +16,7 @@ interface IEtuzaEngine {
         String congestionControl,
         boolean gso
     );
+    boolean startXray(String configJson, in ParcelFileDescriptor tunFile);
     int getBoundPort();
     String getLastError();
     boolean isRunning();

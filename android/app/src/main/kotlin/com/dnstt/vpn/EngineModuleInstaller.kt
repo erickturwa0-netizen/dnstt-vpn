@@ -17,9 +17,14 @@ import javax.net.ssl.HttpsURLConnection
 object EngineModuleInstaller {
     private const val RELEASE_BASE = "https://github.com/erickturwa0-netizen/dnstt-vpn/releases/download/"
     private const val MAX_MANIFEST_BYTES = 256 * 1024L
-    private const val MAX_MODULE_BYTES = 64L * 1024L * 1024L
-    private const val MAX_LIBRARY_BYTES = 48L * 1024L * 1024L
-    private val libraries = mapOf("dnstt" to "libgojni.so", "slipstream" to "libetuza_slipstream.so")
+    private const val MAX_MODULE_BYTES = 180L * 1024L * 1024L
+    private const val MAX_LIBRARY_BYTES = 64L * 1024L * 1024L
+    private const val MAX_ASSET_BYTES = 40L * 1024L * 1024L
+    private val libraries = mapOf(
+        "dnstt" to "libgojni.so",
+        "slipstream" to "libetuza_slipstream.so",
+        "xray" to "libgojni.so"
+    )
     private val lock = Any()
     private val loaded = mutableSetOf<String>()
 
@@ -27,13 +32,27 @@ object EngineModuleInstaller {
         libraries.containsKey(engineId.lowercase()) && supportedAbi() != null
 
     fun isInstalled(context: Context, engineId: String): Boolean {
-        val library = libraries[engineId.lowercase()] ?: return false
+        val id = engineId.trim().lowercase()
+        val library = libraries[id] ?: return false
         val abi = supportedAbi() ?: return false
-        val file = installedFile(context, releaseVersion(), engineId.lowercase(), abi, library)
-        return file.isFile && file.length() in 1..MAX_LIBRARY_BYTES && isElfSharedObject(file, abi)
+        val file = installedFile(context, releaseVersion(), id, abi, library)
+        if (!file.isFile || file.length() !in 1..MAX_LIBRARY_BYTES || !isElfSharedObject(file, abi)) return false
+        if (id == "xray") {
+            val assets = assetDirectory(context, id)
+            return listOf("geoip.dat", "geosite.dat").all { name ->
+                val asset = File(assets, name)
+                asset.isFile && asset.length() >= 1024L
+            }
+        }
+        return true
     }
 
-    fun ensureLoaded(context: Context, engineId: String, onProgress: ((Int) -> Unit)? = null) {
+    fun ensureLoaded(
+        context: Context,
+        engineId: String,
+        loadLibrary: Boolean = true,
+        onProgress: ((Int) -> Unit)? = null
+    ) {
         val id = engineId.trim().lowercase()
         val library = libraries[id] ?: throw IllegalArgumentException("Unsupported ETUZA engine module: $engineId")
         synchronized(lock) {
@@ -42,7 +61,7 @@ object EngineModuleInstaller {
             val abi = supportedAbi() ?: throw IllegalStateException("This Android CPU ABI is not supported.")
             val output = installedFile(context, version, id, abi, library)
             val loadKey = "$id:$version:$abi"
-            if (loadKey in loaded) { onProgress?.invoke(100); return }
+            if (loadLibrary && loadKey in loaded) { onProgress?.invoke(100); return }
 
             val manifest = loadManifest(context, version)
             onProgress?.invoke(5)
@@ -64,8 +83,10 @@ object EngineModuleInstaller {
             }
             val digest = module.optString("sha256").lowercase()
             require(digest.matches(Regex("[a-f0-9]{64}"))) { "The $id engine checksum is invalid." }
-            val libraryDigest = module.optString("librarySha256").lowercase()
-            require(libraryDigest.matches(Regex("[a-f0-9]{64}"))) { "The $id native library checksum is invalid." }
+            val libraryDigest = module.optJSONObject("librarySha256ByAbi")
+                ?.optString(abi)?.lowercase()
+                ?: module.optString("librarySha256").lowercase()
+            require(libraryDigest.matches(Regex("[a-f0-9]{64}"))) { "The $id native library checksum is invalid for $abi." }
             val maxBytes = module.optLong("maxSizeBytes", MAX_MODULE_BYTES).coerceIn(1L, MAX_MODULE_BYTES)
 
             val cache = File(context.noBackupFilesDir, "engine-modules/cache").apply { mkdirs() }
@@ -82,16 +103,19 @@ object EngineModuleInstaller {
             onProgress?.invoke(82)
             require(sha256(archive) == digest) { "The $id engine package failed SHA-256 verification." }
             verifyJarSignature(context, archive)
+            extractModuleAssets(context, archive, module, id)
 
             // Reuse a previously verified native module without downloading it again.
             if (output.isFile && output.length() in 1..MAX_LIBRARY_BYTES &&
                 sha256(output) == libraryDigest && isElfSharedObject(output, abi)) {
-                try {
-                    System.load(output.absolutePath)
-                } catch (error: UnsatisfiedLinkError) {
-                    throw IllegalStateException("Android could not load the cached $id engine library: ${error.message}", error)
+                if (loadLibrary) {
+                    try {
+                        System.load(output.absolutePath)
+                    } catch (error: UnsatisfiedLinkError) {
+                        throw IllegalStateException("Android could not load the cached $id engine library: ${error.message}", error)
+                    }
+                    loaded.add(loadKey)
                 }
-                loaded.add(loadKey)
                 onProgress?.invoke(100)
                 return
             }
@@ -124,13 +148,79 @@ object EngineModuleInstaller {
             if (output.exists()) output.delete()
             require(temporary.renameTo(output)) { "Could not activate the downloaded $id engine library." }
             require(output.setReadOnly()) { "Could not make the verified $id engine library read-only." }
-            try {
-                System.load(output.absolutePath)
-            } catch (error: UnsatisfiedLinkError) {
-                throw IllegalStateException("Android could not load the $id engine library: ${error.message}", error)
+            if (loadLibrary) {
+                try {
+                    System.load(output.absolutePath)
+                } catch (error: UnsatisfiedLinkError) {
+                    throw IllegalStateException("Android could not load the $id engine library: ${error.message}", error)
+                }
+                loaded.add(loadKey)
             }
-            loaded.add(loadKey)
             onProgress?.invoke(100)
+        }
+    }
+
+
+    fun assetDirectory(context: Context, engineId: String): File =
+        File(context.noBackupFilesDir, "engine-modules/installed/${releaseVersion()}/${engineId.trim().lowercase()}/assets")
+
+    private fun extractModuleAssets(context: Context, archive: File, module: JSONObject, engineId: String) {
+        val assets = module.optJSONArray("assets") ?: JSONArray()
+        if (engineId == "xray") {
+            val names = (0 until assets.length()).mapNotNull { assets.optJSONObject(it)?.optString("name") }
+            require("geoip.dat" in names && "geosite.dat" in names) {
+                "The Xray module is missing its signed geoip.dat or geosite.dat data."
+            }
+        }
+        if (assets.length() == 0) return
+        val root = assetDirectory(context, engineId)
+        require(root.mkdirs() || root.isDirectory) { "Could not create the $engineId data directory." }
+        JarFile(archive, true).use { jar ->
+            for (index in 0 until assets.length()) {
+                val asset = assets.optJSONObject(index) ?: throw IllegalStateException("The $engineId module has invalid asset metadata.")
+                val name = asset.optString("name")
+                require(name.matches(Regex("[a-zA-Z0-9._-]{1,80}"))) { "The $engineId module asset name is invalid." }
+                val entryName = asset.optString("entry")
+                require(entryName == "assets/$name") { "The $engineId module asset path is invalid." }
+                val expectedSize = asset.optLong("sizeBytes", -1L)
+                require(expectedSize in 1..MAX_ASSET_BYTES) { "The $engineId module asset size is invalid." }
+                val digest = asset.optString("sha256").lowercase()
+                require(digest.matches(Regex("[a-f0-9]{64}"))) { "The $engineId module asset checksum is invalid." }
+
+                val destination = File(root, name)
+                if (destination.isFile && destination.length() == expectedSize && sha256(destination) == digest) continue
+                val entry = jar.getJarEntry(entryName)
+                    ?: throw IllegalStateException("The $engineId module is missing $entryName.")
+                require(!entry.isDirectory && entry.size == expectedSize && entry.size in 1..MAX_ASSET_BYTES) {
+                    "The $engineId module asset size does not match its manifest."
+                }
+                val temporary = File(root, "$name.part")
+                try {
+                    jar.getInputStream(entry).use { input ->
+                        FileOutputStream(temporary).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                total += count
+                                require(total <= MAX_ASSET_BYTES) { "The $engineId module asset exceeds the size limit." }
+                                output.write(buffer, 0, count)
+                            }
+                            output.fd.sync()
+                        }
+                    }
+                    verifyEntrySigner(context, entry.codeSigners?.flatMap { it.signerCertPath.certificates } ?: emptyList())
+                    require(temporary.length() == expectedSize && sha256(temporary) == digest) {
+                        "The $engineId module asset failed SHA-256 verification."
+                    }
+                    if (destination.exists()) require(destination.delete()) { "Could not replace cached $name." }
+                    require(temporary.renameTo(destination)) { "Could not install verified $name." }
+                    require(destination.setReadOnly()) { "Could not make $name read-only." }
+                } finally {
+                    temporary.delete()
+                }
+            }
         }
     }
 
@@ -172,7 +262,16 @@ object EngineModuleInstaller {
             if (installed.exists() && !installed.delete()) {
                 throw IllegalStateException("Could not remove the cached $id engine library.")
             }
-            val label = if (id == "dnstt") "DNSTT" else "SLIPSTREAM"
+            val assets = assetDirectory(context, id)
+            if (assets.exists() && !assets.deleteRecursively()) {
+                throw IllegalStateException("Could not remove the cached $id engine data.")
+            }
+            val label = when (id) {
+                "dnstt" -> "DNSTT"
+                "slipstream" -> "SLIPSTREAM"
+                "xray" -> "XRAY"
+                else -> throw IllegalArgumentException("Unsupported ETUZA engine module: $engineId")
+            }
             val archive = File(context.noBackupFilesDir, "engine-modules/cache/ETUZA-ENGINE-$label-v$version.jar")
             if (archive.exists() && !archive.delete()) {
                 throw IllegalStateException("Could not remove the cached $id engine package.")

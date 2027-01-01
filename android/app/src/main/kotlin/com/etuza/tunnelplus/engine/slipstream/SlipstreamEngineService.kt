@@ -3,6 +3,7 @@ package com.etuza.tunnelplus.engine.slipstream
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.etuza.engine.api.IEtuzaEngine
 import org.json.JSONArray
@@ -14,7 +15,7 @@ import java.net.Socket
 class SlipstreamEngineService : Service() {
     companion object {
         private const val TAG = "EtuzaSlipstreamEngine"
-        private const val API_VERSION = 1
+        private const val API_VERSION = 2
         private val PUBLIC_RECURSIVE_DNS = setOf(
             "8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1",
             "9.9.9.9", "149.112.112.112", "208.67.222.222", "208.67.220.220"
@@ -53,6 +54,11 @@ class SlipstreamEngineService : Service() {
             domain, dnsServer, preferredPort, authoritative,
             resolverCandidates.toList(), keepAliveInterval, congestionControl, gso
         )
+
+        override fun startXray(configJson: String, tunFile: ParcelFileDescriptor): Boolean {
+            engineLastError = "This service contains the Slipstream engine only."
+            return false
+        }
 
         override fun getBoundPort(): Int = localBoundPort
         override fun getLastError(): String = engineLastError

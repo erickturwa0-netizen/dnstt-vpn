@@ -55,6 +55,11 @@
             android:exported="false" />
 
         <service
+            android:name="com.etuza.tunnelplus.engine.xray.XrayEngineService"
+            android:process=":xray_engine"
+            android:exported="false" />
+
+        <service
             android:name=".DnsttVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:exported="false"

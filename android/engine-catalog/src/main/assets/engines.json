@@ -42,14 +42,15 @@
     {
       "id": "xray",
       "name": "Xray",
-      "library": "libxray.so",
+      "library": "libgojni.so",
       "status": "available",
       "module": "engine-xray",
       "abi": [
         "armeabi-v7a",
         "arm64-v8a",
         "x86_64"
-      ]
+      ],
+      "note": "On-demand Xray-core runtime in a dedicated Android process; requires an Xray JSON VPN profile."
     },
     {
       "id": "wireguard",

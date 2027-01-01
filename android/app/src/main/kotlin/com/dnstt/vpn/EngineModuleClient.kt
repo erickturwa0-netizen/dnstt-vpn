@@ -18,7 +18,7 @@ class EngineModuleClient private constructor(
     fun close() { try { context.unbindService(connection) } catch (_: Exception) {} }
 
     companion object {
-        const val API_VERSION = 1
+        const val API_VERSION = 2
 
         @Suppress("UNUSED_PARAMETER")
         fun isInstalledAndTrusted(context: Context, engineId: String, minimumVersionCode: Long): Boolean =
@@ -30,11 +30,11 @@ class EngineModuleClient private constructor(
             val serviceClassName = when (normalizedId) {
                 "dnstt" -> "com.etuza.tunnelplus.engine.dnstt.DnsttEngineService"
                 "slipstream" -> "com.etuza.tunnelplus.engine.slipstream.SlipstreamEngineService"
+                "xray" -> "com.etuza.tunnelplus.engine.xray.XrayEngineService"
                 else -> throw IllegalArgumentException("Unsupported ETUZA engine: $engineId")
             }
-            // Verify and load the native library before the engine service or Go
-            // binding classes can be initialized by the Android runtime.
-            EngineModuleInstaller.ensureLoaded(appContext, normalizedId)
+            // Xray loads its gomobile library only inside the isolated :xray_engine process.
+            if (normalizedId != "xray") EngineModuleInstaller.ensureLoaded(appContext, normalizedId)
             val serviceClass = Class.forName(serviceClassName).asSubclass(Service::class.java)
             val latch = CountDownLatch(1)
             var connected: IEtuzaEngine? = null

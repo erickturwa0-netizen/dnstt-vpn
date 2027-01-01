@@ -112,6 +112,7 @@ jobs:
         with:
           packages: |
             ndk;27.2.12479018
+            ndk;29.0.14206865
 
       - name: Build Go DNSTT Android library (ARMv7 + ARM64 + x86_64)
         run: |
@@ -130,7 +131,7 @@ jobs:
 
           cd "$DNSTT_SRC/go_src"
 
-          GO_MOBILE_VERSION="v0.0.0-20261117202452-47699113848a"
+          GO_MOBILE_VERSION="v0.0.0-20261210021432-8278c22f72ca"
           export GO_MOBILE_VERSION
           go install "golang.org/x/mobile/cmd/gomobile@$GO_MOBILE_VERSION"
           go install "golang.org/x/mobile/cmd/gobind@$GO_MOBILE_VERSION"
@@ -151,6 +152,51 @@ jobs:
           python3 "$GITHUB_WORKSPACE/scripts/prepare_dnstt_engine_module.py" \
             --aar "$GITHUB_WORKSPACE/android/engine-dnstt/libs/dnstt.aar" \
             --classes-output "$GITHUB_WORKSPACE/android/app/libs/dnstt-classes.jar" \
+            --payload-output "$GITHUB_WORKSPACE/build/engine-modules/payloads"
+
+      - name: Build Xray Android engine module (ARMv7 + ARM64 + x86_64)
+        run: |
+          set -euo pipefail
+          XRAY_SRC="$RUNNER_TEMP/AndroidLibXrayLite"
+          mkdir -p "$XRAY_SRC"
+          git -C "$XRAY_SRC" init
+          git -C "$XRAY_SRC" remote add origin https://github.com/2dust/AndroidLibXrayLite.git
+          git -C "$XRAY_SRC" fetch --depth 1 origin 3cb2f5d29ed0d70e55749a41c2e5b4eedf4e8a75
+          git -C "$XRAY_SRC" checkout --detach FETCH_HEAD
+
+          # Xray uses NDK 29; the existing Slipstream/Rust builds keep NDK 27.
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          export NDK_HOME="$ANDROID_NDK_HOME"
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          export GOFLAGS="-trimpath"
+
+          cd "$XRAY_SRC"
+          mkdir -p assets data
+          bash gen_assets.sh download
+          cp -v data/geoip.dat data/geosite.dat assets/
+          go mod download
+          gomobile init
+          mkdir -p "$GITHUB_WORKSPACE/android/engine-xray/libs"
+          gomobile bind -v -androidapi 24 -target=android \
+            -ldflags="-s -w -buildid= -checklinkname=0" \
+            -o "$GITHUB_WORKSPACE/android/engine-xray/libs/xray.aar" ./
+
+          test -s "$GITHUB_WORKSPACE/android/engine-xray/libs/xray.aar"
+          unzip -l "$GITHUB_WORKSPACE/android/engine-xray/libs/xray.aar" | tee "$GITHUB_WORKSPACE/xray-aar-contents.txt"
+          for ABI in armeabi-v7a arm64-v8a x86_64; do
+            grep -q "jni/$ABI/libgojni.so" "$GITHUB_WORKSPACE/xray-aar-contents.txt" || {
+              echo "Xray AAR is missing libgojni.so for $ABI"
+              exit 1
+            }
+          done
+          grep -q "assets/geoip.dat" "$GITHUB_WORKSPACE/xray-aar-contents.txt"
+          grep -q "assets/geosite.dat" "$GITHUB_WORKSPACE/xray-aar-contents.txt"
+
+          python3 "$GITHUB_WORKSPACE/scripts/prepare_xray_engine_module.py" \
+            --aar "$GITHUB_WORKSPACE/android/engine-xray/libs/xray.aar" \
+            --dnstt-classes "$GITHUB_WORKSPACE/android/app/libs/dnstt-classes.jar" \
+            --classes-output "$GITHUB_WORKSPACE/android/app/libs/etuza-engine-classes.jar" \
             --payload-output "$GITHUB_WORKSPACE/build/engine-modules/payloads"
 
       - name: Install cargo-ndk
@@ -423,10 +469,14 @@ jobs:
           VERSION_NUMBER="${VERSION_NAME%%.*}"
           test -n "$VERSION_NUMBER" && test -n "$VERSION_CODE"
           test -s android/app/libs/dnstt-classes.jar
+          test -s android/app/libs/etuza-engine-classes.jar
           for ABI in armeabi-v7a arm64-v8a x86_64; do
             test -s "build/engine-modules/payloads/dnstt/lib/$ABI/libgojni.so"
             test -s "build/engine-modules/payloads/slipstream/lib/$ABI/libetuza_slipstream.so"
+            test -s "build/engine-modules/payloads/xray/lib/$ABI/libgojni.so"
           done
+          test -s build/engine-modules/payloads/xray/assets/geoip.dat
+          test -s build/engine-modules/payloads/xray/assets/geosite.dat
           python3 scripts/package_android_engine_modules.py \
             --version "$VERSION_NUMBER" \
             --version-code "$VERSION_CODE" \
@@ -466,7 +516,7 @@ jobs:
             }
           done
           if grep -Eq 'lib/(arm64-v8a|armeabi-v7a|x86_64)/(libgojni.so|libetuza_slipstream.so)' apk_contents.txt; then
-            echo "DNSTT or Slipstream engine was incorrectly bundled into the main APK"
+            echo "A downloadable Go native engine was incorrectly bundled into the main APK"
             exit 1
           fi
           SIZE=$(stat -c%s "$APK")
@@ -506,7 +556,7 @@ jobs:
           app_sha="$(sed -nE 's/.*certificate SHA-256 digest: *([[:xdigit:]:]+).*/\1/p' apk-signature-report.txt | head -n1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
           test -n "$app_sha" || { echo "Could not read the APK signing certificate digest."; exit 1; }
           test "$expected_sha" = "$app_sha" || { echo "APK signer does not match ETUZA release keystore."; exit 1; }
-          for archive in build/engine-modules/release/ETUZA-ENGINE-DNSTT-v*.jar build/engine-modules/release/ETUZA-ENGINE-SLIPSTREAM-v*.jar build/engine-modules/release/ETUZA-ENGINE-MANIFEST-v*.jar; do
+          for archive in build/engine-modules/release/ETUZA-ENGINE-DNSTT-v*.jar build/engine-modules/release/ETUZA-ENGINE-SLIPSTREAM-v*.jar build/engine-modules/release/ETUZA-ENGINE-XRAY-v*.jar build/engine-modules/release/ETUZA-ENGINE-MANIFEST-v*.jar; do
             test -s "$archive"
             jarsigner -verify -certs "$archive" >/dev/null
             echo "Verified JAR signature: $archive"
@@ -525,6 +575,7 @@ jobs:
             apk_contents.txt
             apk-signature-report.txt
             slipstream_build.log
+            xray-aar-contents.txt
           if-no-files-found: ignore
 
       - name: Upload Universal APK
@@ -564,6 +615,7 @@ jobs:
           cp apk-signature-report.txt "release/ETUZA-APK-SIGNATURE-v$VERSION_NUMBER.txt"
           cp "build/engine-modules/release/ETUZA-ENGINE-DNSTT-v$VERSION_NUMBER.jar" "release/ETUZA-ENGINE-DNSTT-v$VERSION_NUMBER.jar"
           cp "build/engine-modules/release/ETUZA-ENGINE-SLIPSTREAM-v$VERSION_NUMBER.jar" "release/ETUZA-ENGINE-SLIPSTREAM-v$VERSION_NUMBER.jar"
+          cp "build/engine-modules/release/ETUZA-ENGINE-XRAY-v$VERSION_NUMBER.jar" "release/ETUZA-ENGINE-XRAY-v$VERSION_NUMBER.jar"
           cp "build/engine-modules/release/ETUZA-ENGINE-MANIFEST-v$VERSION_NUMBER.jar" "release/ETUZA-ENGINE-MANIFEST-v$VERSION_NUMBER.jar"
           APK_SIZE="$(stat -c%s "$APK_PATH")"
           APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"

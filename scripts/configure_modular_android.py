@@ -38,6 +38,8 @@ android {
 aidl = api / "src/main/aidl/com/etuza/engine/api/IEtuzaEngine.aidl"
 aidl.write_text("""package com.etuza.engine.api;
 
+import android.os.ParcelFileDescriptor;
+
 interface IEtuzaEngine {
     int getProtocolVersion();
     String getEngineId();
@@ -52,6 +54,7 @@ interface IEtuzaEngine {
         String congestionControl,
         boolean gso
     );
+    boolean startXray(String configJson, in ParcelFileDescriptor tunFile);
     int getBoundPort();
     String getLastError();
     boolean isRunning();
@@ -82,7 +85,7 @@ engines = [
  {"id":"slipstream","name":"Slipstream","library":"libetuza_slipstream.so","status":"downloadable","module":"engine-slipstream","abi":["armeabi-v7a","arm64-v8a","x86_64"]},
  {"id":"ssh-stripe","name":"SSH Stripe","library":"libsshstripe.so","status":"planned","module":"engine-ssh-stripe"},
  {"id":"udp-custom","name":"UDP Custom","library":"libudpcustom.so","status":"planned","module":"engine-udp-custom"},
- {"id":"xray","name":"Xray","library":"libxray.so","status":"planned","module":"engine-xray","note":"Requires a dedicated in-process modular runtime before it can be enabled."},
+ {"id":"xray","name":"Xray","library":"libgojni.so","status":"downloadable","module":"engine-xray","abi":["armeabi-v7a","arm64-v8a","x86_64"],"note":"Isolated on-demand Xray-core runtime; requires an Xray JSON VPN profile."},
  {"id":"wireguard","name":"WireGuard","library":"libwg.so","status":"planned","module":"engine-wireguard"},
  {"id":"wireguard-go","name":"WireGuard Go","library":"libwg-go.so","status":"planned","module":"engine-wireguard-go","variantOf":"wireguard"},
  {"id":"openvpn-bridge","name":"OpenVPN Bridge","library":"libovpn_bridge.so","status":"planned","module":"engine-openvpn-bridge"},
@@ -160,9 +163,11 @@ if 'implementation project(":engine-api")' not in app_text:
 if 'implementation project(":engine-catalog")' not in app_text:
     app_text = app_text.replace('implementation project(":engine-api")',
         'implementation project(":engine-api")\n    implementation project(":engine-catalog")', 1)
-if 'implementation files("libs/dnstt-classes.jar")' not in app_text:
+app_text = app_text.replace('implementation files("libs/dnstt-classes.jar")',
+    'implementation files("libs/etuza-engine-classes.jar")')
+if 'implementation files("libs/etuza-engine-classes.jar")' not in app_text:
     app_text = app_text.replace("dependencies {",
-        'dependencies {\n    implementation files("libs/dnstt-classes.jar")', 1)
+        'dependencies {\n    implementation files("libs/etuza-engine-classes.jar")', 1)
 app_build.write_text(app_text, encoding="utf-8")
 
-print("Configured a single ETUZA APK with an in-app AIDL API and downloadable DNSTT/Slipstream modules.")
+print("Configured one ETUZA APK with DNSTT, Slipstream and isolated on-demand Xray engine modules.")
