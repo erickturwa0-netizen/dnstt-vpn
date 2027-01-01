@@ -48,10 +48,12 @@
 
         <service
             android:name="com.etuza.tunnelplus.engine.dnstt.DnsttEngineService"
+            android:process=":dnstt_engine"
             android:exported="false" />
 
         <service
             android:name="com.etuza.tunnelplus.engine.slipstream.SlipstreamEngineService"
+            android:process=":slipstream_engine"
             android:exported="false" />
 
         <service
@@ -81,6 +83,10 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="vpnInternetProxySharing"/>
         </service>
+
+        <receiver
+            android:name=".AccessCodeReplyReceiver"
+            android:exported="false" />
 
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
