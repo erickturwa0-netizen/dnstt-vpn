@@ -332,3 +332,4 @@ object EngineModuleInstaller {
         clazz == expected.first && machine == expected.second && type == 3
     } catch (_: Exception) { false }
 }
+}
