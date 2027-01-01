@@ -618,6 +618,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # Explicit [publish-v667] commit marker is required for this branch release.
       - name: Prepare release APK, delta patch, and manifest
         id: release_meta
         if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/feature/modular-android-engines' && contains(github.event.head_commit.message, '[publish-v667]'))
