@@ -25,7 +25,7 @@ class _EngineManagerScreenState extends State<EngineManagerScreen> {
       final id = event['engineId'] as String?;
       final value = event['progress'] as int?;
       if (id == null || value == null || !mounted) return;
-      setState(() => _progress[id] = value.clamp(0, 100));
+      setState(() => _progress[id] = value.clamp(0, 100).toInt());
     }, onError: (_) {});
   }
 
