@@ -43,8 +43,9 @@ object AccessCodeNotification {
         manager.createNotificationChannel(channel)
     }
 
-    fun showRequired(context: Context, profileId: String, message: String) {
-        if (profileId.isBlank()) return
+    fun showRequired(context: Context, profileId: String, sessionId: String, message: String) {
+        val uuidPattern = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+        if (!uuidPattern.matches(profileId) || !uuidPattern.matches(sessionId)) return
         ensureChannel(context)
         val openIntent = PendingIntent.getActivity(
             context,
@@ -56,10 +57,11 @@ object AccessCodeNotification {
         )
         val replyIntent = Intent(context, AccessCodeReplyReceiver::class.java).apply {
             putExtra("server_profile_id", profileId)
+            putExtra("access_session_id", sessionId)
         }
         val replyPendingIntent = PendingIntent.getBroadcast(
             context,
-            2004 + (profileId.hashCode() and 0x3fff),
+            2004 + ((profileId + sessionId).hashCode() and 0x3fff),
             replyIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
@@ -123,27 +125,34 @@ object AccessCodeNotification {
 class AccessCodeReplyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val profileId = intent.getStringExtra("server_profile_id")?.trim().orEmpty()
+        val sessionId = intent.getStringExtra("access_session_id")?.trim().orEmpty()
         val results: Bundle? = RemoteInput.getResultsFromIntent(intent)
         val code = results?.getCharSequence(AccessCodeNotification.REMOTE_INPUT_KEY)
             ?.toString()?.trim().orEmpty()
 
         val uuidPattern = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-        if (profileId.isBlank() || !uuidPattern.matches(profileId) || code.length !in 10..40) {
-            if (profileId.isNotBlank()) {
+        if (!uuidPattern.matches(profileId) || !uuidPattern.matches(sessionId) || code.length !in 10..40) {
+            if (uuidPattern.matches(profileId) &&
+                uuidPattern.matches(sessionId) &&
+                DnsttVpnService.currentState == "access_code_required" &&
+                DnsttVpnService.isRunning.get() &&
+                DnsttVpnService.activeServerProfileId == profileId &&
+                DnsttVpnService.currentAccessSessionId == sessionId) {
                 AccessCodeNotification.showRequired(
                     context,
                     profileId,
+                    sessionId,
                     "The code was empty or invalid. Enter the complete one-time access code."
                 )
             }
             return
         }
 
-        // Do not accept late replies after the VPN service has ended its grace window.
+        // A notification reply is valid only for the exact active VPN connection.
         if (DnsttVpnService.currentState != "access_code_required" ||
             !DnsttVpnService.isRunning.get() ||
-            DnsttVpnService.activeServerProfileId != profileId) {
-            AccessCodeNotification.cancel(context)
+            DnsttVpnService.activeServerProfileId != profileId ||
+            DnsttVpnService.currentAccessSessionId != sessionId) {
             return
         }
 
@@ -156,6 +165,7 @@ class AccessCodeReplyReceiver : BroadcastReceiver() {
                     .put("deviceId", deviceId)
                     .put("code", code)
                     .put("serverProfileId", profileId)
+                    .put("sessionId", sessionId)
                 connection = (URL("https://etuza-tunnel-plus-web.vercel.app/api/access-redeem")
                     .openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
@@ -176,10 +186,19 @@ class AccessCodeReplyReceiver : BroadcastReceiver() {
                 val responseText = stream?.bufferedReader()?.use { it.readText().take(64 * 1024) }.orEmpty()
                 val envelope = try { JSONObject(responseText) } catch (_: Exception) { JSONObject() }
                 val data = envelope.optJSONObject("json") ?: envelope
-                if (status in 200..299 && data.optBoolean("ok", false)) {
+                if (DnsttVpnService.currentState != "access_code_required" ||
+                    !DnsttVpnService.isRunning.get() ||
+                    DnsttVpnService.activeServerProfileId != profileId ||
+                    DnsttVpnService.currentAccessSessionId != sessionId) {
+                    return@Thread
+                }
+                if (status in 200..299 &&
+                    data.optBoolean("ok", false) &&
+                    data.optString("sessionId") == sessionId) {
                     AccessCodeNotification.showRequired(
                         context,
                         profileId,
+                        sessionId,
                         "Code submitted successfully. ETUZA is checking authorization; your VPN stays connected."
                     )
                 } else {
@@ -187,15 +206,22 @@ class AccessCodeReplyReceiver : BroadcastReceiver() {
                     AccessCodeNotification.showRequired(
                         context,
                         profileId,
+                        sessionId,
                         reason
                     )
                 }
             } catch (error: Exception) {
-                AccessCodeNotification.showRequired(
-                    context,
-                    profileId,
-                    "Could not verify the code: ${error.message ?: error.javaClass.simpleName}. Try again."
-                )
+                if (DnsttVpnService.currentState == "access_code_required" &&
+                    DnsttVpnService.isRunning.get() &&
+                    DnsttVpnService.activeServerProfileId == profileId &&
+                    DnsttVpnService.currentAccessSessionId == sessionId) {
+                    AccessCodeNotification.showRequired(
+                        context,
+                        profileId,
+                        sessionId,
+                        "Could not verify the code: ${error.message ?: error.javaClass.simpleName}. Try again."
+                    )
+                }
             } finally {
                 connection?.disconnect()
                 pendingResult.finish()
