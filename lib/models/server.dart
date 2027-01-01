@@ -112,7 +112,7 @@ class Server {
     return Server(
       name: json['name'] as String? ?? 'Unknown',
       type: (json['engine_id'] as String? ?? tunnelType).trim().toLowerCase(),
-      xrayConfigJson: (() { final cfg = json['engine_config']; if (cfg is Map) return (cfg['config_json'] ?? cfg['configJson'] ?? '').toString(); return (json['xray_config_json'] ?? '').toString(); })(),
+      xrayConfigJson: (() { final cfg = json['engine_config']; if (cfg is Map) { final nested = cfg['config_json'] ?? cfg['configJson']; return nested == null ? jsonEncode(cfg) : nested.toString(); } return (json['xray_config_json'] ?? '').toString(); })(),
       domain: json['nsDomain'] as String? ??
           json['ns_domain'] as String? ??
           json['domain'] as String? ??
