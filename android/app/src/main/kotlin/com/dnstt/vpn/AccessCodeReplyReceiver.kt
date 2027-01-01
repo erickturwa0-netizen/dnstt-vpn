@@ -8,7 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.app.RemoteInput
+import androidx.core.app.RemoteInput
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import java.net.HttpURLConnection
@@ -62,7 +62,7 @@ object AccessCodeNotification {
             PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
         )
-        val remoteInput = androidx.core.app.RemoteInput.Builder(REMOTE_INPUT_KEY)
+        val remoteInput = RemoteInput.Builder(REMOTE_INPUT_KEY)
             .setLabel("Enter ETUZA access code")
             .setAllowFreeFormInput(true)
             .build()
