@@ -163,6 +163,11 @@ class VpnProvider extends ChangeNotifier {
           break;
         case 'access_code_required':
           _accessCodeRequired = true;
+          // The Android VPN foreground service can outlive the Flutter activity.
+          // Rehydrate the visible state when the app is opened again.
+          _status = VpnStatus.connected;
+          _connectedAt ??= DateTime.now();
+          _startStats();
           // Keep the established VPN session alive while the user enters a code.
           _stage = 'ACCESS CODE REQUIRED • 01:30 remaining';
           _lastError = 'Enter a valid ETUZA access code within 90 seconds.';
@@ -170,6 +175,9 @@ class VpnProvider extends ChangeNotifier {
           break;
         case 'access_code_accepted':
           _accessCodeRequired = false;
+          _status = VpnStatus.connected;
+          _connectedAt ??= DateTime.now();
+          _startStats();
           _lastError = null;
           _stage = 'ACCESS CODE ACCEPTED';
           _addLog('ACCESS CODE ACCEPTED: VPN remains connected.');
