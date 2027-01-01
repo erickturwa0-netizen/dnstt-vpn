@@ -170,7 +170,7 @@ class VpnProvider extends ChangeNotifier {
           _startStats();
           // Keep the established VPN session alive while the user enters a code.
           _stage = 'ACCESS CODE REQUIRED • 01:30 remaining';
-          _lastError = 'Enter a valid ETUZA access code within 90 seconds.';
+          _lastError = 'Enter a valid ETUZA access code for this connection within 90 seconds.';
           _addLog('ACCESS CODE REQUIRED: $_lastError');
           break;
         case 'access_code_accepted':
@@ -184,6 +184,7 @@ class VpnProvider extends ChangeNotifier {
           break;
         case 'access_code_timeout':
           _accessCodeRequired = false;
+          _connectedServer = null;
           _status = VpnStatus.disconnected;
           _statsTimer?.cancel();
           _downloadSpeed = 0;
@@ -226,6 +227,7 @@ class VpnProvider extends ChangeNotifier {
         case 'disconnected':
           if (!(_disconnectCompleter?.isCompleted ?? true)) _disconnectCompleter?.complete();
           _disconnectCompleter = null;
+          _accessCodeRequired = false;
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
@@ -267,7 +269,20 @@ class VpnProvider extends ChangeNotifier {
         notifyListeners();
         return false;
       }
-      final policy = await AccessCodeService.checkPolicy(serverProfileId);
+      final sessionId = await _vpnService.getAccessSessionId();
+      if (sessionId == null || sessionId.isEmpty) {
+        _lastError = 'The current VPN connection session could not be verified. Reconnect and request a new code.';
+        _addLog('ACCESS SESSION ERROR: $_lastError');
+        notifyListeners();
+        return false;
+      }
+      final policy = await AccessCodeService.checkPolicy(serverProfileId, sessionId);
+      if (policy['sessionValid'] != true) {
+        _lastError = 'This VPN connection has expired. Disconnect and reconnect to request a fresh code.';
+        _addLog('ACCESS SESSION REJECTED: $_lastError');
+        notifyListeners();
+        return false;
+      }
       final enabled = policy['enabled'] == true;
       final allowed = policy['allowed'] == true;
       if (!enabled || allowed) {
@@ -427,7 +442,11 @@ class VpnProvider extends ChangeNotifier {
       if (serverProfileId == null || serverProfileId.isEmpty) {
         throw Exception('The active VPN server profile could not be recovered. Keep the VPN running and try again.');
       }
-      final expiresAt = await AccessCodeService.redeem(code, serverProfileId);
+      final sessionId = await _vpnService.getAccessSessionId();
+      if (sessionId == null || sessionId.isEmpty) {
+        throw Exception('The active VPN connection session could not be recovered. Reconnect and request a new code.');
+      }
+      final expiresAt = await AccessCodeService.redeem(code, serverProfileId, sessionId);
       _accessCodeRequired = false;
       _lastError = null;
       _stage = expiresAt == null
@@ -484,6 +503,7 @@ class VpnProvider extends ChangeNotifier {
     if (_disconnectCompleter == null || stopped.isCompleted) {
       _status = VpnStatus.disconnected;
       _connectedServer = null;
+      _accessCodeRequired = false;
       _stage = '';
       await NotificationService.showDisconnected();
     }
