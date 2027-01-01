@@ -16,6 +16,17 @@ class EngineModuleService {
         .toList(growable: false);
   }
 
+  /// Returns only verified modules that are wired into the current Custom Configure flow.
+  Future<List<Map<String, dynamic>>> listInstalledForCustomConfigure() async {
+    final modules = await list();
+    return modules
+        .where((item) =>
+            item['customConfigureSupported'] == true &&
+            item['supported'] == true &&
+            item['installed'] == true)
+        .toList(growable: false);
+  }
+
   Future<void> download(String engineId) async {
     await _methods.invokeMethod<bool>(
       'downloadEngineModule',
