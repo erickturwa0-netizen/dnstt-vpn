@@ -447,7 +447,7 @@ class VpnProvider extends ChangeNotifier {
     _logs.clear();
     _addLog('CONNECT REQUESTED: ${server.name}');
     _lastError = null;
-    _stage = 'Connecting DNSTT...';
+    _stage = server.type == 'xray' ? 'Starting Xray core...' : server.type == 'slipstream' ? 'Connecting Slipstream...' : 'Connecting DNSTT...';
     notifyListeners();
     try {
       final prepared = await _vpnService.prepare();
