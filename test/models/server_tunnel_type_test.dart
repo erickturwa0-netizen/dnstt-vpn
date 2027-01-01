@@ -100,7 +100,9 @@ void main() {
         'ssh_password': 'secret',
       });
 
-      expect(server.toJson()['tunnel_type'], 'slipstream');
+      // The app normalizes this to "slipstream" internally, then serializes
+      // the website/API enum so the website can round-trip the profile.
+      expect(server.toJson()['tunnel_type'], 'slipstream_ssh');
       expect(server.toJson()['slipstream_keep_alive_interval'], 5000);
       expect(server.toJson()['slipstream_congestion_control'], 'auto');
       expect(server.toJson()['slipstream_gso'], false);
