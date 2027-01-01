@@ -117,9 +117,20 @@ jobs:
       - name: Install pinned Android NDK versions
         run: |
           set -euo pipefail
+          # sdkmanager closes stdin once it has accepted the licenses. With
+          # pipefail enabled, the resulting SIGPIPE from `yes` falsely fails
+          # the step even when sdkmanager succeeds. Capture sdkmanager's exit
+          # status separately while allowing the input producer to stop early.
+          set +o pipefail
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --channel=0 --install \
             "ndk;27.2.12479018" \
             "ndk;29.0.14206865"
+          sdkmanager_status=${PIPESTATUS[1]}
+          set -o pipefail
+          if [ "$sdkmanager_status" -ne 0 ]; then
+            echo "sdkmanager failed with exit code $sdkmanager_status"
+            exit "$sdkmanager_status"
+          fi
           test -d "$ANDROID_HOME/ndk/27.2.12479018"
           test -d "$ANDROID_HOME/ndk/29.0.14206865"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
