@@ -1,6 +1,5 @@
 package com.dnstt.vpn
 
-import android.app.BroadcastReceiver
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -86,7 +85,7 @@ object AccessCodeNotification {
             .setOnlyAlertOnce(false)
             .addAction(replyAction)
             .build()
-        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        try { NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification) } catch (_: SecurityException) { }
     }
 
     fun showAccepted(context: Context) {
@@ -110,7 +109,7 @@ object AccessCodeNotification {
             .setAutoCancel(true)
             .setOngoing(false)
             .build()
-        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        try { NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification) } catch (_: SecurityException) { }
     }
 
     fun cancel(context: Context) {
