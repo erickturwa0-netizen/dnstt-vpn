@@ -6,6 +6,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.etuza.engine.api.IEtuzaEngine
+import com.dnstt.vpn.EngineModuleInstaller
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetSocketAddress
@@ -141,6 +142,8 @@ class SlipstreamEngineService : Service() {
             .put("gso", gso)
 
         return try {
+            // Keep the Rust/PicoQUIC library in :slipstream_engine, away from the UI process.
+            EngineModuleInstaller.ensureLoaded(applicationContext, "slipstream", loadLibrary = true)
             val handle = SlipstreamNative.nativeStart(config.toString())
             if (handle == 0L) throw IllegalStateException("Could not create the native Slipstream engine.")
             nativeHandle = handle
@@ -164,6 +167,11 @@ class SlipstreamEngineService : Service() {
             engineLastError = ""
             Log.i(TAG, "Native Slipstream engine started on 127.0.0.1:$port")
             true
+        } catch (error: LinkageError) {
+            engineLastError = "Slipstream native engine could not be loaded: ${error.message ?: error.javaClass.simpleName}"
+            Log.e(TAG, "Slipstream native linkage failed: $engineLastError", error)
+            stopClient()
+            false
         } catch (error: Exception) {
             engineLastError = error.message ?: error.javaClass.simpleName
             Log.e(TAG, "Native Slipstream startup failed: $engineLastError", error)
@@ -200,7 +208,9 @@ class SlipstreamEngineService : Service() {
         val current = nativeHandle
         nativeHandle = 0L
         if (current != 0L) {
-            try { SlipstreamNative.nativeStop(current) } catch (error: Exception) {
+            try { SlipstreamNative.nativeStop(current) } catch (error: LinkageError) {
+                Log.e(TAG, "Slipstream native stop linkage warning: ${error.message}", error)
+            } catch (error: Exception) {
                 Log.w(TAG, "Slipstream stop warning: ${error.message}")
             }
         }
