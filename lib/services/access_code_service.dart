@@ -72,6 +72,9 @@ class AccessCodeService {
             'Access code rejected. Check the code and try again.',
       );
     }
+    if (data['sessionBound'] != true || data['sessionId'] != sessionId) {
+      throw Exception('The code was not authorized for this VPN connection. Reconnect and request a new code.');
+    }
 
     final expiry = data['expiresAt']?.toString();
     if (expiry == null || expiry.isEmpty) return null;
