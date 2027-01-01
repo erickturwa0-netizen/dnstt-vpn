@@ -42,7 +42,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (submitting || !dialogRouteOpen || vpn.stage != 'ACCESS CODE ACCEPTED') return;
       dialogRouteOpen = false;
       if (mounted) {
-        Navigator.of(context, rootNavigator: true).maybePop();
+        Navigator.of(context, rootNavigator: true).pop();
       }
     }
     vpn.addListener(closeWhenBackgroundCodeIsAccepted);
