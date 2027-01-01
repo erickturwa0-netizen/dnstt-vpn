@@ -33,8 +33,8 @@ class EngineModuleClient private constructor(
                 "xray" -> "com.etuza.tunnelplus.engine.xray.XrayEngineService"
                 else -> throw IllegalArgumentException("Unsupported ETUZA engine: $engineId")
             }
-            // Xray loads its gomobile library only inside the isolated :xray_engine process.
-            if (normalizedId != "xray") EngineModuleInstaller.ensureLoaded(appContext, normalizedId)
+            // Native libraries are loaded by their isolated engine service process,
+            // never by the main application process.
             val serviceClass = Class.forName(serviceClassName).asSubclass(Service::class.java)
             val latch = CountDownLatch(1)
             var connected: IEtuzaEngine? = null
