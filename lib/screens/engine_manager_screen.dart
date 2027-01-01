@@ -49,7 +49,7 @@ class _EngineManagerScreenState extends State<EngineManagerScreen> {
       await _service.download(id);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('$id module downloaded, verified and loaded.')),
+        SnackBar(content: Text('$id module downloaded and verified.')),
       );
       await _refresh();
     } on PlatformException catch (error) {
