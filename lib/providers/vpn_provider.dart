@@ -126,7 +126,7 @@ class VpnProvider extends ChangeNotifier {
 
   void _markTunnelConnected() {
     _accessCodeRequired = false;
-    _stage = _connectedServer?.type == 'slipstream' ? 'Slipstream QUIC + SSH + SOCKS5 tunnel established' : 'DNSTT UDP + SSH + SOCKS5 tunnel established';
+    _stage = _connectedServer?.type == 'xray' ? 'Xray core tunnel established' : _connectedServer?.type == 'slipstream' ? 'Slipstream QUIC + SSH + SOCKS5 tunnel established' : 'DNSTT UDP + SSH + SOCKS5 tunnel established';
     _status = VpnStatus.connected;
     _connectedAt = DateTime.now();
     final activeServer = _connectedServer;
