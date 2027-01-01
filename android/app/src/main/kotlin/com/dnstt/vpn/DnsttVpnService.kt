@@ -2532,6 +2532,14 @@ class DnsttVpnService : VpnService() {
             reportUsage("connected", 0L, 0L)
             emitState("tunnel_started")
             beginAccessPolicyMonitoring()
+        } catch (error: LinkageError) {
+            if (!isConnectionActive(generation)) {
+                emitLog("INFO", "Connection attempt cancelled; no reconnect will be started")
+                return
+            }
+            emitLog("ERROR", "$stage native engine linkage failed: ${error.message ?: error.javaClass.simpleName}")
+            emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
+            disconnect()
         } catch (e: Exception) {
             if (!isConnectionActive(generation)) {
                 emitLog("INFO", "Connection attempt cancelled; no reconnect will be started")
@@ -2555,7 +2563,7 @@ class DnsttVpnService : VpnService() {
         val useDohForAppDns = false
         val isSlipstreamSsh = tunnelType.equals("slipstream", ignoreCase = true) && slipstreamConnectionMethod == "ssh"
         if (!rustTunEngine.start(duplicateFd, activeMtu, proxyHost, proxyPort, useDohForAppDns, isSlipstreamSsh)) {
-            throw IllegalStateException("Rust TUN-to-SOCKS5 engine failed to start")
+            throw IllegalStateException(rustTunEngine.lastError ?: "Rust TUN-to-SOCKS5 engine failed to start")
         }
         startTrafficStats()
         emitLog(
