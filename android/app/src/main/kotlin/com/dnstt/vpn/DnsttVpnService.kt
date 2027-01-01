@@ -355,7 +355,7 @@ class DnsttVpnService : VpnService() {
         val profileId = serverProfileId?.takeIf {
             it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
         } ?: return false
-        val sessionUrl = URL("https://etuza-tunnel-plus-web.vercel.app/api/access-session")
+        val sessionUrl = URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy")
         val payload = JSONObject()
             .put("deviceId", deviceId)
             .put("serverProfileId", profileId)
