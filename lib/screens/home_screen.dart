@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/vpn_provider.dart';
 import '../widgets/network_logo.dart';
+import '../models/server.dart';
 import '../providers/server_provider.dart';
+import 'engine_manager_screen.dart';
 
 const _bg = Color(0xFF050D09);
 const _panel = Color(0xFF0D1D17);
@@ -33,6 +35,43 @@ class _HomeScreenState extends State<HomeScreen> {
       ? '${(mb / 1024).toStringAsFixed(2)} GB'
       : '${mb.toStringAsFixed(1)} MB';
 
+  Future<void> _connectWithEngineCheck(Server server) async {
+    final vpn = context.read<VpnProvider>();
+    vpn.clearEngineAvailabilityPrompt();
+    await vpn.connect(server);
+    if (!mounted || vpn.missingEngineId == null) return;
+
+    final canDownload = vpn.canDownloadMissingEngine;
+    final engineName = vpn.missingEngineName ?? 'Engine';
+    final message = vpn.engineAvailabilityMessage ?? 'Engine hii haipatikani.';
+    final openManager = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: _panel,
+        title: Text(canDownload ? 'Engine haijapakuliwa' : 'Engine haitumiki bado',
+          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+        content: Text(message, style: const TextStyle(color: _muted, height: 1.4)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('CLOSE'),
+          ),
+          if (canDownload)
+            FilledButton.icon(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              icon: const Icon(Icons.download),
+              label: Text('DOWNLOAD ' + engineName.toUpperCase()),
+            ),
+        ],
+      ),
+    );
+    vpn.clearEngineAvailabilityPrompt();
+    if (openManager == true && mounted) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => const EngineManagerScreen()),
+      );
+    }
+  }
   Future<void> _showAccessCodeDialog(VpnProvider vpn) async {
     final controller = TextEditingController();
     String? errorText;
@@ -472,7 +511,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 );
                                 return;
                               }
-                              await context.read<VpnProvider>().connect(selected);
+                              await _connectWithEngineCheck(selected);
                             },
                             child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                               Icon(
