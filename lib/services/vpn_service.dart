@@ -83,6 +83,17 @@ class VpnService {
     }
   }
 
+  Future<String?> getActiveServerProfileId() async {
+    try {
+      final value = await _method.invokeMethod<String>('getActiveServerProfileId');
+      final id = value?.trim() ?? '';
+      return id.isEmpty ? null : id;
+    } on PlatformException catch (error) {
+      debugPrint('Active VPN profile lookup failed: ' + (error.message ?? 'unknown error'));
+      return null;
+    }
+  }
+
   Future<bool> openBatterySettings() async {
     try {
       return await _method.invokeMethod<bool>('openBatterySettings') ?? false;
