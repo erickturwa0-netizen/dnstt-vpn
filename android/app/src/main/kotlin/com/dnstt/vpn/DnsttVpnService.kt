@@ -39,7 +39,7 @@ class DnsttVpnService : VpnService() {
         const val TAG = "DnsttVpnService"
         const val NOTIFICATION_CHANNEL_ID = "dnstt_vpn_channel_v2"
         const val NOTIFICATION_ID = 1
-        const val ACCESS_CODE_GRACE_MS = 90_000L
+        const val ACCESS_CODE_ENTRY_WINDOW_MS = 90_000L
         const val SUPABASE_USAGE_ENDPOINT = "https://vfdiuratrukfsubwldaq.supabase.co/functions/v1/usage-event"
         const val SUPABASE_USAGE_PUBLISHABLE_KEY = "sb_publishable_t_cOZ0Z0Z9QlIRQF-2YaLA_xJvLHxc8"
 
@@ -50,6 +50,7 @@ class DnsttVpnService : VpnService() {
         var isRunning = AtomicBoolean(false)
         @Volatile var currentState: String = "disconnected"
         @Volatile var activeServerProfileId: String? = null
+        @Volatile var currentAccessSessionId: String? = null
         var stateCallback: ((String) -> Unit)? = null
         private val usageExecutor = Executors.newSingleThreadExecutor { task ->
             Thread(task, "EtuzaUsageReporter").apply { isDaemon = true }
@@ -179,6 +180,7 @@ class DnsttVpnService : VpnService() {
     private var serverProfileId: String? = null
     @Volatile private var accessCodeGateEnabled: Boolean = false
     @Volatile private var usageSessionId: String? = null
+    @Volatile private var accessSessionId: String? = null
 
     private fun scheduleConfigExpiry(expiryMillis: Long): Boolean {
         expiryRunnable?.let { expiryHandler.removeCallbacks(it) }
@@ -234,6 +236,8 @@ class DnsttVpnService : VpnService() {
                 activeServerProfileId = serverProfileId
                 accessCodeGateEnabled = intent.getBooleanExtra("access_code_required", false)
                 usageSessionId = UUID.randomUUID().toString()
+                accessSessionId = null
+                currentAccessSessionId = null
                 accessGracePending = false
                 hasValidAccessGrant = false
                 sshHost = intent.getStringExtra("ssh_host")?.takeIf { it.isNotBlank() } ?: (intent.getStringExtra("domain") ?: "")
@@ -292,15 +296,13 @@ class DnsttVpnService : VpnService() {
     }
 
     private fun beginAccessPolicyMonitoring() {
-        // The server list is cached on-device and may be stale after an admin
-        // changes its toggle. Always verify the live policy for website-managed
-        // UUID profiles. A failed check never blocks the tunnel: OFF remains
-        // open access, including when the phone has no internet connection.
+        // This is invoked only after emitState("tunnel_started"), so the server's
+        // ten-second grace timer starts after the VPN tunnel is actually connected.
         if (!accessCodeGateEnabled) {
             emitLog("INFO", "Cached Access Code Gate is OFF; checking the live website policy for recent admin changes")
         }
-        // Only website-managed Supabase profiles have UUIDs and access-gate policies.
-        // Custom profiles are local and must never be blocked by the website gate.
+        // Website-managed UUID profiles are checked against the live per-server policy.
+        // Custom/local profiles never enter the website access-code flow.
         val profileId = serverProfileId
         if (profileId.isNullOrBlank() || !profileId.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) {
             accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
@@ -315,10 +317,96 @@ class DnsttVpnService : VpnService() {
         lastKnownPolicyEnabled = null
         accessPolicyFailures = 0
         val deviceId = getAccessDeviceId(this)
-        Thread({ evaluateAccessPolicy(deviceId) }, "EtuzaAccessPolicy").apply {
+        val sessionId = usageSessionId ?: UUID.randomUUID().toString().also { usageSessionId = it }
+        accessSessionId = sessionId
+        currentAccessSessionId = sessionId
+        Thread({ registerAccessSessionAndBeginPolicy(deviceId, sessionId) }, "EtuzaAccessSession").apply {
             isDaemon = true
             start()
         }
+    }
+
+    private fun registerAccessSessionAndBeginPolicy(deviceId: String, sessionId: String) {
+        if (!shouldRun.get() || usageSessionId != sessionId) return
+        if (registerAccessSession(deviceId, sessionId)) {
+            if (!shouldRun.get() || usageSessionId != sessionId) return
+            emitLog("INFO", "VPN access session registered; checking the ten-second server grace period")
+            evaluateAccessPolicy(deviceId)
+        } else {
+            emitLog("WARN", "Could not register the active VPN access session yet; keeping the tunnel connected and retrying")
+            scheduleAccessSessionRegistrationRetry(deviceId, sessionId, 10_000L)
+        }
+    }
+
+    private fun scheduleAccessSessionRegistrationRetry(deviceId: String, sessionId: String, delayMillis: Long) {
+        accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
+        val task = Runnable {
+            if (!shouldRun.get() || usageSessionId != sessionId) return@Runnable
+            Thread({ registerAccessSessionAndBeginPolicy(deviceId, sessionId) }, "EtuzaAccessSessionRetry").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        accessPolicyRunnable = task
+        accessPolicyHandler.postDelayed(task, delayMillis.coerceAtLeast(1_000L))
+    }
+
+    private fun registerAccessSession(deviceId: String, sessionId: String): Boolean {
+        val profileId = serverProfileId?.takeIf {
+            it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
+        } ?: return false
+        val sessionUrl = URL("https://etuza-tunnel-plus-web.vercel.app/api/access-session")
+        val payload = JSONObject()
+            .put("deviceId", deviceId)
+            .put("serverProfileId", profileId)
+            .put("sessionId", sessionId)
+        val routes = mutableListOf<Pair<String, android.net.Network?>>()
+        underlyingInternetNetworks().take(2).forEachIndexed { index, network ->
+            routes.add("physical network ${index + 1}" to network)
+        }
+        if (hasActiveSshSocksTunnel()) routes.add("VPN local SOCKS5 fallback" to null)
+
+        for ((index, route) in routes.withIndex()) {
+            val (routeLabel, network) = route
+            var connection: HttpURLConnection? = null
+            try {
+                connection = if (network == null) {
+                    openConnectionThroughVpnTunnel(sessionUrl)
+                } else {
+                    network.openConnection(sessionUrl) as HttpURLConnection
+                }
+                connection.apply {
+                    requestMethod = "POST"
+                    connectTimeout = 12_000
+                    readTimeout = 12_000
+                    doOutput = true
+                    useCaches = false
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Cache-Control", "no-store")
+                    setRequestProperty("Connection", "close")
+                }
+                connection.outputStream.use { output ->
+                    output.write(payload.toString().toByteArray(Charsets.UTF_8))
+                }
+                val status = connection.responseCode
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                val responseText = stream?.bufferedReader()?.use { it.readText().take(64 * 1024) }.orEmpty()
+                val envelope = try { JSONObject(responseText) } catch (_: Exception) { JSONObject() }
+                val data = envelope.optJSONObject("json") ?: envelope
+                if (status in 200..299 &&
+                    data.optBoolean("ok", false) &&
+                    data.optString("sessionId") == sessionId) {
+                    return true
+                }
+                emitLog("WARN", "VPN access-session registration via $routeLabel failed (HTTP $status): ${data.optString("error", "invalid session response")}")
+            } catch (error: Exception) {
+                emitLog("WARN", "VPN access-session registration route ${index + 1} failed: ${error.message}")
+            } finally {
+                connection?.disconnect()
+            }
+        }
+        return false
     }
 
     private fun scheduleAccessPolicyCheck(deviceId: String, delayMillis: Long) {
@@ -378,9 +466,13 @@ class DnsttVpnService : VpnService() {
         val profileId = serverProfileId?.takeIf {
             it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
         } ?: throw IllegalStateException("Server profile ID is missing or invalid")
+        val sessionId = accessSessionId?.takeIf {
+            it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
+        } ?: throw IllegalStateException("Active VPN access session is missing")
         val encodedId = java.net.URLEncoder.encode(deviceId, "UTF-8")
         val encodedProfileId = java.net.URLEncoder.encode(profileId, "UTF-8")
-        val policyUrl = URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId&serverProfileId=$encodedProfileId")
+        val encodedSessionId = java.net.URLEncoder.encode(sessionId, "UTF-8")
+        val policyUrl = URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId&serverProfileId=$encodedProfileId&sessionId=$encodedSessionId")
         // This is a control-plane request, not user traffic. Prefer the physical
         // mobile/Wi-Fi network so an unhealthy SSH session cannot block its own
         // recovery or access-policy validation. The active local proxy is fallback only.
@@ -422,7 +514,7 @@ class DnsttVpnService : VpnService() {
                 val policy = envelope.optJSONObject("json") ?: envelope
 
                 // An API/backend error is not proof that the administrator enabled the gate.
-                if (policy.has("error") || !policy.has("enabled") || !policy.has("allowed")) {
+                if (policy.has("error") || !policy.has("enabled") || !policy.has("allowed") || !policy.has("sessionValid")) {
                     throw java.io.IOException(
                         policy.optString("error", "Incomplete access policy response")
                     )
@@ -455,6 +547,12 @@ class DnsttVpnService : VpnService() {
         }
         if (!shouldRun.get()) return
         accessPolicyFailures = 0
+
+        if (!policy.optBoolean("sessionValid", false) || policy.optString("sessionId", accessSessionId.orEmpty()) != accessSessionId) {
+            emitLog("ERROR", "The website rejected this VPN connection session; disconnecting to prevent reuse of an old access code")
+            disconnect()
+            return
+        }
 
         val enabled = policy.optBoolean("enabled", false)
         val allowed = policy.optBoolean("allowed", false)
@@ -539,12 +637,13 @@ class DnsttVpnService : VpnService() {
         if (!shouldRun.get()) return
         if (!accessGracePending) {
             accessGracePending = true
-            emitLog("WARN", "Access Code Gate is ON. VPN remains connected for 90 seconds while waiting for a one-time code.")
+            emitLog("WARN", "VPN has completed the ten-second server grace period. A one-time code is now required; you have 90 seconds to enter it for this connection.")
             emitState("access_code_required")
             AccessCodeNotification.showRequired(
                 this,
                 serverProfileId.orEmpty(),
-                "Enter the one-time access code within 90 seconds. VPN stays connected while you enter it."
+                accessSessionId.orEmpty(),
+                "VPN connected for 10 seconds. Enter the one-time access code within 90 seconds; it applies to this connection only."
             )
             val deadline = Runnable {
                 if (!shouldRun.get() || !accessGracePending || hasValidAccessGrant) return@Runnable
@@ -555,7 +654,7 @@ class DnsttVpnService : VpnService() {
                 emitState("access_code_timeout")
             }
             accessGraceRunnable = deadline
-            accessPolicyHandler.postDelayed(deadline, ACCESS_CODE_GRACE_MS)
+            accessPolicyHandler.postDelayed(deadline, ACCESS_CODE_ENTRY_WINDOW_MS)
         }
         // Poll during grace so a redeemed code is detected without restarting VPN.
         scheduleAccessPolicyCheck(deviceId, 5_000L)
@@ -2663,6 +2762,8 @@ class DnsttVpnService : VpnService() {
         connectionGeneration.incrementAndGet()
         shouldRun.set(false)
         activeServerProfileId = null
+        accessSessionId = null
+        currentAccessSessionId = null
         val worker = connectThread
         connectThread = null
         if (worker != null && worker !== Thread.currentThread()) worker.interrupt()
