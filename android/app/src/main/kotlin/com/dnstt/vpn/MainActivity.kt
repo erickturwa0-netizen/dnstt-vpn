@@ -210,7 +210,7 @@ class MainActivity : FlutterActivity() {
                                     EngineModuleInstaller.ensureLoaded(
                                         applicationContext,
                                         engineId,
-                                        loadLibrary = engineId != "xray"
+                                        loadLibrary = false
                                     ) { progress ->
                                         runOnUiThread {
                                             engineEventSink?.success(mapOf(
