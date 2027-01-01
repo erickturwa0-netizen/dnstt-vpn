@@ -450,7 +450,7 @@ class VpnProvider extends ChangeNotifier {
       _accessCodeRequired = false;
       _lastError = null;
       _stage = expiresAt == null
-          ? 'Access code accepted; reconnecting'
+          ? 'Access code accepted; connection active'
           : 'Access accepted until ${expiresAt.toLocal()}';
       notifyListeners();
       _addLog('ACCESS CODE ACCEPTED: current VPN session continues without disconnecting');
