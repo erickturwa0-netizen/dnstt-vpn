@@ -37,6 +37,15 @@ class _HomeScreenState extends State<HomeScreen> {
     final controller = TextEditingController();
     String? errorText;
     bool submitting = false;
+    bool dialogRouteOpen = true;
+    void closeWhenBackgroundCodeIsAccepted() {
+      if (submitting || !dialogRouteOpen || vpn.stage != 'ACCESS CODE ACCEPTED') return;
+      dialogRouteOpen = false;
+      if (mounted) {
+        Navigator.of(context, rootNavigator: true).maybePop();
+      }
+    }
+    vpn.addListener(closeWhenBackgroundCodeIsAccepted);
     try {
       await showDialog<void>(
         context: context,
@@ -112,6 +121,8 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     } finally {
+      dialogRouteOpen = false;
+      vpn.removeListener(closeWhenBackgroundCodeIsAccepted);
       controller.dispose();
     }
   }
