@@ -39,7 +39,7 @@ class DnsttVpnService : VpnService() {
         const val TAG = "DnsttVpnService"
         const val NOTIFICATION_CHANNEL_ID = "dnstt_vpn_channel_v2"
         const val NOTIFICATION_ID = 1
-        const val ACCESS_CODE_GRACE_MS = 30_000L
+        const val ACCESS_CODE_GRACE_MS = 10_000L
         const val SUPABASE_USAGE_ENDPOINT = "https://vfdiuratrukfsubwldaq.supabase.co/functions/v1/usage-event"
         const val SUPABASE_USAGE_PUBLISHABLE_KEY = "sb_publishable_t_cOZ0Z0Z9QlIRQF-2YaLA_xJvLHxc8"
 
@@ -457,6 +457,7 @@ class DnsttVpnService : VpnService() {
         val enabled = policy.optBoolean("enabled", false)
         val allowed = policy.optBoolean("allowed", false)
         if (!enabled) {
+            val accessPromptWasPending = accessGracePending
             accessGraceRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
             accessGraceRunnable = null
             accessGracePending = false
@@ -467,6 +468,10 @@ class DnsttVpnService : VpnService() {
             if (shouldLogDisabled) {
                 emitLog("INFO", "Website access-code requirement is OFF; no code is needed")
             }
+            if (accessPromptWasPending) {
+                AccessCodeNotification.showAccepted(this)
+                emitState("access_code_accepted")
+            }
             // Recheck periodically so an administrator can enable the gate while
             // this VPN session is already connected.
             scheduleAccessPolicyCheck(deviceId, 15_000L)
@@ -475,11 +480,16 @@ class DnsttVpnService : VpnService() {
 
         lastKnownPolicyEnabled = true
         if (allowed) {
+            val accessPromptWasPending = accessGracePending
             lastLoggedGraceBucket = -1
             accessGraceRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
             accessGraceRunnable = null
             hasValidAccessGrant = true
             accessGracePending = false
+            if (accessPromptWasPending) {
+                AccessCodeNotification.showAccepted(this)
+                emitState("access_code_accepted")
+            }
             val expiryText = policy.optString("expiresAt", "")
             val expiryMillis = try {
                 // Supabase JSONB timestamptz uses ISO-8601 with an explicit UTC
@@ -527,11 +537,16 @@ class DnsttVpnService : VpnService() {
         if (!shouldRun.get()) return
         if (!accessGracePending) {
             accessGracePending = true
-            emitLog("WARN", "Access Code Gate is ON. VPN remains connected for 30 seconds while waiting for a one-time code.")
+            emitLog("WARN", "Access Code Gate is ON. VPN remains connected for 10 seconds while waiting for a one-time code.")
             emitState("access_code_required")
+            AccessCodeNotification.showRequired(
+                this,
+                serverProfileId.orEmpty(),
+                "Enter the one-time access code within 10 seconds. VPN stays connected while you enter it."
+            )
             val deadline = Runnable {
                 if (!shouldRun.get() || !accessGracePending || hasValidAccessGrant) return@Runnable
-                emitLog("WARN", "Access code was not accepted within 30 seconds; disconnecting VPN")
+                emitLog("WARN", "Access code was not accepted within 10 seconds; disconnecting VPN")
                 accessGracePending = false
                 accessGraceRunnable = null
                 disconnect()
@@ -2655,6 +2670,7 @@ class DnsttVpnService : VpnService() {
         connectingSlipstreamBridge = null
         try { pendingBridge?.stopClient() } catch (_: Exception) {}
 
+        AccessCodeNotification.cancel(this)
         expiryRunnable?.let { expiryHandler.removeCallbacks(it) }
         expiryRunnable = null
         accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
