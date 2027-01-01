@@ -2538,7 +2538,7 @@ class DnsttVpnService : VpnService() {
                 xrayEngineClient = client
                 val started = client.remote.startXray(xrayConfigJson, establishedTun)
                 if (!started || !client.remote.isRunning()) {
-                    val detail = try { client.remote.lastError } catch (_: Exception) { "" }
+                    val detail = try { client.remote.getLastError() } catch (_: Exception) { "" }
                     client.close()
                     xrayEngineClient = null
                     throw IllegalStateException(detail.ifBlank { "Xray core did not start successfully." })
