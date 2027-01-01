@@ -470,6 +470,11 @@ class MainActivity : FlutterActivity() {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    private fun sha256(data: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(data)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
     @Suppress("DEPRECATION")
     private fun packageSigningDigests(info: android.content.pm.PackageInfo): Set<String> {
         val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
