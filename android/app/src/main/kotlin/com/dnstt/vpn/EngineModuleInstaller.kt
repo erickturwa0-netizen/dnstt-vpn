@@ -117,7 +117,7 @@ object EngineModuleInstaller {
                         out.fd.sync()
                     }
                 }
-                verifyEntrySigner(context, entry.codeSigners?.flatMap { it.certPath.certificates } ?: emptyList())
+                verifyEntrySigner(context, entry.codeSigners?.flatMap { it.signerCertPath.certificates } ?: emptyList())
             }
             require(sha256(temporary) == libraryDigest) { "The extracted $id native library checksum is invalid." }
             require(isElfSharedObject(temporary, abi)) { "The $id module is not a valid $abi ELF shared library." }
@@ -267,7 +267,7 @@ object EngineModuleInstaller {
                     val buffer = ByteArray(32 * 1024)
                     while (input.read(buffer) >= 0) { /* Force JAR signature verification. */ }
                 }
-                verifyEntrySigner(context, entry.codeSigners?.flatMap { it.certPath.certificates } ?: emptyList())
+                verifyEntrySigner(context, entry.codeSigners?.flatMap { it.signerCertPath.certificates } ?: emptyList())
                 count++
             }
         }
@@ -307,7 +307,8 @@ object EngineModuleInstaller {
     private fun sha256(data: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
 
-    private fun isElfSharedObject(file: File, abi: String): Boolean = try {
+    private fun isElfSharedObject(file: File, abi: String): Boolean {
+        return try {
         val header = ByteArray(20)
         FileInputStream(file).use { stream ->
             var read = 0
