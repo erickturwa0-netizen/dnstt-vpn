@@ -94,6 +94,17 @@ class VpnService {
     }
   }
 
+  Future<String?> getAccessSessionId() async {
+    try {
+      final value = await _method.invokeMethod<String>('getAccessSessionId');
+      final id = value?.trim() ?? '';
+      return id.isEmpty ? null : id;
+    } on PlatformException catch (error) {
+      debugPrint('Active VPN access session lookup failed: ${error.message}');
+      return null;
+    }
+  }
+
   Future<bool> openBatterySettings() async {
     try {
       return await _method.invokeMethod<bool>('openBatterySettings') ?? false;
