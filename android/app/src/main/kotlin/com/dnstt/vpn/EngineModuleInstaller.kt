@@ -247,7 +247,7 @@ object EngineModuleInstaller {
                 "supported" to supported,
                 "installed" to installed,
                 // Only engines with a complete Custom Configure -> VPN service path are selectable.
-                "customConfigureSupported" to (id == "dnstt" || id == "slipstream"),
+                "customConfigureSupported" to item.optBoolean("customConfigureSupported", false),
                 "note" to item.optString("note", ""),
                 "abi" to (supportedAbi() ?: "")
             )
