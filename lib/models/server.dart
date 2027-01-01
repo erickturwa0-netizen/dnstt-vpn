@@ -165,7 +165,7 @@ class Server {
         'name': name,
         'tunnel_type': type == 'dnstt' ? 'dnstt_ssh' : type == 'slipstream' ? 'slipstream_ssh' : 'engine_custom',
         'engine_id': type,
-        'engine_config': if (xrayConfigJson.isNotEmpty) {'config_json': xrayConfigJson} else <String, dynamic>{},
+        'engine_config': xrayConfigJson.isNotEmpty ? {'config_json': xrayConfigJson} : <String, dynamic>{},
         'type': type,
         'domain': domain,
         'pubkey': pubkey,
