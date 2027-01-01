@@ -1,5 +1,7 @@
 package com.dnstt.vpn
 
+// ETUZA v667 notification reply is restricted to the active VPN profile.
+
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
