@@ -10,31 +10,54 @@ class RustTunEngine {
     @Volatile
     private var running = false
 
+    @Volatile
+    var lastError: String? = null
+        private set
+
     companion object {
         private const val TAG = "RustTunEngine"
 
+        @Volatile
+        private var libraryLoadError: String? = null
+
         init {
-            System.loadLibrary("etuza_tun2socks")
+            // A missing ABI-specific library must not crash the entire VPN service
+            // during object construction. Preserve the error and report it when
+            // the packet engine is actually started.
+            try {
+                System.loadLibrary("etuza_tun2socks")
+            } catch (error: LinkageError) {
+                libraryLoadError = "Rust TUN native library could not be loaded: ${error.message ?: error.javaClass.simpleName}"
+                Log.e(TAG, libraryLoadError!!, error)
+            }
         }
     }
 
     @Synchronized
     fun start(tunFd: Int, mtu: Int, socksHost: String, socksPort: Int, dnsOverHttps: Boolean, slipstreamSsh: Boolean = false): Boolean {
         if (running) {
-            Log.w(TAG, "Rust TUN engine is already running")
+            lastError = "Rust TUN engine is already running."
+            Log.w(TAG, lastError!!)
+            return false
+        }
+        libraryLoadError?.let {
+            lastError = it
             return false
         }
         val result = try {
             nativeStart(tunFd, mtu, socksHost, socksPort, if (dnsOverHttps) 1 else 0, if (slipstreamSsh) 1 else 0)
         } catch (error: Throwable) {
-            Log.e(TAG, "Native Rust engine start failed", error)
+            lastError = "Native Rust engine start failed: ${error.message ?: error.javaClass.simpleName}"
+            Log.e(TAG, lastError!!, error)
             return false
         }
         if (result != 0) {
-            Log.e(TAG, "Native Rust engine rejected startup: code=$result")
+            lastError = "Native Rust engine rejected startup with code $result."
+            Log.e(TAG, lastError!!)
             return false
         }
         running = true
+        lastError = null
         return true
     }
 
@@ -51,7 +74,7 @@ class RustTunEngine {
 
     fun stats(): LongArray {
         return try {
-            nativeStats()
+            if (libraryLoadError != null) longArrayOf(0L, 0L) else nativeStats()
         } catch (error: Throwable) {
             Log.w(TAG, "Could not read Rust engine counters", error)
             longArrayOf(0L, 0L)
