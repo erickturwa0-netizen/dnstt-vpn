@@ -164,9 +164,15 @@ class VpnProvider extends ChangeNotifier {
         case 'access_code_required':
           _accessCodeRequired = true;
           // Keep the established VPN session alive while the user enters a code.
-          _stage = 'ACCESS CODE REQUIRED • 01:30 remaining';
-          _lastError = 'Enter a valid ETUZA access code within 90 seconds.';
+          _stage = 'ACCESS CODE REQUIRED • 00:10 remaining';
+          _lastError = 'Enter a valid ETUZA access code within 10 seconds.';
           _addLog('ACCESS CODE REQUIRED: $_lastError');
+          break;
+        case 'access_code_accepted':
+          _accessCodeRequired = false;
+          _lastError = null;
+          _stage = 'ACCESS CODE ACCEPTED';
+          _addLog('ACCESS CODE ACCEPTED: VPN remains connected.');
           break;
         case 'access_code_timeout':
           _accessCodeRequired = false;
