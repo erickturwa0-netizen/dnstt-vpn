@@ -265,6 +265,9 @@ class MainActivity : FlutterActivity() {
                     "getActiveServerProfileId" -> {
                         result.success(DnsttVpnService.activeServerProfileId)
                     }
+                    "getAccessSessionId" -> {
+                        result.success(DnsttVpnService.currentAccessSessionId)
+                    }
                     "getHardwareId" -> {
                         val androidId = android.provider.Settings.Secure.getString(
                             contentResolver,
