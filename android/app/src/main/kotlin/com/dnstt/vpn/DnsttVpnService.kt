@@ -49,6 +49,7 @@ class DnsttVpnService : VpnService() {
 
         var isRunning = AtomicBoolean(false)
         @Volatile var currentState: String = "disconnected"
+        @Volatile var activeServerProfileId: String? = null
         var stateCallback: ((String) -> Unit)? = null
         private val usageExecutor = Executors.newSingleThreadExecutor { task ->
             Thread(task, "EtuzaUsageReporter").apply { isDaemon = true }
@@ -230,6 +231,7 @@ class DnsttVpnService : VpnService() {
                 dnsttPort = dnsttLocal.substringAfterLast(':', "2222").toIntOrNull()?.coerceIn(1024, 65535) ?: 2222
                 serverName = intent.getStringExtra("server_name") ?: "ETUZA server"
                 serverProfileId = intent.getStringExtra("server_profile_id")
+                activeServerProfileId = serverProfileId
                 accessCodeGateEnabled = intent.getBooleanExtra("access_code_required", false)
                 usageSessionId = UUID.randomUUID().toString()
                 accessGracePending = false
@@ -2660,6 +2662,7 @@ class DnsttVpnService : VpnService() {
         // prevents a late SSH/QUIC success from reviving a user-cancelled tunnel.
         connectionGeneration.incrementAndGet()
         shouldRun.set(false)
+        activeServerProfileId = null
         val worker = connectThread
         connectThread = null
         if (worker != null && worker !== Thread.currentThread()) worker.interrupt()
