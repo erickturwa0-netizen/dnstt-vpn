@@ -6,6 +6,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.etuza.engine.api.IEtuzaEngine
+import com.dnstt.vpn.EngineModuleInstaller
 import mobile.Mobile
 
 class DnsttEngineService : Service() {
@@ -34,6 +35,8 @@ class DnsttEngineService : Service() {
                 return false
             }
             return try {
+                // Load the verified Go library in :dnstt_engine, not the UI process.
+                EngineModuleInstaller.ensureLoaded(applicationContext, "dnstt", loadLibrary = true)
                 val next = Mobile.newClient(dnsServer, tunnelDomain, publicKeyHex, listenAddress)
                 client = next
                 next.start()
@@ -43,6 +46,11 @@ class DnsttEngineService : Service() {
                 engineLastError = ""
                 Log.i(TAG, "DNSTT engine started on $listenAddress")
                 true
+            } catch (error: LinkageError) {
+                engineLastError = "DNSTT native engine could not be loaded: ${error.message ?: error.javaClass.simpleName}"
+                Log.e(TAG, "DNSTT native engine linkage failed: $engineLastError", error)
+                stopCurrent()
+                false
             } catch (error: Exception) {
                 engineLastError = error.message ?: error.javaClass.simpleName
                 Log.e(TAG, "DNSTT engine startup failed: $engineLastError", error)
@@ -89,6 +97,8 @@ class DnsttEngineService : Service() {
         try {
             current?.stop()
             if (current != null) Thread.sleep(250)
+        } catch (error: LinkageError) {
+            Log.e(TAG, "DNSTT native stop linkage warning: ${error.message}", error)
         } catch (error: Exception) {
             Log.w(TAG, "DNSTT stop warning: ${error.message}")
         }
