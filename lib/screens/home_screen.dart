@@ -57,7 +57,7 @@ class _HomeScreenState extends State<HomeScreen> {
               backgroundColor: _panel,
               title: const Text('ETUZA ACCESS CODE', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
               content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('Your VPN will stay connected for 90 seconds while you enter the one-time code supplied by the ETUZA administrator. You can enter it here or reply directly from the ETUZA notification. The code is linked to this device. If the time expires without a valid code, the VPN will disconnect.', style: TextStyle(color: _muted, fontSize: 12, height: 1.45)),
+                const Text('ETUZA asks for a code 10 seconds after the VPN connects. Once the prompt appears, you have 90 seconds to enter the code here or reply from the ETUZA notification. The code applies only to this VPN connection. Disconnecting and reconnecting will require a new code.', style: TextStyle(color: _muted, fontSize: 12, height: 1.45)),
                 const SizedBox(height: 14),
                 TextField(
                   controller: controller,
