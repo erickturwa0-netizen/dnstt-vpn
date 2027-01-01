@@ -6,6 +6,7 @@ import '../services/notification_service.dart';
 import '../services/vpn_service.dart';
 import '../services/device_identity.dart';
 import '../services/access_code_service.dart';
+import '../services/engine_module_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 enum VpnStatus { disconnected, connecting, degraded, connected, disconnecting }
@@ -28,6 +29,10 @@ class VpnProvider extends ChangeNotifier {
   DateTime? _connectedAt;
   String? _lastError;
   String _stage = '';
+  String? _missingEngineId;
+  String? _missingEngineName;
+  String? _engineAvailabilityMessage;
+  bool _engineDownloadAvailable = false;
   bool _accessCodeRequired = false;
   int _connectAttemptId = 0;
   bool _disconnectRequested = false;
@@ -53,9 +58,22 @@ class VpnProvider extends ChangeNotifier {
   bool get isConnecting => _status == VpnStatus.connecting || _status == VpnStatus.degraded || _status == VpnStatus.disconnecting;
   String? get lastError => _lastError;
   String get stage => _stage;
+  String? get missingEngineId => _missingEngineId;
+  String? get missingEngineName => _missingEngineName;
+  String? get engineAvailabilityMessage => _engineAvailabilityMessage;
+  bool get canDownloadMissingEngine => _engineDownloadAvailable;
+
+  void clearEngineAvailabilityPrompt() {
+    _missingEngineId = null;
+    _missingEngineName = null;
+    _engineAvailabilityMessage = null;
+    _engineDownloadAvailable = false;
+  }
+
   bool get accessCodeRequired => _accessCodeRequired;
 
   final VpnService _vpnService = VpnService();
+  final EngineModuleService _engineModuleService = EngineModuleService();
 
   VpnProvider() { _loadTrafficTotals(); _listenStatus(); }
 
@@ -316,12 +334,71 @@ class VpnProvider extends ChangeNotifier {
     return true;
   }
 
+  Future<bool> _ensureEngineModuleInstalled(Server server, int attemptId) async {
+    final engineId = server.type.trim().toLowerCase();
+    List<Map<String, dynamic>> modules;
+    try {
+      modules = await _engineModuleService.list();
+    } catch (error) {
+      if (attemptId != _connectAttemptId || _disconnectRequested) return false;
+      _missingEngineId = engineId;
+      _missingEngineName = engineId.toUpperCase();
+      _engineDownloadAvailable = false;
+      _engineAvailabilityMessage =
+          'Imeshindikana kuthibitisha engine ya ' + server.name + '. Fungua Engine Manager na ujaribu tena.';
+      _lastError = _engineAvailabilityMessage;
+      _addLog('CONNECT BLOCKED: engine status check failed: ' + error.toString());
+      notifyListeners();
+      return false;
+    }
+    if (attemptId != _connectAttemptId || _disconnectRequested) return false;
+
+    Map<String, dynamic>? module;
+    for (final item in modules) {
+      if ((item['id'] as String? ?? '').toLowerCase() == engineId) {
+        module = item;
+        break;
+      }
+    }
+    final name = module?['name'] as String? ?? engineId.toUpperCase();
+    final configurable = module?['customConfigureSupported'] == true;
+    final supported = module?['supported'] == true;
+    final installed = module?['installed'] == true;
+    if (configurable && supported && installed) {
+      clearEngineAvailabilityPrompt();
+      return true;
+    }
+
+    _missingEngineId = engineId;
+    _missingEngineName = name;
+    _engineDownloadAvailable = configurable && supported && !installed;
+    if (_engineDownloadAvailable) {
+      _engineAvailabilityMessage =
+          'Engine ya ' + name + ' haijapakuliwa kwenye kifaa hiki. Pakua engine hiyo kupitia Engine Manager kisha ujaribu Connect tena.';
+    } else if (module == null) {
+      _engineAvailabilityMessage =
+          'Engine ' + engineId + ' haipo kwenye orodha ya engines zinazotambuliwa na app hii.';
+    } else if (!configurable) {
+      _engineAvailabilityMessage =
+          name + ' bado haijaunganishwa kikamilifu na Custom Configure na mfumo wa VPN. Chagua engine inayoungwa mkono kwa sasa.';
+    } else {
+      _engineAvailabilityMessage =
+          name + ' haiwezi kutumika kwenye ABI ya kifaa hiki au module yake haipo kwenye release hii.';
+    }
+    _lastError = _engineAvailabilityMessage;
+    _addLog('CONNECT BLOCKED: ' + (_engineAvailabilityMessage ?? 'Engine unavailable'));
+    notifyListeners();
+    return false;
+  }
   Future<void> connect(Server server) async {
     if (_status == VpnStatus.connecting ||
         _status == VpnStatus.connected ||
         _status == VpnStatus.disconnecting) return;
     final attemptId = ++_connectAttemptId;
     _disconnectRequested = false;
+    clearEngineAvailabilityPrompt();
+    if (!await _ensureEngineModuleInstalled(server, attemptId)) return;
+    if (attemptId != _connectAttemptId || _disconnectRequested) return;
 
     if (_accessCodeRequired) {
       final allowed = await _refreshAccessGateState();
