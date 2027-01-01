@@ -559,6 +559,7 @@ class MainActivity : FlutterActivity() {
             // Preserve the selected website/app tunnel type through the Android service boundary.
             // Without this extra, Slipstream silently falls back to the service's DNSTT default.
             intent.putExtra("tunnel_type", (args["tunnel_type"] as? String)?.trim()?.lowercase() ?: "dnstt")
+            intent.putExtra("xray_config_json", args["xray_config_json"] as? String ?: "")
             intent.putExtra("authoritative_mode", args["authoritative_mode"] as? Boolean ?: true)
             intent.putExtra("slipstream_keep_alive_interval", (args["slipstream_keep_alive_interval"] as? Int) ?: 5000)
             intent.putExtra("slipstream_congestion_control", args["slipstream_congestion_control"] as? String ?: "bbr")
