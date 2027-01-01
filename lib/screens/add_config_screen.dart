@@ -1,5 +1,6 @@
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -24,6 +25,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   late final _name = TextEditingController(text: widget.edit?.name ?? '');
   late final _domain = TextEditingController(text: widget.edit?.domain ?? '');
   late final _pubkey = TextEditingController(text: widget.edit?.pubkey ?? '');
+  late final _xrayConfig = TextEditingController(text: widget.edit?.xrayConfigJson ?? '');
   late final _user = TextEditingController(text: widget.edit?.sshUser ?? '');
   late final _pass = TextEditingController(text: widget.edit?.sshPass ?? '');
   late final _sshHost = TextEditingController(text: widget.edit?.sshHost ?? '');
@@ -61,7 +63,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   void initState() {
     super.initState();
     _sshAuthMode = widget.edit?.sshAuthMode ?? 'password';
-    _tunnelType = widget.edit?.type == 'slipstream' ? 'slipstream' : 'dnstt';
+    _tunnelType = widget.edit?.type ?? 'dnstt';
     _slipstreamAuthoritativeMode = widget.edit?.authoritativeMode ?? false;
     _congestionControl = 'auto';
     _slipstreamGso = widget.edit?.slipstreamGso ?? false;
@@ -74,6 +76,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     _name.dispose();
     _domain.dispose();
     _pubkey.dispose();
+    _xrayConfig.dispose();
     _user.dispose();
     _pass.dispose();
     _sshHost.dispose();
@@ -180,27 +183,40 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
 
   bool get _readOnly => widget.edit?.configLocked ?? false;
 
+  bool get _validXrayConfig {
+    try {
+      final value = jsonDecode(_xrayConfig.text);
+      return value is Map &&
+          value['inbounds'] is List && (value['inbounds'] as List).isNotEmpty &&
+          value['outbounds'] is List && (value['outbounds'] as List).isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
   bool get _canSave =>
       !_readOnly &&
       !_engineStatusLoading &&
       _hasSelectedEngine &&
       _name.text.trim().isNotEmpty &&
-      _domain.text.trim().isNotEmpty &&
-      (_tunnelType == 'slipstream' || _pubkey.text.trim().isNotEmpty) &&
-      (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ||
-          (_user.text.trim().isNotEmpty && _pass.text.trim().isNotEmpty)) &&
-      (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ||
-          ((int.tryParse(_sshPort.text) ?? 0) > 0 &&
-           (int.tryParse(_sshPort.text) ?? 65536) <= 65535)) &&
-      (_tunnelType != 'dnstt' || _pubkey.text.trim().isNotEmpty) &&
-      (_tunnelType != 'slipstream' || _slipstreamConnectionMethod != 'socks' ||
-          ((_socksUser.text.trim().isEmpty && _socksPass.text.isEmpty) ||
-           (_socksUser.text.trim().isNotEmpty && _socksPass.text.trim().isNotEmpty &&
-            _socksUser.text.length <= 255 && _socksPass.text.length <= 255))) &&
-      DnsValidator.isValid(_dns.text) &&
-      (_tunnelType != 'slipstream' ||
-          ((int.tryParse(_keepAlive.text) ?? 0) >= 1 &&
-           (int.tryParse(_keepAlive.text) ?? 65536) <= 65535));
+      (_tunnelType == 'xray'
+          ? _validXrayConfig
+          : _domain.text.trim().isNotEmpty &&
+            (_tunnelType == 'slipstream' || _pubkey.text.trim().isNotEmpty) &&
+            (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ||
+                (_user.text.trim().isNotEmpty && _pass.text.trim().isNotEmpty)) &&
+            (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ||
+                ((int.tryParse(_sshPort.text) ?? 0) > 0 &&
+                 (int.tryParse(_sshPort.text) ?? 65536) <= 65535)) &&
+            (_tunnelType != 'dnstt' || _pubkey.text.trim().isNotEmpty) &&
+            (_tunnelType != 'slipstream' || _slipstreamConnectionMethod != 'socks' ||
+                ((_socksUser.text.trim().isEmpty && _socksPass.text.isEmpty) ||
+                 (_socksUser.text.trim().isNotEmpty && _socksPass.text.trim().isNotEmpty &&
+                  _socksUser.text.length <= 255 && _socksPass.text.length <= 255))) &&
+            DnsValidator.isValid(_dns.text) &&
+            (_tunnelType != 'slipstream' ||
+                ((int.tryParse(_keepAlive.text) ?? 0) >= 1 &&
+                 (int.tryParse(_keepAlive.text) ?? 65536) <= 65535)));
 
   InputDecoration _decoration(
     String label, {
@@ -370,6 +386,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       domain: _domain.text.trim(),
       pubkey: _tunnelType == 'slipstream' ? '' : _pubkey.text.trim(),
       type: _tunnelType,
+      xrayConfigJson: _tunnelType == 'xray' ? _xrayConfig.text.trim() : '',
       nameserver: normalizedDns,
       transport: 'udp',
       authoritativeMode: _tunnelType == 'slipstream' ? _slipstreamAuthoritativeMode : true,
@@ -452,6 +469,17 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           const SizedBox(height: 18),
           _engineTypeSelector(),
           const SizedBox(height: 18),
+          if (_tunnelType == 'xray') ...[
+            _sectionTitle('Xray JSON Configuration'),
+            _field(
+              _xrayConfig,
+              'Xray JSON',
+              helper: 'Paste a valid Xray-core JSON profile with non-empty inbounds and outbounds.',
+              keyboardType: TextInputType.multiline,
+              suggestions: false,
+              maxLines: 14,
+            ),
+          ],
           _field(
             _domain,
             'Tunnel Domain',
