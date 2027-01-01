@@ -216,11 +216,14 @@ class DnsttVpnService : VpnService() {
 
     // Go-based dnstt client from gomobile library
     private var dnsttClient: DnsttEngineBridge? = null
+    private var xrayConfigJson: String = ""
+    @Volatile private var xrayEngineClient: EngineModuleClient? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
                 tunnelType = (intent.getStringExtra("tunnel_type") ?: "dnstt").trim().lowercase()
+                xrayConfigJson = intent.getStringExtra("xray_config_json") ?: ""
                 val resolver = (intent.getStringExtra("nameserver") ?: "169.255.187.58:53").trim()
                 val udpResolver = if (resolver.startsWith("udp://", ignoreCase = true)) resolver.substring(6) else resolver
                 dnsServer = udpResolver.substringBeforeLast(':').ifBlank { "169.255.187.58" }
@@ -2251,23 +2254,29 @@ class DnsttVpnService : VpnService() {
             downloadBytes.set(0)
             resetSlipstreamMediaStability()
             emitLog("INFO", "Server: $serverName")
+            val useXray = tunnelType == "xray"
             val useSlipstream = tunnelType.contains("slipstream")
             // Slipstream on Halotel must bootstrap through Google DNS first.
             // Keep the carrier resolver as its only alternate QUIC path.
             if (useSlipstream) dnsServer = "8.8.8.8"
-            val protocolLabel = if (useSlipstream) "Slipstream" else "DNSTT"
-            emitLog("INFO", "$protocolLabel domain: $tunnelDomain")
-            emitLog("INFO", "DNS resolver: $dnsServer:53")
-            emitLog("INFO", "Transport: ${if (useSlipstream) "QUIC over DNS" else "DNSTT over DNS/UDP"}")
-            emitLog("INFO", "Local tunnel endpoint: 127.0.0.1:${if (useSlipstream) slipstreamLocalPort else dnsttPort}")
+            val protocolLabel = when { useXray -> "Xray"; useSlipstream -> "Slipstream"; else -> "DNSTT" }
+            if (!useXray) {
+                emitLog("INFO", "$protocolLabel domain: $tunnelDomain")
+                emitLog("INFO", "DNS resolver: $dnsServer:53")
+                emitLog("INFO", "Transport: ${if (useSlipstream) "QUIC over DNS" else "DNSTT over DNS/UDP"}")
+                emitLog("INFO", "Local tunnel endpoint: 127.0.0.1:${if (useSlipstream) slipstreamLocalPort else dnsttPort}")
+            }
             val slipstreamSocksMode = useSlipstream && slipstreamConnectionMethod == "socks"
             val pathDescription = when {
+                useXray -> "Xray-core -> Android TUN"
                 slipstreamSocksMode -> "DNS/QUIC -> Slipstream -> remote SOCKS5 -> local SOCKS5 -> Rust TUN"
                 useSlipstream -> "DNS/QUIC -> Slipstream -> SSH -> SOCKS5 -> Rust TUN"
                 else -> "DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN"
             }
             emitLog("INFO", "Tunnel path: $pathDescription")
-            if (!slipstreamSocksMode) {
+            if (useXray) {
+                emitLog("INFO", "Xray JSON profile selected; DNSTT/SSH bootstrap is bypassed.")
+            } else if (!slipstreamSocksMode) {
                 emitLog("INFO", "SSH user: $sshUsername")
                 emitLog("INFO", "SSH authentication: $sshAuthMode")
             } else {
@@ -2278,7 +2287,7 @@ class DnsttVpnService : VpnService() {
             createNotificationChannel()
             acquireWakeLock()
             ensureConnectionActive(generation)
-            if (!slipstreamSocksMode && (sshUsername.isBlank() || sshPassword.isBlank())) {
+            if (!useXray && !slipstreamSocksMode && (sshUsername.isBlank() || sshPassword.isBlank())) {
                 throw IllegalArgumentException("SSH username and password are required")
             }
             if (slipstreamSocksMode && ((slipstreamSocksUsername.isBlank()) != (slipstreamSocksPassword.isBlank()))) {
@@ -2287,19 +2296,23 @@ class DnsttVpnService : VpnService() {
             if (slipstreamSocksMode && (slipstreamSocksUsername.toByteArray(Charsets.UTF_8).size > 255 || slipstreamSocksPassword.toByteArray(Charsets.UTF_8).size > 255)) {
                 throw IllegalArgumentException("SOCKS5 username and password must each be 255 UTF-8 bytes or less")
             }
-            if (!useSlipstream && transportType != "udp") throw IllegalArgumentException("DNSTT currently requires DNS over UDP")
-            if (tunnelDomain.isBlank()) throw IllegalArgumentException("DNS tunnel domain is required")
+            if (!useXray && !useSlipstream && transportType != "udp") throw IllegalArgumentException("DNSTT currently requires DNS over UDP")
+            if (!useXray && tunnelDomain.isBlank()) throw IllegalArgumentException("DNS tunnel domain is required")
+            if (useXray && (xrayConfigJson.isBlank() || xrayConfigJson.length > 1_048_576)) throw IllegalArgumentException("A valid Xray JSON profile (maximum 1 MB) is required")
             // A resolver that completes the DNSTT handshake may still have a poor
             // data path for the following SSH stream. Retry the complete DNSTT+SSH
             // sequence with the next permitted resolver only for transport timeouts/
             // resets; authentication failures should be surfaced immediately.
-            val resolvers = if (useSlipstream) getSlipstreamResolverCandidates() else getDnsttResolverCandidates()
+            val resolvers = if (useXray) emptyList() else if (useSlipstream) getSlipstreamResolverCandidates() else getDnsttResolverCandidates()
             var connectedSession: com.jcraft.jsch.Session? = null
             var connectedResolver: String? = null
             var lastAttemptError: Exception? = null
             var slipstreamSocksReady = false
 
-            if (useSlipstream) {
+            if (useXray) {
+                stage = "Xray"
+                emitLog("INFO", "Preparing the on-demand Xray engine module and JSON profile.")
+            } else if (useSlipstream) {
                 stage = "Slipstream"
                 if (!SlipstreamBridge.binaryAvailable(this)) throw IllegalStateException("Slipstream engine module is not supported on this device ABI.")
                 // Clean up any stale child process before starting a fresh Slipstream client.
@@ -2474,7 +2487,7 @@ class DnsttVpnService : VpnService() {
 
             }
 
-            if (connectedSession == null && !slipstreamSocksReady) {
+            if (connectedSession == null && !slipstreamSocksReady && !useXray) {
                 throw lastAttemptError
                     ?: IllegalStateException("No DNS resolver produced a working DNSTT+SSH connection")
             }
@@ -2487,7 +2500,9 @@ class DnsttVpnService : VpnService() {
             }
 
             stage = "INTERNET"
-            if (tunnelType.equals("slipstream", ignoreCase = true)) {
+            if (useXray) {
+                emitLog("INFO", "Xray core will establish the encrypted outbound through its own TUN engine.")
+            } else if (tunnelType.equals("slipstream", ignoreCase = true)) {
                 if (slipstreamSocksMode) {
                     emitLog("INFO", "Slipstream+SOCKS5 ready: local bridge is listening; remote proxy connectivity will be confirmed by app requests")
                 } else {
@@ -2518,17 +2533,31 @@ class DnsttVpnService : VpnService() {
             vpnInterface = establishedTun
             ensureConnectionActive(generation)
             emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$activeMtu DNS=$dnsServer:53; Rust TUN engine")
-            startSlipstreamSshSessionMonitor()
-            startPacketEngine()
-            if (!tunnelType.equals("slipstream", ignoreCase = true)) startAdaptiveDnsttKeepAlive()
+            if (useXray) {
+                val client = EngineModuleClient.bind(this, "xray")
+                xrayEngineClient = client
+                val started = client.remote.startXray(xrayConfigJson, establishedTun)
+                if (!started || !client.remote.isRunning()) {
+                    val detail = try { client.remote.lastError } catch (_: Exception) { "" }
+                    client.close()
+                    xrayEngineClient = null
+                    throw IllegalStateException(detail.ifBlank { "Xray core did not start successfully." })
+                }
+                emitLog("INFO", "Xray core is running on the Android TUN interface.")
+            } else {
+                startSlipstreamSshSessionMonitor()
+                startPacketEngine()
+                if (!tunnelType.equals("slipstream", ignoreCase = true)) startAdaptiveDnsttKeepAlive()
+            }
             isRunning.set(true)
             updateNotification("connected")
             emitLog("INFO", when {
+                useXray -> "Xray core -> Android TUN is connected."
                 slipstreamSocksMode -> "Rust TUN engine started; Slipstream QUIC -> remote SOCKS5 -> local SOCKS5 127.0.0.1:$proxyPort -> TUN"
                 useSlipstream -> "Rust TUN engine started; Slipstream QUIC -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN"
                 else -> "Rust TUN engine started; DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN"
             })
-            emitLog("INFO", "DNS UDP queries are converted to DNS-over-TCP through the local SOCKS5 bridge; other UDP is not carried")
+            if (!useXray) emitLog("INFO", "DNS UDP queries are converted to DNS-over-TCP through the local SOCKS5 bridge; other UDP is not carried")
             reportUsage("connected", 0L, 0L)
             emitState("tunnel_started")
             beginAccessPolicyMonitoring()
@@ -2804,6 +2833,9 @@ class DnsttVpnService : VpnService() {
         }
         trafficStatsThread = null
         emitLog("INFO", "Stopping Rust TUN, SSH, DNSTT and Slipstream components")
+        try { xrayEngineClient?.remote?.stopEngine() } catch (e: Exception) { Log.w(TAG, "Xray stop: ${e.message}") }
+        try { xrayEngineClient?.close() } catch (_: Exception) {}
+        xrayEngineClient = null
         rustTunEngine.stop()
         try { vpnInterface?.close() } catch (e: Exception) { Log.w(TAG, "TUN close: ${e.message}") }
         vpnInterface = null
