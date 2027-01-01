@@ -620,7 +620,7 @@ jobs:
 
       - name: Prepare release APK, delta patch, and manifest
         id: release_meta
-        if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/feature/modular-android-engines' && contains(github.event.head_commit.message, '[publish-v666]'))
+        if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/feature/modular-android-engines' && contains(github.event.head_commit.message, '[publish-v667]'))
         run: |
           set -euo pipefail
           VERSION_LINE="$(sed -n 's/^version: //p' pubspec.yaml | head -n1)"
@@ -724,7 +724,7 @@ jobs:
           echo "asset_name=$APK_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Publish APK and update metadata to GitHub Releases
-        if: success() && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/feature/modular-android-engines' && contains(github.event.head_commit.message, '[publish-v666]')))
+        if: success() && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/feature/modular-android-engines' && contains(github.event.head_commit.message, '[publish-v667]')))
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_meta.outputs.tag }}
