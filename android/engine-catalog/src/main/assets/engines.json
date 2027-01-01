@@ -55,7 +55,7 @@
         "x86_64"
       ],
       "note": "On-demand Xray-core runtime in a dedicated Android process; requires an Xray JSON VPN profile.",
-      "customConfigureSupported": false
+      "customConfigureSupported": true
     },
     {
       "id": "wireguard",
