@@ -8,6 +8,8 @@ import android.os.IBinder
 import com.etuza.engine.api.IEtuzaEngine
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class EngineModuleClient private constructor(
     private val context: Context,
@@ -41,22 +43,22 @@ class EngineModuleClient private constructor(
             // :xray_engine process.
             val serviceIntent = Intent().setClassName(appContext.packageName, serviceClassName)
             val latch = CountDownLatch(1)
-            @Volatile var connected: IEtuzaEngine? = null
-            @Volatile var failed = false
+            val connected = AtomicReference<IEtuzaEngine?>(null)
+            val failed = AtomicBoolean(false)
             val serviceConnection = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                    connected = IEtuzaEngine.Stub.asInterface(service)
+                    connected.set(IEtuzaEngine.Stub.asInterface(service))
                     latch.countDown()
                 }
                 override fun onServiceDisconnected(name: ComponentName?) {
-                    connected = null
+                    connected.set(null)
                 }
                 override fun onBindingDied(name: ComponentName?) {
-                    failed = true
+                    failed.set(true)
                     latch.countDown()
                 }
                 override fun onNullBinding(name: ComponentName?) {
-                    failed = true
+                    failed.set(true)
                     latch.countDown()
                 }
             }
@@ -71,13 +73,13 @@ class EngineModuleClient private constructor(
                 Thread.currentThread().interrupt()
                 throw IllegalStateException("Waiting for the $normalizedId engine service was interrupted.", error)
             }
-            if (!ready || failed || connected == null) {
+            val activeRemote = connected.get()
+            if (!ready || failed.get() || activeRemote == null) {
                 try { appContext.unbindService(serviceConnection) } catch (_: Exception) {}
                 throw IllegalStateException("Timed out connecting to the in-app $normalizedId engine service.")
             }
-            val remote = connected!!
             try {
-                if (remote.getProtocolVersion() != API_VERSION || remote.getEngineId() != normalizedId) {
+                if (activeRemote.getProtocolVersion() != API_VERSION || activeRemote.getEngineId() != normalizedId) {
                     throw IllegalStateException("The $normalizedId engine module API is incompatible with this app.")
                 }
             } catch (error: Exception) {
@@ -87,7 +89,7 @@ class EngineModuleClient private constructor(
                 try { appContext.unbindService(serviceConnection) } catch (_: Exception) {}
                 throw IllegalStateException("The $normalizedId engine service has a native/class-linkage problem: ${error.message}", error)
             }
-            return EngineModuleClient(appContext, serviceConnection, remote)
+            return EngineModuleClient(appContext, serviceConnection, activeRemote)
         }
     }
 }
