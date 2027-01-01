@@ -139,7 +139,8 @@ class AccessCodeReplyReceiver : BroadcastReceiver() {
 
         // Do not accept late replies after the VPN service has ended its grace window.
         if (DnsttVpnService.currentState != "access_code_required" ||
-            !DnsttVpnService.isRunning.get()) {
+            !DnsttVpnService.isRunning.get() ||
+            DnsttVpnService.activeServerProfileId != profileId) {
             AccessCodeNotification.cancel(context)
             return
         }
