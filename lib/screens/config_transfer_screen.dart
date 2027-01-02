@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../models/server.dart';
 import '../providers/server_provider.dart';
 import '../services/device_identity.dart';
+import '../services/cloud_config_service.dart';
 import '../utils/config_crypto.dart';
 
 const _pageBg = Color(0xFF101318);
@@ -349,25 +350,35 @@ class _ImportConfigScreenState extends State<ImportConfigScreen> {
 
   Future<void> _import() async {
     final value = _link.text.trim();
-    if (!value.startsWith(ConfigCrypto.scheme)) {
-      _message('Paste a valid vpn:// link first.', error: true);
+    final isLocalEncryptedLink = value.startsWith(ConfigCrypto.scheme);
+    final isCloudLink = value.startsWith('https://etuza-tunnel-plus-web.vercel.app/c/');
+    if (!isLocalEncryptedLink && !isCloudLink) {
+      _message('Paste a valid ETUZA VPN or Cloud Configure link first.', error: true);
       return;
     }
 
     setState(() => _importing = true);
     try {
-      String? password;
-      if (ConfigCrypto.requiresPassword(value)) {
-        password = await _askPassword();
-        if (password == null) return;
-        if (password.isEmpty) throw const FormatException('Password is required.');
+      late final Server server;
+      if (isCloudLink) {
+        server = await CloudConfigService.importLink(
+          value,
+          provider: context.read<ServerProvider>(),
+        );
+      } else {
+        String? password;
+        if (ConfigCrypto.requiresPassword(value)) {
+          password = await _askPassword();
+          if (password == null) return;
+          if (password.isEmpty) throw const FormatException('Password is required.');
+        }
+        final hwid = await DeviceIdentity.getHardwareId();
+        server = await context.read<ServerProvider>().importVpnConfig(
+          value,
+          password: password,
+          currentHwid: hwid,
+        );
       }
-      final hwid = await DeviceIdentity.getHardwareId();
-      final server = await context.read<ServerProvider>().importVpnConfig(
-        value,
-        password: password,
-        currentHwid: hwid,
-      );
       if (!mounted) return;
       _message('Imported ' + server.name + ' successfully.');
       Navigator.pop(context);
