@@ -8,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/server.dart';
 import '../providers/server_provider.dart';
 import '../utils/config_crypto.dart';
+import 'engine_module_service.dart';
 
 class CloudConfigLink {
   final String url;
@@ -171,6 +172,18 @@ class CloudConfigService {
             server.slipstreamConnectionMethod == 'ssh')) &&
             (server.sshUser.trim().isEmpty || server.sshPass.isEmpty))) {
       throw const FormatException('The Cloud Configure profile is incomplete or invalid.');
+    }
+
+    // Do not consume an import slot if the receiving phone still needs
+    // to download the matching engine module.
+    final installedEngines = await EngineModuleService().listInstalledForCustomConfigure();
+    final engineInstalled = installedEngines.any(
+      (engine) => (engine['id'] as String? ?? '').toLowerCase() == kind,
+    );
+    if (!engineInstalled) {
+      throw FormatException(
+        'This configuration needs the $kind engine. Download it in Engine Manager, then import this link again. The link has not been used.',
+      );
     }
 
     final claimResponse = await Supabase.instance.client.functions.invoke(
