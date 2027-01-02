@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../models/server.dart';
-import '../providers/server_provider.dart';
 import '../services/cloud_config_service.dart';
 import '../services/engine_module_service.dart';
 import '../utils/dns_validator.dart';
