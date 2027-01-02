@@ -13,6 +13,7 @@ import '../providers/vpn_provider.dart';
 import '../services/etuza_profile_codec.dart';
 import '../widgets/server_card.dart';
 import 'add_config_screen.dart';
+import 'cloud_config_screen.dart';
 import 'config_transfer_screen.dart';
 
 class ConfigScreen extends StatelessWidget {
@@ -219,12 +220,27 @@ class ConfigScreen extends StatelessWidget {
                     onPressed: () => Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const AddConfigScreen())),
                     icon: const Icon(Icons.add),
-                    label: const Text('ADD CONFIG'),
+                    label: const Text('CUSTOM CONFIGURE'),
                     style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00C853)),
                   ),
                 ),
               ),
             ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: OutlinedButton.icon(
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const CloudConfigScreen()),
+                ),
+                icon: const Icon(Icons.cloud_upload_outlined),
+                label: const Text('CLOUD CONFIGURE'),
+              ),
+            ),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
