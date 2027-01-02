@@ -111,7 +111,7 @@ class Server {
     // Older saved profiles are normalized to the fixed baseline and Auto mode.
     return Server(
       name: json['name'] as String? ?? 'Unknown',
-      type: (json['engine_id'] as String? ?? tunnelType).trim().toLowerCase(),
+      type: _normalizeTunnelType(json['engine_id'] ?? tunnelType),
       xrayConfigJson: (() { final cfg = json['engine_config']; if (cfg is Map) { final nested = cfg['config_json'] ?? cfg['configJson']; return nested == null ? jsonEncode(cfg) : nested.toString(); } return (json['xray_config_json'] ?? '').toString(); })(),
       domain: json['nsDomain'] as String? ??
           json['ns_domain'] as String? ??
