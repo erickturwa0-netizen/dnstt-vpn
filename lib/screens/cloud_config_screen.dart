@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../models/server.dart';
@@ -470,8 +469,8 @@ class _CloudConfigScreenState extends State<CloudConfigScreen> {
                 style: const TextStyle(color: Colors.white, fontSize: 12, height: 1.5)),
               const SizedBox(height: 10),
               Text(
-                'Expires: \${_createdLink!.expiresAt.toLocal()}\\n'
-                'Import limit: \${_createdLink!.importLimit?.toString() ?? 'Unlimited'}',
+                'Expires: ${_createdLink!.expiresAt.toLocal()}\n'
+                'Import limit: ${_createdLink!.importLimit?.toString() ?? 'Unlimited'}',
                 style: const TextStyle(color: _cloudMuted, fontSize: 12),
               ),
               const SizedBox(height: 10),
@@ -485,7 +484,7 @@ class _CloudConfigScreenState extends State<CloudConfigScreen> {
               ),
               FilledButton.icon(
                 onPressed: () => Share.share(
-                  'Import this ETUZA Cloud Configure link in ETUZA TUNNEL PLUS:\\n\${_createdLink!.url}',
+                  'Import this ETUZA Cloud Configure link in ETUZA TUNNEL PLUS:\n${_createdLink!.url}',
                   subject: 'ETUZA Cloud Configure',
                 ),
                 icon: const Icon(Icons.share),
