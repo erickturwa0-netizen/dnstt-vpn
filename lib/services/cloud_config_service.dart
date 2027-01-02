@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:cryptography/cryptography.dart';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/server.dart';
@@ -53,6 +55,9 @@ class CloudConfigService {
 
     await _ensureSession();
     final key = base64Url.encode(_secureRandomBytes(32)).replaceAll('=', '');
+    final keyVerifier = base64Url
+        .encode((await Sha256().hash(utf8.encode(key))).bytes)
+        .replaceAll('=', '');
     final encryptedPayload = await ConfigCrypto.encryptPayload(
       <String, dynamic>{
         'format': 'etuza-cloud-config',
@@ -67,6 +72,7 @@ class CloudConfigService {
       body: <String, dynamic>{
         'action': 'create',
         'encryptedPayload': encryptedPayload,
+        'keyVerifier': keyVerifier,
         'importLimit': importLimit,
         'expiresInSeconds': expiresInSeconds,
       },
@@ -115,22 +121,31 @@ class CloudConfigService {
     }
 
     await _ensureSession();
-    final response = await Supabase.instance.client.functions.invoke(
-      _functionName,
-      body: <String, dynamic>{'action': 'claim', 'id': id},
-    );
+    final keyVerifier = base64Url
+        .encode((await Sha256().hash(utf8.encode(uri.fragment))).bytes)
+        .replaceAll('=', '');
 
-    final data = response.data;
-    if (data is! Map || data['encryptedPayload'] is! String) {
-      final error = data is Map ? data['error']?.toString() : null;
+    final fetchResponse = await Supabase.instance.client.functions.invoke(
+      _functionName,
+      body: <String, dynamic>{
+        'action': 'fetch',
+        'id': id,
+        'keyVerifier': keyVerifier,
+      },
+    );
+    final fetched = fetchResponse.data;
+    if (fetched is! Map || fetched['encryptedPayload'] is! String) {
+      final error = fetched is Map ? fetched['error']?.toString() : null;
       if (error == 'LINK_EXPIRED_USED_OR_REVOKED') {
         throw const FormatException('This Cloud Configure link has expired, been used, or was revoked.');
       }
       throw StateError(error ?? 'Cloud configuration could not be downloaded.');
     }
 
+    // Decrypt and validate before consuming an import slot. The final claim is
+    // atomic on the server, so concurrent imports cannot exceed the limit.
     final payload = await ConfigCrypto.decryptPayload(
-      data['encryptedPayload'] as String,
+      fetched['encryptedPayload'] as String,
       password: uri.fragment,
     );
     if (payload['format'] != 'etuza-cloud-config' || payload['version'] != 1 ||
@@ -156,6 +171,23 @@ class CloudConfigService {
             server.slipstreamConnectionMethod == 'ssh')) &&
             (server.sshUser.trim().isEmpty || server.sshPass.isEmpty))) {
       throw const FormatException('The Cloud Configure profile is incomplete or invalid.');
+    }
+
+    final claimResponse = await Supabase.instance.client.functions.invoke(
+      _functionName,
+      body: <String, dynamic>{
+        'action': 'claim',
+        'id': id,
+        'keyVerifier': keyVerifier,
+      },
+    );
+    final claim = claimResponse.data;
+    if (claim is! Map || claim['error'] != null) {
+      final error = claim is Map ? claim['error']?.toString() : null;
+      if (error == 'LINK_EXPIRED_USED_OR_REVOKED') {
+        throw const FormatException('This Cloud Configure link has expired, been used, or was revoked by another import.');
+      }
+      throw StateError(error ?? 'Could not reserve this Cloud Configure import.');
     }
 
     await provider.addCustom(server);
