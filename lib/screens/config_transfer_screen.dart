@@ -397,7 +397,7 @@ class _ImportConfigScreenState extends State<ImportConfigScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text('Paste encrypted ETUZA VPN link below.', style: TextStyle(color: _muted)),
+          const Text('Paste an encrypted ETUZA VPN link or a Cloud Configure share link below.', style: TextStyle(color: _muted)),
           const SizedBox(height: 12),
           TextField(
             controller: _link,
@@ -406,7 +406,7 @@ class _ImportConfigScreenState extends State<ImportConfigScreen> {
             keyboardType: TextInputType.multiline,
             style: const TextStyle(color: Colors.white, fontSize: 13),
             decoration: InputDecoration(
-              hintText: 'vpn://...',
+              hintText: 'vpn://... or https://etuza-tunnel-plus-web.vercel.app/c/...',
               hintStyle: const TextStyle(color: Colors.white38),
               filled: true,
               fillColor: _panelBg,
