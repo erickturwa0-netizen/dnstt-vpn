@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 class Server {
   final String name;
   final String type;
+  final String xrayConfigJson;
   final String domain;
   final String pubkey;
   final String nameserver;
@@ -38,6 +41,7 @@ class Server {
   Server({
     required this.name,
     this.type = 'dnstt',
+    this.xrayConfigJson = '',
     required this.domain,
     required this.pubkey,
     required this.nameserver,
@@ -107,7 +111,8 @@ class Server {
     // Older saved profiles are normalized to the fixed baseline and Auto mode.
     return Server(
       name: json['name'] as String? ?? 'Unknown',
-      type: tunnelType,
+      type: (json['engine_id'] as String? ?? tunnelType).trim().toLowerCase(),
+      xrayConfigJson: (() { final cfg = json['engine_config']; if (cfg is Map) { final nested = cfg['config_json'] ?? cfg['configJson']; return nested == null ? jsonEncode(cfg) : nested.toString(); } return (json['xray_config_json'] ?? '').toString(); })(),
       domain: json['nsDomain'] as String? ??
           json['ns_domain'] as String? ??
           json['domain'] as String? ??
@@ -158,7 +163,9 @@ class Server {
 
   Map<String, dynamic> toJson() => {
         'name': name,
-        'tunnel_type': type,
+        'tunnel_type': type == 'dnstt' ? 'dnstt_ssh' : type == 'slipstream' ? 'slipstream_ssh' : 'engine_custom',
+        'engine_id': type,
+        'engine_config': xrayConfigJson.isNotEmpty ? {'config_json': xrayConfigJson} : <String, dynamic>{},
         'type': type,
         'domain': domain,
         'pubkey': pubkey,
@@ -193,6 +200,7 @@ class Server {
 
   Server copyWith({
     String? name,
+    String? xrayConfigJson,
     String? domain,
     String? pubkey,
     String? nameserver,
@@ -246,6 +254,7 @@ class Server {
       id: id ?? this.id,
       logoUrl: logoUrl ?? this.logoUrl,
       type: type,
+      xrayConfigJson: xrayConfigJson ?? this.xrayConfigJson,
       isActive: isActive,
       accessCodeRequired: accessCodeRequired ?? this.accessCodeRequired,
       configLocked: configLocked ?? this.configLocked,

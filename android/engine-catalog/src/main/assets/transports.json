@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "transports": [
+    {
+      "id": "sni",
+      "name": "SNI",
+      "layer": "tls-extension",
+      "status": "planned"
+    },
+    {
+      "id": "tls-1.2",
+      "name": "TLS 1.2",
+      "layer": "security",
+      "status": "planned"
+    },
+    {
+      "id": "tls-1.3",
+      "name": "TLS 1.3",
+      "layer": "security",
+      "status": "planned"
+    },
+    {
+      "id": "ssh",
+      "name": "SSH",
+      "layer": "tunnel-authentication",
+      "status": "available-for-current-ssh-profiles"
+    },
+    {
+      "id": "ssh-tls",
+      "name": "SSH over TLS",
+      "layer": "transport-wrapper",
+      "status": "planned"
+    },
+    {
+      "id": "ssl-tunnel",
+      "name": "SSL Tunnel",
+      "layer": "transport-wrapper",
+      "status": "planned"
+    },
+    {
+      "id": "websocket",
+      "name": "WebSocket",
+      "layer": "transport",
+      "status": "planned"
+    },
+    {
+      "id": "websocket-tls",
+      "name": "WebSocket + TLS",
+      "layer": "transport-security",
+      "status": "planned"
+    },
+    {
+      "id": "http-upgrade",
+      "name": "HTTP Upgrade",
+      "layer": "transport",
+      "status": "planned"
+    },
+    {
+      "id": "http-connect",
+      "name": "HTTP CONNECT",
+      "layer": "transport",
+      "status": "planned"
+    },
+    {
+      "id": "grpc-tls",
+      "name": "gRPC + TLS",
+      "layer": "transport-security",
+      "status": "planned"
+    },
+    {
+      "id": "xhttp-tls",
+      "name": "XHTTP + TLS",
+      "layer": "transport-security",
+      "status": "planned"
+    },
+    {
+      "id": "reality",
+      "name": "REALITY",
+      "layer": "xray-security",
+      "status": "planned"
+    },
+    {
+      "id": "xtls-vision",
+      "name": "XTLS Vision",
+      "layer": "xray-transport-security",
+      "status": "planned"
+    },
+    {
+      "id": "tls-fingerprint",
+      "name": "TLS Fingerprint / ClientHello",
+      "layer": "tls-option",
+      "status": "planned"
+    },
+    {
+      "id": "alpn",
+      "name": "ALPN",
+      "layer": "tls-extension",
+      "status": "planned"
+    },
+    {
+      "id": "sni-fragmentation",
+      "name": "SNI Fragmentation",
+      "layer": "tls-option",
+      "status": "planned"
+    }
+  ]
+}

@@ -5,6 +5,11 @@ plugins {
 }
 
 android {
+    buildFeatures {
+        // AGP 8 disables BuildConfig generation by default; ETUZA's
+        // modular-engine installer and version checks use BuildConfig.
+        buildConfig = true
+    }
     packagingOptions {
         resources {
             // These Java 23 multi-release manifests are duplicated by JSch and BouncyCastle.
@@ -12,8 +17,6 @@ android {
             excludes += ["META-INF/versions/**/OSGI-INF/MANIFEST.MF"]
         }
         jniLibs {
-            pickFirsts += ["**/libgojni.so"]
-            keepDebugSymbols += ["**/libslipstream_client.so"]
         }
     }
     namespace = "com.dnstt.vpn"
@@ -68,10 +71,11 @@ flutter {
 }
 
 dependencies {
+    implementation project(":engine-api")
+    implementation project(":engine-catalog")
+    implementation files("libs/etuza-engine-classes.jar")
     implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.22"
     implementation "org.apache.commons:commons-compress:1.28.0"
-    // One combined Go Mobile AAR contains both DNSTT and Xray core.
-    implementation files("libs/dnstt.aar")
     // Updated SSH and crypto stack for Slipstream+SSH reliability testing.
     implementation "com.github.mwiede:jsch:2.28.8"
     implementation "org.bouncycastle:bcprov-jdk18on:1.87"

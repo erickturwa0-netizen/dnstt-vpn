@@ -1,0 +1,171 @@
+{
+  "schemaVersion": 1,
+  "engines": [
+    {
+      "id": "dnstt",
+      "name": "DNSTT",
+      "library": "libdnstt.so",
+      "status": "available",
+      "module": "engine-dnstt",
+      "abi": [
+        "armeabi-v7a",
+        "arm64-v8a",
+        "x86_64"
+      ],
+      "customConfigureSupported": true
+    },
+    {
+      "id": "slipstream",
+      "name": "Slipstream",
+      "library": "libslipstream.so",
+      "status": "available",
+      "module": "engine-slipstream",
+      "abi": [
+        "armeabi-v7a",
+        "arm64-v8a",
+        "x86_64"
+      ],
+      "customConfigureSupported": true
+    },
+    {
+      "id": "ssh-stripe",
+      "name": "SSH Stripe",
+      "library": "libsshstripe.so",
+      "status": "planned",
+      "module": "engine-ssh-stripe",
+      "customConfigureSupported": false
+    },
+    {
+      "id": "udp-custom",
+      "name": "UDP Custom",
+      "library": "libudpcustom.so",
+      "status": "planned",
+      "module": "engine-udp-custom",
+      "customConfigureSupported": false
+    },
+    {
+      "id": "xray",
+      "name": "Xray",
+      "library": "libgojni.so",
+      "status": "available",
+      "module": "engine-xray",
+      "abi": [
+        "armeabi-v7a",
+        "arm64-v8a",
+        "x86_64"
+      ],
+      "note": "On-demand Xray-core runtime in a dedicated Android process; requires an Xray JSON VPN profile.",
+      "customConfigureSupported": true
+    },
+    {
+      "id": "wireguard",
+      "name": "WireGuard",
+      "library": "libwg.so",
+      "status": "planned",
+      "module": "engine-wireguard",
+      "customConfigureSupported": false
+    },
+    {
+      "id": "wireguard-go",
+      "name": "WireGuard Go",
+      "library": "libwg-go.so",
+      "status": "planned",
+      "module": "engine-wireguard-go",
+      "variantOf": "wireguard",
+      "customConfigureSupported": false
+    },
+    {
+      "id": "openvpn-bridge",
+      "name": "OpenVPN Bridge",
+      "library": "libovpn_bridge.so",
+      "status": "planned",
+      "module": "engine-openvpn-bridge",
+      "customConfigureSupported": false
+    },
+    {
+      "id": "eclipse",
+      "name": "Eclipse",
+      "library": "libeclipse.so",
+      "status": "planned",
+      "module": "engine-eclipse",
+      "customConfigureSupported": false
+    },
+    {
+      "id": "am-go",
+      "name": "AM Go",
+      "library": "libam-go.so",
+      "status": "planned",
+      "module": "engine-am-go",
+      "customConfigureSupported": false
+    },
+    {
+      "id": "hysteria2",
+      "name": "Hysteria 2",
+      "library": null,
+      "status": "available",
+      "module": "engine-hysteria2",
+      "abi": [
+        "armeabi-v7a",
+        "arm64-v8a",
+        "x86_64"
+      ],
+      "customConfigureSupported": false
+    },
+    {
+      "id": "dnsx",
+      "name": "DNSX",
+      "library": null,
+      "status": "needs-upstream-identification",
+      "module": "engine-dnsx",
+      "customConfigureSupported": false
+    },
+    {
+      "id": "magic-dns",
+      "name": "Magic DNS",
+      "library": null,
+      "status": "needs-specification",
+      "module": "engine-magic-dns",
+      "customConfigureSupported": false
+    },
+    {
+      "id": "xhttpudp",
+      "name": "XHTTPUDP",
+      "library": null,
+      "status": "needs-upstream-identification",
+      "module": "engine-xhttpudp",
+      "customConfigureSupported": false
+    },
+    {
+      "id": "smartuk",
+      "name": "SmartUK",
+      "library": null,
+      "status": "needs-upstream-identification",
+      "module": "engine-smartuk",
+      "customConfigureSupported": false
+    },
+    {
+      "id": "magic-http",
+      "name": "Magic HTTP",
+      "library": null,
+      "status": "needs-specification",
+      "module": "engine-magic-http",
+      "customConfigureSupported": false
+    },
+    {
+      "id": "magic-ws",
+      "name": "Magic WS",
+      "library": null,
+      "status": "needs-specification",
+      "module": "engine-magic-ws",
+      "customConfigureSupported": false
+    },
+    {
+      "id": "magic-udp",
+      "name": "Magic UDP",
+      "library": null,
+      "status": "needs-specification",
+      "module": "engine-magic-udp",
+      "customConfigureSupported": false
+    }
+  ]
+}

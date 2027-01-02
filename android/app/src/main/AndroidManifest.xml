@@ -1,14 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Required only for the app self-update installer; engines never use PackageInstaller. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <!-- Retains the existing Android 14+ app self-update behaviour. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
-    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"/>
 
     <application
         android:label="ETUZA TUNNEL PLUS"
@@ -46,6 +47,21 @@
         </activity>
 
         <service
+            android:name="com.etuza.tunnelplus.engine.dnstt.DnsttEngineService"
+            android:process=":dnstt_engine"
+            android:exported="false" />
+
+        <service
+            android:name="com.etuza.tunnelplus.engine.slipstream.SlipstreamEngineService"
+            android:process=":slipstream_engine"
+            android:exported="false" />
+
+        <service
+            android:name="com.etuza.tunnelplus.engine.xray.XrayEngineService"
+            android:process=":xray_engine"
+            android:exported="false" />
+
+        <service
             android:name=".DnsttVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:exported="false"
@@ -67,6 +83,10 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="vpnInternetProxySharing"/>
         </service>
+
+        <receiver
+            android:name=".AccessCodeReplyReceiver"
+            android:exported="false" />
 
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"

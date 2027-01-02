@@ -15,15 +15,16 @@ import java.io.FileOutputStream
 class MainActivity : FlutterActivity() {
     private val METHOD_CHANNEL = "com.dnstt.vpn/engine"
     private val EVENT_CHANNEL = "vpn_status"
+    private val ENGINE_EVENT_CHANNEL = "com.dnstt.vpn/engine-events"
     private val UPDATE_CHANNEL = "com.dnstt.vpn/updater"
     private val SHARE_CHANNEL = "com.dnstt.vpn/share"
     private val VPN_REQUEST_CODE = 1001
-
     private var pendingResult: MethodChannel.Result? = null
     private var pendingArgs: Map<String, Any?>? = null
 
     companion object {
         var eventSink: EventChannel.EventSink? = null
+        var engineEventSink: EventChannel.EventSink? = null
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -179,9 +180,65 @@ class MainActivity : FlutterActivity() {
                 }
             })
 
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, ENGINE_EVENT_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    engineEventSink = events
+                }
+                override fun onCancel(arguments: Any?) {
+                    engineEventSink = null
+                }
+            })
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getEngineModuleStatuses" -> {
+                        try {
+                            result.success(EngineModuleInstaller.moduleStatuses(this))
+                        } catch (error: Exception) {
+                            result.error("ENGINE_CATALOG_FAILED", error.message, null)
+                        }
+                    }
+                    "downloadEngineModule" -> {
+                        val engineId = call.argument<String>("engineId")?.trim()?.lowercase().orEmpty()
+                        if (!EngineModuleInstaller.isSupported(engineId)) {
+                            result.error("ENGINE_NOT_READY", "This engine does not have a downloadable native implementation yet.", null)
+                        } else {
+                            Thread {
+                                try {
+                                    EngineModuleInstaller.ensureLoaded(
+                                        applicationContext,
+                                        engineId,
+                                        loadLibrary = false
+                                    ) { progress ->
+                                        runOnUiThread {
+                                            engineEventSink?.success(mapOf(
+                                                "engineId" to engineId,
+                                                "progress" to progress.coerceIn(0, 100)
+                                            ))
+                                        }
+                                    }
+                                    runOnUiThread { result.success(true) }
+                                } catch (error: Exception) {
+                                    val message = error.message ?: error.javaClass.simpleName
+                                    runOnUiThread { result.error("ENGINE_DOWNLOAD_FAILED", message, null) }
+                                }
+                            }.apply { name = "EtuzaEngineDownload-$engineId"; isDaemon = true; start() }
+                        }
+                    }
+                    "removeEngineModule" -> {
+                        val engineId = call.argument<String>("engineId")?.trim()?.lowercase().orEmpty()
+                        if (DnsttVpnService.isRunning.get()) {
+                            result.error("VPN_RUNNING", "Disconnect ETUZA TUNNEL PLUS before removing an engine module.", null)
+                        } else {
+                            try {
+                                result.success(EngineModuleInstaller.remove(this, engineId))
+                            } catch (error: Exception) {
+                                result.error("ENGINE_REMOVE_FAILED", error.message, null)
+                            }
+                        }
+                    }
                     "getNetworkOperatorName" -> {
                         try {
                             val connectivity = getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -204,6 +261,12 @@ class MainActivity : FlutterActivity() {
                     }
                     "getAccessDeviceId" -> {
                         result.success(DnsttVpnService.getAccessDeviceId(this))
+                    }
+                    "getActiveServerProfileId" -> {
+                        result.success(DnsttVpnService.activeServerProfileId)
+                    }
+                    "getAccessSessionId" -> {
+                        result.success(DnsttVpnService.currentAccessSessionId)
                     }
                     "getHardwareId" -> {
                         val androidId = android.provider.Settings.Secure.getString(
@@ -238,15 +301,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "start" -> {
                         val args = call.arguments as? Map<String, Any?>
-                        val intent = VpnService.prepare(this)
-                        if (intent != null) {
-                            pendingResult = result
-                            pendingArgs = args
-                            startActivityForResult(intent, VPN_REQUEST_CODE)
-                        } else {
-                            startVpnService(args)
-                            result.success(true)
-                        }
+                        requestVpnStart(args, result)
                     }
                     "getVpnState" -> {
                         result.success(DnsttVpnService.currentState)
@@ -425,10 +480,9 @@ class MainActivity : FlutterActivity() {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    @Suppress("DEPRECATION")
-    private fun packageLongVersionCode(info: android.content.pm.PackageInfo): Long {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
-        else info.versionCode.toLong()
+    private fun sha256(data: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(data)
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     @Suppress("DEPRECATION")
@@ -438,17 +492,18 @@ class MainActivity : FlutterActivity() {
         } else {
             info.signatures
         }
-        return signatures?.map { signature ->
-            java.security.MessageDigest.getInstance("SHA-256")
-                .digest(signature.toByteArray())
-                .joinToString("") { "%02x".format(it) }
-        }?.toSet() ?: emptySet()
+        return signatures?.map { sha256(it.toByteArray()) }?.toSet() ?: emptySet()
     }
 
+    @Suppress("DEPRECATION")
+    private fun packageLongVersionCode(info: android.content.pm.PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
+        else info.versionCode.toLong()
+    }
+
+    @Suppress("DEPRECATION")
     override fun onResume() {
         super.onResume()
-        // If the user has just enabled "Allow from this source", resume a
-        // downloaded update without requiring them to press Download again.
         UpdateDownloadReceiver.resumePendingUpdate(this)
     }
 
@@ -456,12 +511,27 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == VPN_REQUEST_CODE) {
             val ok = resultCode == Activity.RESULT_OK
-            if (ok && pendingArgs != null) {
-                startVpnService(pendingArgs)
-            }
+            if (ok && pendingArgs != null) startVpnService(pendingArgs)
             pendingResult?.success(ok)
             pendingResult = null
             pendingArgs = null
+        }
+    }
+
+    private fun requestVpnStart(args: Map<String, Any?>?, result: MethodChannel.Result) {
+        // The selected engine is downloaded and verified by EngineModuleClient on demand.
+        continueVpnStart(args, result)
+    }
+
+    private fun continueVpnStart(args: Map<String, Any?>?, result: MethodChannel.Result) {
+        val intent = VpnService.prepare(this)
+        if (intent != null) {
+            pendingResult = result
+            pendingArgs = args
+            startActivityForResult(intent, VPN_REQUEST_CODE)
+        } else {
+            startVpnService(args)
+            result.success(true)
         }
     }
 
@@ -489,6 +559,7 @@ class MainActivity : FlutterActivity() {
             // Preserve the selected website/app tunnel type through the Android service boundary.
             // Without this extra, Slipstream silently falls back to the service's DNSTT default.
             intent.putExtra("tunnel_type", (args["tunnel_type"] as? String)?.trim()?.lowercase() ?: "dnstt")
+            intent.putExtra("xray_config_json", args["xray_config_json"] as? String ?: "")
             intent.putExtra("authoritative_mode", args["authoritative_mode"] as? Boolean ?: true)
             intent.putExtra("slipstream_keep_alive_interval", (args["slipstream_keep_alive_interval"] as? Int) ?: 5000)
             intent.putExtra("slipstream_congestion_control", args["slipstream_congestion_control"] as? String ?: "bbr")

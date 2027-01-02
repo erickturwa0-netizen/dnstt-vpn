@@ -1,5 +1,6 @@
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,8 @@ import 'package:provider/provider.dart';
 import '../models/server.dart';
 import '../providers/server_provider.dart';
 import '../utils/dns_validator.dart';
+import 'engine_manager_screen.dart';
+import '../services/engine_module_service.dart';
 
 class AddConfigScreen extends StatefulWidget {
   final Server? edit;
@@ -22,6 +25,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   late final _name = TextEditingController(text: widget.edit?.name ?? '');
   late final _domain = TextEditingController(text: widget.edit?.domain ?? '');
   late final _pubkey = TextEditingController(text: widget.edit?.pubkey ?? '');
+  late final _xrayConfig = TextEditingController(text: widget.edit?.xrayConfigJson ?? '');
   late final _user = TextEditingController(text: widget.edit?.sshUser ?? '');
   late final _pass = TextEditingController(text: widget.edit?.sshPass ?? '');
   late final _sshHost = TextEditingController(text: widget.edit?.sshHost ?? '');
@@ -45,6 +49,10 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   String _slipstreamConnectionMethod = 'ssh';
   String _sshAuthMode = 'password';
   String? _dnsError;
+  final EngineModuleService _engineModuleService = EngineModuleService();
+  List<Map<String, dynamic>> _installedEngines = <Map<String, dynamic>>[];
+  bool _engineStatusLoading = true;
+  String? _engineStatusError;
 
   static const _background = Color(0xFF121318);
   static const _panel = Color(0xFF191B23);
@@ -55,11 +63,12 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
   void initState() {
     super.initState();
     _sshAuthMode = widget.edit?.sshAuthMode ?? 'password';
-    _tunnelType = widget.edit?.type == 'slipstream' ? 'slipstream' : 'dnstt';
+    _tunnelType = widget.edit?.type ?? 'dnstt';
     _slipstreamAuthoritativeMode = widget.edit?.authoritativeMode ?? false;
     _congestionControl = 'auto';
     _slipstreamGso = widget.edit?.slipstreamGso ?? false;
     _slipstreamConnectionMethod = widget.edit?.slipstreamConnectionMethod ?? 'ssh';
+    _refreshInstalledEngines();
   }
 
   @override
@@ -67,6 +76,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     _name.dispose();
     _domain.dispose();
     _pubkey.dispose();
+    _xrayConfig.dispose();
     _user.dispose();
     _pass.dispose();
     _sshHost.dispose();
@@ -78,27 +88,135 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
     super.dispose();
   }
 
+  bool get _hasSelectedEngine => _installedEngines.any(
+        (item) => (item['id'] as String? ?? '') == _tunnelType,
+      );
+
+  Future<void> _refreshInstalledEngines() async {
+    if (mounted) setState(() { _engineStatusLoading = true; _engineStatusError = null; });
+    try {
+      final installed = await _engineModuleService.listInstalledForCustomConfigure();
+      if (!mounted) return;
+      setState(() {
+        _installedEngines = installed;
+        _engineStatusLoading = false;
+        if (widget.edit == null && installed.isNotEmpty && !_hasSelectedEngine) {
+          _tunnelType = installed.first['id'] as String? ?? 'dnstt';
+        }
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _engineStatusLoading = false;
+        _engineStatusError = error.toString();
+      });
+    }
+  }
+
+  Future<void> _openEngineManager() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const EngineManagerScreen()),
+    );
+    await _refreshInstalledEngines();
+  }
+
+  Widget _engineTypeSelector() {
+    if (_engineStatusLoading) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 18),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (_installedEngines.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(color: _panel, borderRadius: BorderRadius.circular(8)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Hakuna engine ya Custom Configure iliyopakuliwa bado.',
+              style: TextStyle(color: Colors.white)),
+          if (_engineStatusError != null) ...[
+            const SizedBox(height: 6),
+            Text('Engine status: ' + _engineStatusError!,
+                style: const TextStyle(color: Colors.orangeAccent, fontSize: 12)),
+          ],
+          const SizedBox(height: 10),
+          SizedBox(width: double.infinity, child: OutlinedButton.icon(
+            onPressed: _readOnly ? null : _openEngineManager,
+            icon: const Icon(Icons.download),
+            label: const Text('OPEN ENGINE MANAGER'),
+          )),
+          TextButton(onPressed: _refreshInstalledEngines, child: const Text('Refresh installed engines')),
+        ]),
+      );
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      DropdownButtonFormField<String>(
+        value: _hasSelectedEngine ? _tunnelType : null,
+        hint: const Text('Select a downloaded engine'),
+        dropdownColor: _panel,
+        decoration: _decoration('Tunnel Type', helper: 'Only downloaded and verified engines are listed'),
+        style: const TextStyle(color: Colors.white, fontSize: 16),
+        items: _installedEngines.map((item) {
+          final id = item['id'] as String? ?? '';
+          final name = item['name'] as String? ?? id.toUpperCase();
+          final label = id == 'dnstt' ? 'DNSTT + SSH' :
+              id == 'slipstream' ? 'Slipstream + SSH' : name;
+          return DropdownMenuItem<String>(value: id, child: Text(label));
+        }).toList(growable: false),
+        onChanged: _readOnly ? null : (value) => setState(() {
+          _tunnelType = value ?? _tunnelType;
+          if (_tunnelType == 'slipstream') _slipstreamAuthoritativeMode = false;
+        }),
+      ),
+      if (!_hasSelectedEngine) ...[
+        const SizedBox(height: 8),
+        const Text('Engine ya profile hii haijapakuliwa. Pakua tena ili iweze kuchaguliwa na kuhifadhiwa.',
+            style: TextStyle(color: Colors.orangeAccent, fontSize: 12)),
+        Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+          onPressed: _readOnly ? null : _openEngineManager,
+          icon: const Icon(Icons.download),
+          label: const Text('OPEN ENGINE MANAGER'),
+        )),
+      ],
+    ]);
+  }
+
   bool get _readOnly => widget.edit?.configLocked ?? false;
+
+  bool get _validXrayConfig {
+    try {
+      final value = jsonDecode(_xrayConfig.text);
+      return value is Map &&
+          value['inbounds'] is List && (value['inbounds'] as List).isNotEmpty &&
+          value['outbounds'] is List && (value['outbounds'] as List).isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
 
   bool get _canSave =>
       !_readOnly &&
+      !_engineStatusLoading &&
+      _hasSelectedEngine &&
       _name.text.trim().isNotEmpty &&
-      _domain.text.trim().isNotEmpty &&
-      (_tunnelType == 'slipstream' || _pubkey.text.trim().isNotEmpty) &&
-      (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ||
-          (_user.text.trim().isNotEmpty && _pass.text.trim().isNotEmpty)) &&
-      (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ||
-          ((int.tryParse(_sshPort.text) ?? 0) > 0 &&
-           (int.tryParse(_sshPort.text) ?? 65536) <= 65535)) &&
-      (_tunnelType != 'dnstt' || _pubkey.text.trim().isNotEmpty) &&
-      (_tunnelType != 'slipstream' || _slipstreamConnectionMethod != 'socks' ||
-          ((_socksUser.text.trim().isEmpty && _socksPass.text.isEmpty) ||
-           (_socksUser.text.trim().isNotEmpty && _socksPass.text.trim().isNotEmpty &&
-            _socksUser.text.length <= 255 && _socksPass.text.length <= 255))) &&
-      DnsValidator.isValid(_dns.text) &&
-      (_tunnelType != 'slipstream' ||
-          ((int.tryParse(_keepAlive.text) ?? 0) >= 1 &&
-           (int.tryParse(_keepAlive.text) ?? 65536) <= 65535));
+      (_tunnelType == 'xray'
+          ? _validXrayConfig
+          : _domain.text.trim().isNotEmpty &&
+            (_tunnelType == 'slipstream' || _pubkey.text.trim().isNotEmpty) &&
+            (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ||
+                (_user.text.trim().isNotEmpty && _pass.text.trim().isNotEmpty)) &&
+            (_tunnelType == 'slipstream' && _slipstreamConnectionMethod == 'socks' ||
+                ((int.tryParse(_sshPort.text) ?? 0) > 0 &&
+                 (int.tryParse(_sshPort.text) ?? 65536) <= 65535)) &&
+            (_tunnelType != 'dnstt' || _pubkey.text.trim().isNotEmpty) &&
+            (_tunnelType != 'slipstream' || _slipstreamConnectionMethod != 'socks' ||
+                ((_socksUser.text.trim().isEmpty && _socksPass.text.isEmpty) ||
+                 (_socksUser.text.trim().isNotEmpty && _socksPass.text.trim().isNotEmpty &&
+                  _socksUser.text.length <= 255 && _socksPass.text.length <= 255))) &&
+            DnsValidator.isValid(_dns.text) &&
+            (_tunnelType != 'slipstream' ||
+                ((int.tryParse(_keepAlive.text) ?? 0) >= 1 &&
+                 (int.tryParse(_keepAlive.text) ?? 65536) <= 65535)));
 
   InputDecoration _decoration(
     String label, {
@@ -268,6 +386,7 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
       domain: _domain.text.trim(),
       pubkey: _tunnelType == 'slipstream' ? '' : _pubkey.text.trim(),
       type: _tunnelType,
+      xrayConfigJson: _tunnelType == 'xray' ? _xrayConfig.text.trim() : '',
       nameserver: normalizedDns,
       transport: 'udp',
       authoritativeMode: _tunnelType == 'slipstream' ? _slipstreamAuthoritativeMode : true,
@@ -348,21 +467,19 @@ class _AddConfigScreenState extends State<AddConfigScreen> {
           _field(_name, 'Profile Name'),
           const SizedBox(height: 10),
           const SizedBox(height: 18),
-          DropdownButtonFormField<String>(
-            value: _tunnelType,
-            dropdownColor: _panel,
-            decoration: _decoration('Tunnel Type', helper: 'Choose the tunnel engine for this custom profile'),
-            style: const TextStyle(color: Colors.white, fontSize: 16),
-            items: const [
-              DropdownMenuItem(value: 'dnstt', child: Text('DNSTT + SSH')),
-              DropdownMenuItem(value: 'slipstream', child: Text('Slipstream + SSH')),
-            ],
-            onChanged: _readOnly ? null : (value) => setState(() {
-              _tunnelType = value ?? 'dnstt';
-              if (_tunnelType == 'slipstream') _slipstreamAuthoritativeMode = false;
-            }),
-          ),
+          _engineTypeSelector(),
           const SizedBox(height: 18),
+          if (_tunnelType == 'xray') ...[
+            _sectionTitle('Xray JSON Configuration'),
+            _field(
+              _xrayConfig,
+              'Xray JSON',
+              helper: 'Paste a valid Xray-core JSON profile with non-empty inbounds and outbounds.',
+              keyboardType: TextInputType.multiline,
+              suggestions: false,
+              maxLines: 14,
+            ),
+          ],
           _field(
             _domain,
             'Tunnel Domain',

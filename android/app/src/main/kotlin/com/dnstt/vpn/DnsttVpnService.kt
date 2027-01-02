@@ -27,7 +27,6 @@ import org.json.JSONObject
 import java.net.ServerSocket
 import java.net.Socket
 import com.jcraft.jsch.ChannelDirectTCPIP
-import mobile.Mobile
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.UserInfo
 import com.jcraft.jsch.UIKeyboardInteractive
@@ -40,7 +39,7 @@ class DnsttVpnService : VpnService() {
         const val TAG = "DnsttVpnService"
         const val NOTIFICATION_CHANNEL_ID = "dnstt_vpn_channel_v2"
         const val NOTIFICATION_ID = 1
-        const val ACCESS_CODE_GRACE_MS = 30_000L
+        const val ACCESS_CODE_ENTRY_WINDOW_MS = 90_000L
         const val SUPABASE_USAGE_ENDPOINT = "https://vfdiuratrukfsubwldaq.supabase.co/functions/v1/usage-event"
         const val SUPABASE_USAGE_PUBLISHABLE_KEY = "sb_publishable_t_cOZ0Z0Z9QlIRQF-2YaLA_xJvLHxc8"
 
@@ -50,6 +49,8 @@ class DnsttVpnService : VpnService() {
 
         var isRunning = AtomicBoolean(false)
         @Volatile var currentState: String = "disconnected"
+        @Volatile var activeServerProfileId: String? = null
+        @Volatile var currentAccessSessionId: String? = null
         var stateCallback: ((String) -> Unit)? = null
         private val usageExecutor = Executors.newSingleThreadExecutor { task ->
             Thread(task, "EtuzaUsageReporter").apply { isDaemon = true }
@@ -179,6 +180,7 @@ class DnsttVpnService : VpnService() {
     private var serverProfileId: String? = null
     @Volatile private var accessCodeGateEnabled: Boolean = false
     @Volatile private var usageSessionId: String? = null
+    @Volatile private var accessSessionId: String? = null
 
     private fun scheduleConfigExpiry(expiryMillis: Long): Boolean {
         expiryRunnable?.let { expiryHandler.removeCallbacks(it) }
@@ -213,12 +215,15 @@ class DnsttVpnService : VpnService() {
     @Volatile private var trafficStatsThread: Thread? = null
 
     // Go-based dnstt client from gomobile library
-    private var dnsttClient: mobile.DnsttClient? = null
+    private var dnsttClient: DnsttEngineBridge? = null
+    private var xrayConfigJson: String = ""
+    @Volatile private var xrayEngineClient: EngineModuleClient? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
                 tunnelType = (intent.getStringExtra("tunnel_type") ?: "dnstt").trim().lowercase()
+                xrayConfigJson = intent.getStringExtra("xray_config_json") ?: ""
                 val resolver = (intent.getStringExtra("nameserver") ?: "169.255.187.58:53").trim()
                 val udpResolver = if (resolver.startsWith("udp://", ignoreCase = true)) resolver.substring(6) else resolver
                 dnsServer = udpResolver.substringBeforeLast(':').ifBlank { "169.255.187.58" }
@@ -231,8 +236,11 @@ class DnsttVpnService : VpnService() {
                 dnsttPort = dnsttLocal.substringAfterLast(':', "2222").toIntOrNull()?.coerceIn(1024, 65535) ?: 2222
                 serverName = intent.getStringExtra("server_name") ?: "ETUZA server"
                 serverProfileId = intent.getStringExtra("server_profile_id")
+                activeServerProfileId = serverProfileId
                 accessCodeGateEnabled = intent.getBooleanExtra("access_code_required", false)
                 usageSessionId = UUID.randomUUID().toString()
+                accessSessionId = null
+                currentAccessSessionId = null
                 accessGracePending = false
                 hasValidAccessGrant = false
                 sshHost = intent.getStringExtra("ssh_host")?.takeIf { it.isNotBlank() } ?: (intent.getStringExtra("domain") ?: "")
@@ -291,15 +299,13 @@ class DnsttVpnService : VpnService() {
     }
 
     private fun beginAccessPolicyMonitoring() {
-        // The server list is cached on-device and may be stale after an admin
-        // changes its toggle. Always verify the live policy for website-managed
-        // UUID profiles. A failed check never blocks the tunnel: OFF remains
-        // open access, including when the phone has no internet connection.
+        // This is invoked only after emitState("tunnel_started"), so the server's
+        // ten-second grace timer starts after the VPN tunnel is actually connected.
         if (!accessCodeGateEnabled) {
             emitLog("INFO", "Cached Access Code Gate is OFF; checking the live website policy for recent admin changes")
         }
-        // Only website-managed Supabase profiles have UUIDs and access-gate policies.
-        // Custom profiles are local and must never be blocked by the website gate.
+        // Website-managed UUID profiles are checked against the live per-server policy.
+        // Custom/local profiles never enter the website access-code flow.
         val profileId = serverProfileId
         if (profileId.isNullOrBlank() || !profileId.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) {
             accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
@@ -314,10 +320,96 @@ class DnsttVpnService : VpnService() {
         lastKnownPolicyEnabled = null
         accessPolicyFailures = 0
         val deviceId = getAccessDeviceId(this)
-        Thread({ evaluateAccessPolicy(deviceId) }, "EtuzaAccessPolicy").apply {
+        val sessionId = usageSessionId ?: UUID.randomUUID().toString().also { usageSessionId = it }
+        accessSessionId = sessionId
+        currentAccessSessionId = sessionId
+        Thread({ registerAccessSessionAndBeginPolicy(deviceId, sessionId) }, "EtuzaAccessSession").apply {
             isDaemon = true
             start()
         }
+    }
+
+    private fun registerAccessSessionAndBeginPolicy(deviceId: String, sessionId: String) {
+        if (!shouldRun.get() || usageSessionId != sessionId) return
+        if (registerAccessSession(deviceId, sessionId)) {
+            if (!shouldRun.get() || usageSessionId != sessionId) return
+            emitLog("INFO", "VPN access session registered; checking the ten-second server grace period")
+            evaluateAccessPolicy(deviceId)
+        } else {
+            emitLog("WARN", "Could not register the active VPN access session yet; keeping the tunnel connected and retrying")
+            scheduleAccessSessionRegistrationRetry(deviceId, sessionId, 10_000L)
+        }
+    }
+
+    private fun scheduleAccessSessionRegistrationRetry(deviceId: String, sessionId: String, delayMillis: Long) {
+        accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
+        val task = Runnable {
+            if (!shouldRun.get() || usageSessionId != sessionId) return@Runnable
+            Thread({ registerAccessSessionAndBeginPolicy(deviceId, sessionId) }, "EtuzaAccessSessionRetry").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        accessPolicyRunnable = task
+        accessPolicyHandler.postDelayed(task, delayMillis.coerceAtLeast(1_000L))
+    }
+
+    private fun registerAccessSession(deviceId: String, sessionId: String): Boolean {
+        val profileId = serverProfileId?.takeIf {
+            it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
+        } ?: return false
+        val sessionUrl = URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy")
+        val payload = JSONObject()
+            .put("deviceId", deviceId)
+            .put("serverProfileId", profileId)
+            .put("sessionId", sessionId)
+        val routes = mutableListOf<Pair<String, android.net.Network?>>()
+        underlyingInternetNetworks().take(2).forEachIndexed { index, network ->
+            routes.add("physical network ${index + 1}" to network)
+        }
+        if (hasActiveSshSocksTunnel()) routes.add("VPN local SOCKS5 fallback" to null)
+
+        for ((index, route) in routes.withIndex()) {
+            val (routeLabel, network) = route
+            var connection: HttpURLConnection? = null
+            try {
+                connection = if (network == null) {
+                    openConnectionThroughVpnTunnel(sessionUrl)
+                } else {
+                    network.openConnection(sessionUrl) as HttpURLConnection
+                }
+                connection.apply {
+                    requestMethod = "POST"
+                    connectTimeout = 12_000
+                    readTimeout = 12_000
+                    doOutput = true
+                    useCaches = false
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Cache-Control", "no-store")
+                    setRequestProperty("Connection", "close")
+                }
+                connection.outputStream.use { output ->
+                    output.write(payload.toString().toByteArray(Charsets.UTF_8))
+                }
+                val status = connection.responseCode
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                val responseText = stream?.bufferedReader()?.use { it.readText().take(64 * 1024) }.orEmpty()
+                val envelope = try { JSONObject(responseText) } catch (_: Exception) { JSONObject() }
+                val data = envelope.optJSONObject("json") ?: envelope
+                if (status in 200..299 &&
+                    data.optBoolean("ok", false) &&
+                    data.optString("sessionId") == sessionId) {
+                    return true
+                }
+                emitLog("WARN", "VPN access-session registration via $routeLabel failed (HTTP $status): ${data.optString("error", "invalid session response")}")
+            } catch (error: Exception) {
+                emitLog("WARN", "VPN access-session registration route ${index + 1} failed: ${error.message}")
+            } finally {
+                connection?.disconnect()
+            }
+        }
+        return false
     }
 
     private fun scheduleAccessPolicyCheck(deviceId: String, delayMillis: Long) {
@@ -377,9 +469,13 @@ class DnsttVpnService : VpnService() {
         val profileId = serverProfileId?.takeIf {
             it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
         } ?: throw IllegalStateException("Server profile ID is missing or invalid")
+        val sessionId = accessSessionId?.takeIf {
+            it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
+        } ?: throw IllegalStateException("Active VPN access session is missing")
         val encodedId = java.net.URLEncoder.encode(deviceId, "UTF-8")
         val encodedProfileId = java.net.URLEncoder.encode(profileId, "UTF-8")
-        val policyUrl = URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId&serverProfileId=$encodedProfileId")
+        val encodedSessionId = java.net.URLEncoder.encode(sessionId, "UTF-8")
+        val policyUrl = URL("https://etuza-tunnel-plus-web.vercel.app/api/access-policy?deviceId=$encodedId&serverProfileId=$encodedProfileId&sessionId=$encodedSessionId")
         // This is a control-plane request, not user traffic. Prefer the physical
         // mobile/Wi-Fi network so an unhealthy SSH session cannot block its own
         // recovery or access-policy validation. The active local proxy is fallback only.
@@ -421,7 +517,7 @@ class DnsttVpnService : VpnService() {
                 val policy = envelope.optJSONObject("json") ?: envelope
 
                 // An API/backend error is not proof that the administrator enabled the gate.
-                if (policy.has("error") || !policy.has("enabled") || !policy.has("allowed")) {
+                if (policy.has("error") || !policy.has("enabled") || !policy.has("allowed") || !policy.has("sessionValid")) {
                     throw java.io.IOException(
                         policy.optString("error", "Incomplete access policy response")
                     )
@@ -455,9 +551,16 @@ class DnsttVpnService : VpnService() {
         if (!shouldRun.get()) return
         accessPolicyFailures = 0
 
+        if (!policy.optBoolean("sessionValid", false) || policy.optString("sessionId", accessSessionId.orEmpty()) != accessSessionId) {
+            emitLog("ERROR", "The website rejected this VPN connection session; disconnecting to prevent reuse of an old access code")
+            disconnect()
+            return
+        }
+
         val enabled = policy.optBoolean("enabled", false)
         val allowed = policy.optBoolean("allowed", false)
         if (!enabled) {
+            val accessPromptWasPending = accessGracePending
             accessGraceRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
             accessGraceRunnable = null
             accessGracePending = false
@@ -468,6 +571,10 @@ class DnsttVpnService : VpnService() {
             if (shouldLogDisabled) {
                 emitLog("INFO", "Website access-code requirement is OFF; no code is needed")
             }
+            if (accessPromptWasPending) {
+                AccessCodeNotification.showAccepted(this)
+                emitState("access_code_accepted")
+            }
             // Recheck periodically so an administrator can enable the gate while
             // this VPN session is already connected.
             scheduleAccessPolicyCheck(deviceId, 15_000L)
@@ -476,11 +583,16 @@ class DnsttVpnService : VpnService() {
 
         lastKnownPolicyEnabled = true
         if (allowed) {
+            val accessPromptWasPending = accessGracePending
             lastLoggedGraceBucket = -1
             accessGraceRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
             accessGraceRunnable = null
             hasValidAccessGrant = true
             accessGracePending = false
+            if (accessPromptWasPending) {
+                AccessCodeNotification.showAccepted(this)
+                emitState("access_code_accepted")
+            }
             val expiryText = policy.optString("expiresAt", "")
             val expiryMillis = try {
                 // Supabase JSONB timestamptz uses ISO-8601 with an explicit UTC
@@ -528,18 +640,24 @@ class DnsttVpnService : VpnService() {
         if (!shouldRun.get()) return
         if (!accessGracePending) {
             accessGracePending = true
-            emitLog("WARN", "Access Code Gate is ON. VPN remains connected for 30 seconds while waiting for a one-time code.")
+            emitLog("WARN", "VPN has completed the ten-second server grace period. A one-time code is now required; you have 90 seconds to enter it for this connection.")
             emitState("access_code_required")
+            AccessCodeNotification.showRequired(
+                this,
+                serverProfileId.orEmpty(),
+                accessSessionId.orEmpty(),
+                "VPN connected for 10 seconds. Enter the one-time access code within 90 seconds; it applies to this connection only."
+            )
             val deadline = Runnable {
                 if (!shouldRun.get() || !accessGracePending || hasValidAccessGrant) return@Runnable
-                emitLog("WARN", "Access code was not accepted within 30 seconds; disconnecting VPN")
+                emitLog("WARN", "Access code was not accepted within 90 seconds; disconnecting VPN")
                 accessGracePending = false
                 accessGraceRunnable = null
                 disconnect()
                 emitState("access_code_timeout")
             }
             accessGraceRunnable = deadline
-            accessPolicyHandler.postDelayed(deadline, ACCESS_CODE_GRACE_MS)
+            accessPolicyHandler.postDelayed(deadline, ACCESS_CODE_ENTRY_WINDOW_MS)
         }
         // Poll during grace so a redeemed code is detected without restarting VPN.
         scheduleAccessPolicyCheck(deviceId, 5_000L)
@@ -643,17 +761,18 @@ class DnsttVpnService : VpnService() {
                 "INFO",
                 "DNSTT attempt $attempt/$total: resolver=$resolver:53 domain=$tunnelDomain local=127.0.0.1:$dnsttPort"
             )
-            val client = Mobile.newClient(
-                "$resolver:53",
-                tunnelDomain,
-                normalizedPublicKey,
-                "127.0.0.1:$dnsttPort"
-            )
-            dnsttClient = client
-            client.start()
-
-            if (client.isRunning != true) {
-                throw IllegalStateException("DNSTT client did not enter running state")
+            val bridge = DnsttEngineBridge(this)
+            dnsttClient = bridge
+            if (!bridge.startClient(
+                    "$resolver:53",
+                    tunnelDomain,
+                    normalizedPublicKey,
+                    "127.0.0.1:$dnsttPort"
+                )) {
+                throw IllegalStateException(bridge.lastError ?: "DNSTT engine module failed to start")
+            }
+            if (!bridge.isRunning()) {
+                throw IllegalStateException("DNSTT engine module did not remain running")
             }
 
             // Start() completes the DNSTT session setup. A dummy TCP connect here
@@ -757,14 +876,13 @@ class DnsttVpnService : VpnService() {
     }
 
     private fun stopDnsttClient() {
-        dnsttClient?.let { client ->
+        dnsttClient?.let { bridge ->
             try {
-                client.stop()
-                Log.d(TAG, "DNSTT client stopped")
-                // Wait for port to be released
-                Thread.sleep(500)
+                bridge.stopClient()
+                Log.d(TAG, "Modular DNSTT engine stopped")
+                Thread.sleep(250)
             } catch (e: Exception) {
-                Log.e(TAG, "Error stopping dnstt client", e)
+                Log.e(TAG, "Error stopping modular DNSTT engine", e)
             }
         }
         dnsttClient = null
@@ -2136,23 +2254,29 @@ class DnsttVpnService : VpnService() {
             downloadBytes.set(0)
             resetSlipstreamMediaStability()
             emitLog("INFO", "Server: $serverName")
+            val useXray = tunnelType == "xray"
             val useSlipstream = tunnelType.contains("slipstream")
             // Slipstream on Halotel must bootstrap through Google DNS first.
             // Keep the carrier resolver as its only alternate QUIC path.
             if (useSlipstream) dnsServer = "8.8.8.8"
-            val protocolLabel = if (useSlipstream) "Slipstream" else "DNSTT"
-            emitLog("INFO", "$protocolLabel domain: $tunnelDomain")
-            emitLog("INFO", "DNS resolver: $dnsServer:53")
-            emitLog("INFO", "Transport: ${if (useSlipstream) "QUIC over DNS" else "DNSTT over DNS/UDP"}")
-            emitLog("INFO", "Local tunnel endpoint: 127.0.0.1:${if (useSlipstream) slipstreamLocalPort else dnsttPort}")
+            val protocolLabel = when { useXray -> "Xray"; useSlipstream -> "Slipstream"; else -> "DNSTT" }
+            if (!useXray) {
+                emitLog("INFO", "$protocolLabel domain: $tunnelDomain")
+                emitLog("INFO", "DNS resolver: $dnsServer:53")
+                emitLog("INFO", "Transport: ${if (useSlipstream) "QUIC over DNS" else "DNSTT over DNS/UDP"}")
+                emitLog("INFO", "Local tunnel endpoint: 127.0.0.1:${if (useSlipstream) slipstreamLocalPort else dnsttPort}")
+            }
             val slipstreamSocksMode = useSlipstream && slipstreamConnectionMethod == "socks"
             val pathDescription = when {
+                useXray -> "Xray-core -> Android TUN"
                 slipstreamSocksMode -> "DNS/QUIC -> Slipstream -> remote SOCKS5 -> local SOCKS5 -> Rust TUN"
                 useSlipstream -> "DNS/QUIC -> Slipstream -> SSH -> SOCKS5 -> Rust TUN"
                 else -> "DNS/UDP -> DNSTT -> SSH -> SOCKS5 -> Rust TUN"
             }
             emitLog("INFO", "Tunnel path: $pathDescription")
-            if (!slipstreamSocksMode) {
+            if (useXray) {
+                emitLog("INFO", "Xray JSON profile selected; DNSTT/SSH bootstrap is bypassed.")
+            } else if (!slipstreamSocksMode) {
                 emitLog("INFO", "SSH user: $sshUsername")
                 emitLog("INFO", "SSH authentication: $sshAuthMode")
             } else {
@@ -2163,7 +2287,7 @@ class DnsttVpnService : VpnService() {
             createNotificationChannel()
             acquireWakeLock()
             ensureConnectionActive(generation)
-            if (!slipstreamSocksMode && (sshUsername.isBlank() || sshPassword.isBlank())) {
+            if (!useXray && !slipstreamSocksMode && (sshUsername.isBlank() || sshPassword.isBlank())) {
                 throw IllegalArgumentException("SSH username and password are required")
             }
             if (slipstreamSocksMode && ((slipstreamSocksUsername.isBlank()) != (slipstreamSocksPassword.isBlank()))) {
@@ -2172,21 +2296,25 @@ class DnsttVpnService : VpnService() {
             if (slipstreamSocksMode && (slipstreamSocksUsername.toByteArray(Charsets.UTF_8).size > 255 || slipstreamSocksPassword.toByteArray(Charsets.UTF_8).size > 255)) {
                 throw IllegalArgumentException("SOCKS5 username and password must each be 255 UTF-8 bytes or less")
             }
-            if (!useSlipstream && transportType != "udp") throw IllegalArgumentException("DNSTT currently requires DNS over UDP")
-            if (tunnelDomain.isBlank()) throw IllegalArgumentException("DNS tunnel domain is required")
+            if (!useXray && !useSlipstream && transportType != "udp") throw IllegalArgumentException("DNSTT currently requires DNS over UDP")
+            if (!useXray && tunnelDomain.isBlank()) throw IllegalArgumentException("DNS tunnel domain is required")
+            if (useXray && (xrayConfigJson.isBlank() || xrayConfigJson.length > 1_048_576)) throw IllegalArgumentException("A valid Xray JSON profile (maximum 1 MB) is required")
             // A resolver that completes the DNSTT handshake may still have a poor
             // data path for the following SSH stream. Retry the complete DNSTT+SSH
             // sequence with the next permitted resolver only for transport timeouts/
             // resets; authentication failures should be surfaced immediately.
-            val resolvers = if (useSlipstream) getSlipstreamResolverCandidates() else getDnsttResolverCandidates()
+            val resolvers = if (useXray) emptyList() else if (useSlipstream) getSlipstreamResolverCandidates() else getDnsttResolverCandidates()
             var connectedSession: com.jcraft.jsch.Session? = null
             var connectedResolver: String? = null
             var lastAttemptError: Exception? = null
             var slipstreamSocksReady = false
 
-            if (useSlipstream) {
+            if (useXray) {
+                stage = "Xray"
+                emitLog("INFO", "Preparing the on-demand Xray engine module and JSON profile.")
+            } else if (useSlipstream) {
                 stage = "Slipstream"
-                if (!SlipstreamBridge.binaryAvailable(this)) throw IllegalStateException("Slipstream native client is missing from this APK.")
+                if (!SlipstreamBridge.binaryAvailable(this)) throw IllegalStateException("Slipstream engine module is not supported on this device ABI.")
                 // Clean up any stale child process before starting a fresh Slipstream client.
                 try { slipstreamBridge?.stopClient() } catch (_: Exception) {}
                 slipstreamBridge = null
@@ -2359,7 +2487,7 @@ class DnsttVpnService : VpnService() {
 
             }
 
-            if (connectedSession == null && !slipstreamSocksReady) {
+            if (connectedSession == null && !slipstreamSocksReady && !useXray) {
                 throw lastAttemptError
                     ?: IllegalStateException("No DNS resolver produced a working DNSTT+SSH connection")
             }
@@ -2372,7 +2500,9 @@ class DnsttVpnService : VpnService() {
             }
 
             stage = "INTERNET"
-            if (tunnelType.equals("slipstream", ignoreCase = true)) {
+            if (useXray) {
+                emitLog("INFO", "Xray core will establish the encrypted outbound through its own TUN engine.")
+            } else if (tunnelType.equals("slipstream", ignoreCase = true)) {
                 if (slipstreamSocksMode) {
                     emitLog("INFO", "Slipstream+SOCKS5 ready: local bridge is listening; remote proxy connectivity will be confirmed by app requests")
                 } else {
@@ -2391,7 +2521,10 @@ class DnsttVpnService : VpnService() {
             val builder = Builder().setSession("ETUZA TUNNEL PLUS")
                 .addAddress("10.8.0.2", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dnsServer).setMtu(activeMtu).setBlocking(false)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.addDisallowedApplication(packageName)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                // All engines run inside this app package, which is excluded from the VPN TUN.
+                builder.addDisallowedApplication(packageName)
+            }
             val establishedTun = builder.establish() ?: throw IllegalStateException("Android did not establish VPN TUN interface")
             if (!isConnectionActive(generation)) {
                 try { establishedTun.close() } catch (_: Exception) {}
@@ -2400,20 +2533,42 @@ class DnsttVpnService : VpnService() {
             vpnInterface = establishedTun
             ensureConnectionActive(generation)
             emitLog("INFO", "TUN established: 10.8.0.2/32 MTU=$activeMtu DNS=$dnsServer:53; Rust TUN engine")
-            startSlipstreamSshSessionMonitor()
-            startPacketEngine()
-            if (!tunnelType.equals("slipstream", ignoreCase = true)) startAdaptiveDnsttKeepAlive()
+            if (useXray) {
+                val client = EngineModuleClient.bind(this, "xray")
+                xrayEngineClient = client
+                val started = client.remote.startXray(xrayConfigJson, establishedTun)
+                if (!started || !client.remote.isRunning()) {
+                    val detail = try { client.remote.getLastError() } catch (_: Exception) { "" }
+                    client.close()
+                    xrayEngineClient = null
+                    throw IllegalStateException(detail.ifBlank { "Xray core did not start successfully." })
+                }
+                emitLog("INFO", "Xray core is running on the Android TUN interface.")
+            } else {
+                startSlipstreamSshSessionMonitor()
+                startPacketEngine()
+                if (!tunnelType.equals("slipstream", ignoreCase = true)) startAdaptiveDnsttKeepAlive()
+            }
             isRunning.set(true)
             updateNotification("connected")
             emitLog("INFO", when {
+                useXray -> "Xray core -> Android TUN is connected."
                 slipstreamSocksMode -> "Rust TUN engine started; Slipstream QUIC -> remote SOCKS5 -> local SOCKS5 127.0.0.1:$proxyPort -> TUN"
                 useSlipstream -> "Rust TUN engine started; Slipstream QUIC -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN"
                 else -> "Rust TUN engine started; DNSTT -> SSH -> SOCKS5 127.0.0.1:$proxyPort -> TUN"
             })
-            emitLog("INFO", "DNS UDP queries are converted to DNS-over-TCP through the local SOCKS5 bridge; other UDP is not carried")
+            if (!useXray) emitLog("INFO", "DNS UDP queries are converted to DNS-over-TCP through the local SOCKS5 bridge; other UDP is not carried")
             reportUsage("connected", 0L, 0L)
             emitState("tunnel_started")
             beginAccessPolicyMonitoring()
+        } catch (error: LinkageError) {
+            if (!isConnectionActive(generation)) {
+                emitLog("INFO", "Connection attempt cancelled; no reconnect will be started")
+                return
+            }
+            emitLog("ERROR", "$stage native engine linkage failed: ${error.message ?: error.javaClass.simpleName}")
+            emitState(if (stage == "SSH") "ssh_failed" else if (stage == "DNSTT") "dnstt_failed" else "tunnel_failed")
+            disconnect()
         } catch (e: Exception) {
             if (!isConnectionActive(generation)) {
                 emitLog("INFO", "Connection attempt cancelled; no reconnect will be started")
@@ -2437,7 +2592,7 @@ class DnsttVpnService : VpnService() {
         val useDohForAppDns = false
         val isSlipstreamSsh = tunnelType.equals("slipstream", ignoreCase = true) && slipstreamConnectionMethod == "ssh"
         if (!rustTunEngine.start(duplicateFd, activeMtu, proxyHost, proxyPort, useDohForAppDns, isSlipstreamSsh)) {
-            throw IllegalStateException("Rust TUN-to-SOCKS5 engine failed to start")
+            throw IllegalStateException(rustTunEngine.lastError ?: "Rust TUN-to-SOCKS5 engine failed to start")
         }
         startTrafficStats()
         emitLog(
@@ -2643,6 +2798,9 @@ class DnsttVpnService : VpnService() {
         // prevents a late SSH/QUIC success from reviving a user-cancelled tunnel.
         connectionGeneration.incrementAndGet()
         shouldRun.set(false)
+        activeServerProfileId = null
+        accessSessionId = null
+        currentAccessSessionId = null
         val worker = connectThread
         connectThread = null
         if (worker != null && worker !== Thread.currentThread()) worker.interrupt()
@@ -2653,6 +2811,7 @@ class DnsttVpnService : VpnService() {
         connectingSlipstreamBridge = null
         try { pendingBridge?.stopClient() } catch (_: Exception) {}
 
+        AccessCodeNotification.cancel(this)
         expiryRunnable?.let { expiryHandler.removeCallbacks(it) }
         expiryRunnable = null
         accessPolicyRunnable?.let { accessPolicyHandler.removeCallbacks(it) }
@@ -2674,6 +2833,9 @@ class DnsttVpnService : VpnService() {
         }
         trafficStatsThread = null
         emitLog("INFO", "Stopping Rust TUN, SSH, DNSTT and Slipstream components")
+        try { xrayEngineClient?.remote?.stopEngine() } catch (e: Exception) { Log.w(TAG, "Xray stop: ${e.message}") }
+        try { xrayEngineClient?.close() } catch (_: Exception) {}
+        xrayEngineClient = null
         rustTunEngine.stop()
         try { vpnInterface?.close() } catch (e: Exception) { Log.w(TAG, "TUN close: ${e.message}") }
         vpnInterface = null

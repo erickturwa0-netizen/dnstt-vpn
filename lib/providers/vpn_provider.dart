@@ -6,6 +6,7 @@ import '../services/notification_service.dart';
 import '../services/vpn_service.dart';
 import '../services/device_identity.dart';
 import '../services/access_code_service.dart';
+import '../services/engine_module_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 enum VpnStatus { disconnected, connecting, degraded, connected, disconnecting }
@@ -28,6 +29,10 @@ class VpnProvider extends ChangeNotifier {
   DateTime? _connectedAt;
   String? _lastError;
   String _stage = '';
+  String? _missingEngineId;
+  String? _missingEngineName;
+  String? _engineAvailabilityMessage;
+  bool _engineDownloadAvailable = false;
   bool _accessCodeRequired = false;
   int _connectAttemptId = 0;
   bool _disconnectRequested = false;
@@ -53,9 +58,22 @@ class VpnProvider extends ChangeNotifier {
   bool get isConnecting => _status == VpnStatus.connecting || _status == VpnStatus.degraded || _status == VpnStatus.disconnecting;
   String? get lastError => _lastError;
   String get stage => _stage;
+  String? get missingEngineId => _missingEngineId;
+  String? get missingEngineName => _missingEngineName;
+  String? get engineAvailabilityMessage => _engineAvailabilityMessage;
+  bool get canDownloadMissingEngine => _engineDownloadAvailable;
+
+  void clearEngineAvailabilityPrompt() {
+    _missingEngineId = null;
+    _missingEngineName = null;
+    _engineAvailabilityMessage = null;
+    _engineDownloadAvailable = false;
+  }
+
   bool get accessCodeRequired => _accessCodeRequired;
 
   final VpnService _vpnService = VpnService();
+  final EngineModuleService _engineModuleService = EngineModuleService();
 
   VpnProvider() { _loadTrafficTotals(); _listenStatus(); }
 
@@ -108,7 +126,7 @@ class VpnProvider extends ChangeNotifier {
 
   void _markTunnelConnected() {
     _accessCodeRequired = false;
-    _stage = _connectedServer?.type == 'slipstream' ? 'Slipstream QUIC + SSH + SOCKS5 tunnel established' : 'DNSTT UDP + SSH + SOCKS5 tunnel established';
+    _stage = _connectedServer?.type == 'xray' ? 'Xray core tunnel established' : _connectedServer?.type == 'slipstream' ? 'Slipstream QUIC + SSH + SOCKS5 tunnel established' : 'DNSTT UDP + SSH + SOCKS5 tunnel established';
     _status = VpnStatus.connected;
     _connectedAt = DateTime.now();
     final activeServer = _connectedServer;
@@ -163,13 +181,28 @@ class VpnProvider extends ChangeNotifier {
           break;
         case 'access_code_required':
           _accessCodeRequired = true;
+          // The Android VPN foreground service can outlive the Flutter activity.
+          // Rehydrate the visible state when the app is opened again.
+          _status = VpnStatus.connected;
+          _connectedAt ??= DateTime.now();
+          _startStats();
           // Keep the established VPN session alive while the user enters a code.
           _stage = 'ACCESS CODE REQUIRED • 01:30 remaining';
-          _lastError = 'Enter a valid ETUZA access code within 90 seconds.';
+          _lastError = 'Enter a valid ETUZA access code for this connection within 90 seconds.';
           _addLog('ACCESS CODE REQUIRED: $_lastError');
+          break;
+        case 'access_code_accepted':
+          _accessCodeRequired = false;
+          _status = VpnStatus.connected;
+          _connectedAt ??= DateTime.now();
+          _startStats();
+          _lastError = null;
+          _stage = 'ACCESS CODE ACCEPTED';
+          _addLog('ACCESS CODE ACCEPTED: VPN remains connected.');
           break;
         case 'access_code_timeout':
           _accessCodeRequired = false;
+          _connectedServer = null;
           _status = VpnStatus.disconnected;
           _statsTimer?.cancel();
           _downloadSpeed = 0;
@@ -212,6 +245,7 @@ class VpnProvider extends ChangeNotifier {
         case 'disconnected':
           if (!(_disconnectCompleter?.isCompleted ?? true)) _disconnectCompleter?.complete();
           _disconnectCompleter = null;
+          _accessCodeRequired = false;
           _status = VpnStatus.disconnected;
           _stage = '';
           break;
@@ -237,17 +271,36 @@ class VpnProvider extends ChangeNotifier {
     });
   }
 
+  Future<String?> _activeAccessServerProfileId() async {
+    final connectedId = _connectedServer?.id;
+    if (connectedId != null && connectedId.isNotEmpty) return connectedId;
+    return _vpnService.getActiveServerProfileId();
+  }
+
   Future<bool> _refreshAccessGateState() async {
     if (!_accessCodeRequired) return true;
     try {
-      final serverProfileId = _connectedServer?.id;
+      final serverProfileId = await _activeAccessServerProfileId();
       if (serverProfileId == null || serverProfileId.isEmpty) {
         _lastError = 'Server profile ID is missing; cannot verify server-specific access.';
         _addLog('ACCESS POLICY ERROR: $_lastError');
         notifyListeners();
         return false;
       }
-      final policy = await AccessCodeService.checkPolicy(serverProfileId);
+      final sessionId = await _vpnService.getAccessSessionId();
+      if (sessionId == null || sessionId.isEmpty) {
+        _lastError = 'The current VPN connection session could not be verified. Reconnect and request a new code.';
+        _addLog('ACCESS SESSION ERROR: $_lastError');
+        notifyListeners();
+        return false;
+      }
+      final policy = await AccessCodeService.checkPolicy(serverProfileId, sessionId);
+      if (policy['sessionValid'] != true) {
+        _lastError = 'This VPN connection has expired. Disconnect and reconnect to request a fresh code.';
+        _addLog('ACCESS SESSION REJECTED: $_lastError');
+        notifyListeners();
+        return false;
+      }
       final enabled = policy['enabled'] == true;
       final allowed = policy['allowed'] == true;
       if (!enabled || allowed) {
@@ -281,12 +334,71 @@ class VpnProvider extends ChangeNotifier {
     return true;
   }
 
+  Future<bool> _ensureEngineModuleInstalled(Server server, int attemptId) async {
+    final engineId = server.type.trim().toLowerCase();
+    List<Map<String, dynamic>> modules;
+    try {
+      modules = await _engineModuleService.list();
+    } catch (error) {
+      if (attemptId != _connectAttemptId || _disconnectRequested) return false;
+      _missingEngineId = engineId;
+      _missingEngineName = engineId.toUpperCase();
+      _engineDownloadAvailable = false;
+      _engineAvailabilityMessage =
+          'Imeshindikana kuthibitisha engine ya ' + server.name + '. Fungua Engine Manager na ujaribu tena.';
+      _lastError = _engineAvailabilityMessage;
+      _addLog('CONNECT BLOCKED: engine status check failed: ' + error.toString());
+      notifyListeners();
+      return false;
+    }
+    if (attemptId != _connectAttemptId || _disconnectRequested) return false;
+
+    Map<String, dynamic>? module;
+    for (final item in modules) {
+      if ((item['id'] as String? ?? '').toLowerCase() == engineId) {
+        module = item;
+        break;
+      }
+    }
+    final name = module?['name'] as String? ?? engineId.toUpperCase();
+    final configurable = module?['customConfigureSupported'] == true;
+    final supported = module?['supported'] == true;
+    final installed = module?['installed'] == true;
+    if (configurable && supported && installed) {
+      clearEngineAvailabilityPrompt();
+      return true;
+    }
+
+    _missingEngineId = engineId;
+    _missingEngineName = name;
+    _engineDownloadAvailable = configurable && supported && !installed;
+    if (_engineDownloadAvailable) {
+      _engineAvailabilityMessage =
+          'Engine ya ' + name + ' haijapakuliwa kwenye kifaa hiki. Pakua engine hiyo kupitia Engine Manager kisha ujaribu Connect tena.';
+    } else if (module == null) {
+      _engineAvailabilityMessage =
+          'Engine ' + engineId + ' haipo kwenye orodha ya engines zinazotambuliwa na app hii.';
+    } else if (!configurable) {
+      _engineAvailabilityMessage =
+          name + ' bado haijaunganishwa kikamilifu na Custom Configure na mfumo wa VPN. Chagua engine inayoungwa mkono kwa sasa.';
+    } else {
+      _engineAvailabilityMessage =
+          name + ' haiwezi kutumika kwenye ABI ya kifaa hiki au module yake haipo kwenye release hii.';
+    }
+    _lastError = _engineAvailabilityMessage;
+    _addLog('CONNECT BLOCKED: ' + (_engineAvailabilityMessage ?? 'Engine unavailable'));
+    notifyListeners();
+    return false;
+  }
   Future<void> connect(Server server) async {
     if (_status == VpnStatus.connecting ||
         _status == VpnStatus.connected ||
         _status == VpnStatus.disconnecting) return;
     final attemptId = ++_connectAttemptId;
     _disconnectRequested = false;
+    clearEngineAvailabilityPrompt();
+    if (!await _ensureEngineModuleInstalled(server, attemptId)) return;
+    if (attemptId != _connectAttemptId || _disconnectRequested) return;
 
     if (_accessCodeRequired) {
       final allowed = await _refreshAccessGateState();
@@ -335,7 +447,7 @@ class VpnProvider extends ChangeNotifier {
     _logs.clear();
     _addLog('CONNECT REQUESTED: ${server.name}');
     _lastError = null;
-    _stage = 'Connecting DNSTT...';
+    _stage = server.type == 'xray' ? 'Starting Xray core...' : server.type == 'slipstream' ? 'Connecting Slipstream...' : 'Connecting DNSTT...';
     notifyListeners();
     try {
       final prepared = await _vpnService.prepare();
@@ -365,6 +477,7 @@ class VpnProvider extends ChangeNotifier {
         sshPort: server.sshPort,
         transport: 'udp',
         tunnelType: server.type,
+        xrayConfigJson: server.xrayConfigJson,
         authoritativeMode: server.authoritativeMode,
         slipstreamKeepAliveInterval: server.slipstreamKeepAliveInterval,
         slipstreamCongestionControl: server.slipstreamCongestionControl,
@@ -403,15 +516,19 @@ class VpnProvider extends ChangeNotifier {
     }
     _addLog('ACCESS CODE: submitting one-time code for this device');
     try {
-      final serverProfileId = _connectedServer?.id;
+      final serverProfileId = await _activeAccessServerProfileId();
       if (serverProfileId == null || serverProfileId.isEmpty) {
-        throw Exception('Server profile ID is missing. Reconnect to the selected server and try again.');
+        throw Exception('The active VPN server profile could not be recovered. Keep the VPN running and try again.');
       }
-      final expiresAt = await AccessCodeService.redeem(code, serverProfileId);
+      final sessionId = await _vpnService.getAccessSessionId();
+      if (sessionId == null || sessionId.isEmpty) {
+        throw Exception('The active VPN connection session could not be recovered. Reconnect and request a new code.');
+      }
+      final expiresAt = await AccessCodeService.redeem(code, serverProfileId, sessionId);
       _accessCodeRequired = false;
       _lastError = null;
       _stage = expiresAt == null
-          ? 'Access code accepted; reconnecting'
+          ? 'Access code accepted; connection active'
           : 'Access accepted until ${expiresAt.toLocal()}';
       notifyListeners();
       _addLog('ACCESS CODE ACCEPTED: current VPN session continues without disconnecting');
@@ -464,6 +581,7 @@ class VpnProvider extends ChangeNotifier {
     if (_disconnectCompleter == null || stopped.isCompleted) {
       _status = VpnStatus.disconnected;
       _connectedServer = null;
+      _accessCodeRequired = false;
       _stage = '';
       await NotificationService.showDisconnected();
     }

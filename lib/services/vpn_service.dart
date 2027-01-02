@@ -30,6 +30,7 @@ class VpnService {
     int sshPort = 22,
     String transport = 'udp',
     String tunnelType = 'dnstt',
+    String xrayConfigJson = '',
     bool authoritativeMode = true,
     int slipstreamKeepAliveInterval = 5000,
     String slipstreamCongestionControl = 'auto',
@@ -65,6 +66,7 @@ class VpnService {
         'socks_listen_port': listenPort,
         'transport': selectedTransport.isEmpty ? 'udp' : selectedTransport,
         'tunnel_type': tunnelType.trim().toLowerCase(),
+        'xray_config_json': xrayConfigJson,
         'authoritative_mode': authoritativeMode,
         'slipstream_keep_alive_interval': slipstreamKeepAliveInterval,
         'slipstream_congestion_control': slipstreamCongestionControl.toLowerCase(),
@@ -80,6 +82,28 @@ class VpnService {
     } on PlatformException catch (e) {
       debugPrint('VPN start failed: ${e.message}');
       rethrow;
+    }
+  }
+
+  Future<String?> getActiveServerProfileId() async {
+    try {
+      final value = await _method.invokeMethod<String>('getActiveServerProfileId');
+      final id = value?.trim() ?? '';
+      return id.isEmpty ? null : id;
+    } on PlatformException catch (error) {
+      debugPrint('Active VPN profile lookup failed: ' + (error.message ?? 'unknown error'));
+      return null;
+    }
+  }
+
+  Future<String?> getAccessSessionId() async {
+    try {
+      final value = await _method.invokeMethod<String>('getAccessSessionId');
+      final id = value?.trim() ?? '';
+      return id.isEmpty ? null : id;
+    } on PlatformException catch (error) {
+      debugPrint('Active VPN access session lookup failed: ${error.message}');
+      return null;
     }
   }
 
